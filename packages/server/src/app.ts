@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { readFile } from 'node:fs/promises';
 import { bodyLimit } from 'hono/body-limit';
 import { ensureArtboardProjection, projectionCsp, readTask, DesignCanvasError } from '@designcanvas/core';
 import type { ProjectContext } from '@designcanvas/core';
@@ -44,7 +45,21 @@ export function createApp(project: ProjectContext, options: AppOptions) {
     return c.redirect(`/studio?taskId=${redeemed.session.taskId}`, 303);
   });
   app.get('/session', c => c.json({ csrf: c.get('session').csrf, taskId: c.get('session').taskId }));
-  app.get('/studio', c => c.html('<!doctype html><html><head><title>DesignCanvas</title></head><body><main id="root">DesignCanvas Studio</main></body></html>'));
+  const studioRoot = new URL(/* @vite-ignore */ '../../studio/dist/', import.meta.url);
+  app.get('/studio', async c => {
+    c.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'");
+    return c.html(await readFile(new URL('index.html', studioRoot), 'utf8'));
+  });
+  app.get('/studio-assets/*', async c => {
+    const match = /^\/studio-assets\/(assets\/[A-Za-z0-9_-]+\.(js|css|woff2|svg))$/.exec(c.req.path);
+    if (!match) return c.notFound();
+    try {
+      const bytes = await readFile(new URL(match[1]!, studioRoot));
+      const mime: Record<string, string> = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', woff2: 'font/woff2', svg: 'image/svg+xml' };
+      c.header('Content-Type', mime[match[2]!]!);
+      return c.body(new Uint8Array(bytes));
+    } catch { return c.notFound(); }
+  });
   for (const path of ['/internal/command', '/commands']) app.post(path, async c => {
     const start = Date.now(); let code = 'OK'; let command = 'invalid';
     try {

@@ -12,8 +12,9 @@
     "packages/*"
   ],
   "scripts": {
+    "build": "npm run build --workspace @designcanvas/studio && npm run build --workspace designcanvas-cli",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit -p packages/core/tsconfig.json && tsc --noEmit -p packages/cli/tsconfig.json && tsc --noEmit -p packages/server/tsconfig.json"
+    "typecheck": "tsc --noEmit -p packages/core/tsconfig.json && tsc --noEmit -p packages/cli/tsconfig.json && tsc --noEmit -p packages/server/tsconfig.json && tsc --noEmit -p packages/studio/tsconfig.json"
   },
   "devDependencies": {
     "@types/css-tree": "2.3.10",
