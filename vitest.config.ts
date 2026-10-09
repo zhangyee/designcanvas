@@ -1,4 +1,5 @@
 import { defineConfig } from 'vitest/config';
 import projects from './vitest.workspace.js';
 
-export default defineConfig({ test: { projects } });
+// Real fsync, native process-identity probes and socket tests share host resources.
+export default defineConfig({ test: { projects, maxWorkers: 4 } });

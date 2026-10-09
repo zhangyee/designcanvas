@@ -31,6 +31,8 @@ input is used, which is sufficient for `init` and `task list`.
 | `snapshot create` | `taskId`, `baseTaskRevision`, `name` |
 | `snapshot list` | `taskId` |
 | `snapshot restore` | `taskId`, `baseTaskRevision`, `snapshotId` |
+| `open` | `taskId` |
+| `status`, `stop` | none |
 
 Artboard creation/replacement accepts either the canonical core document or
 `{ id?, name, semanticSlot, width, height, html }`. HTML is imported and sanitized
@@ -79,3 +81,30 @@ The offline interface calls the shared core APIs and transaction engine. Brief
 confirmation and authorization to generate designs remain the `/design` workflow's
 responsibility; the CLI does not fetch assets, generate designs, or modify application
 code.
+
+`open --json` starts or reuses this project's loopback service and returns
+`{ url }`. Pass the URL to Codex IAB; the CLI never launches an external browser.
+The URL's token expires after 60 seconds and can be redeemed once. Redemption
+sets an HttpOnly, SameSite=Strict cookie and redirects to a token-free Studio URL.
+Browser sessions expire after eight hours and authorize only the opened task.
+`GET /session` supplies the task identity and CSRF token; browser commands use
+`POST /commands` with the exact server Origin and `X-CSRF-Token` header.
+
+The service binds only `127.0.0.1` on an OS-assigned port. Runtime descriptors,
+private CLI credentials, locks, and logs live under
+`~/Library/Caches/DesignCanvas/runtime/<project-hash>/`; tests and callers may
+override the root with `DESIGNCANVAS_RUNTIME_ROOT`. Logs contain command names,
+durations, revisions, and error codes, with a 1 MiB active file and one rotated
+file. A service exits after 30 minutes without authenticated activity; requests
+in progress and connected SSE clients keep it active. `stop` uses authenticated
+HTTP and never sends signals to a PID from a stale runtime file.
+
+Commands automatically use a healthy service or fall back to the same offline
+dispatcher. A connection lost after command dispatch is reported without an
+automatic offline retry, because the commit may already have completed.
+`GET /events?taskId=...` accepts `Last-Event-ID` or `afterRevision`: a stale or
+missing revision receives a `manifest` event first, followed by `revision` events
+containing only `{ taskId, revision, changedArtboards }`. Consumers should replace
+their manifest on resync and fetch the requested artboard context as needed.
+Projection routes regenerate from canonical objects; `/assets/<sha256>` exposes
+only image/font references in the authorized task's sanitized projections.

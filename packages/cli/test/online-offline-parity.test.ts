@@ -1,0 +1,65 @@
+import { expect, it } from 'vitest';
+import { executeOffline } from '../src/offline-client.js';
+import { executeOnline } from '../src/server-client.js';
+import { toEnvelope } from '../src/envelope.js';
+import { service } from '../../server/test/fixture.js';
+import { brief, fixture } from './cli-fixture.js';
+import { cp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { readTask } from '@designcanvas/core';
+function normalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(normalize);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !['updatedAt', 'createdAt'].includes(key) && !(key === 'id' && 'manifestObject' in value)).map(([key, item]) => [key, normalize(item)]));
+}
+it('preserves exact results and errors for every command family across transports', async () => {
+  const s = await service();
+  for (const [command, input] of [
+    ['task show', { schemaVersion: 1, taskId: s.taskId }], ['brief show', { schemaVersion: 1, taskId: s.taskId }], ['variant list', { schemaVersion: 1, taskId: s.taskId }], ['artboard list', { schemaVersion: 1, taskId: s.taskId }], ['context', { schemaVersion: 1, taskId: s.taskId, artboardId: s.artboard.id }], ['snapshot list', { schemaVersion: 1, taskId: s.taskId }],
+    ['task rename', { schemaVersion: 1, taskId: s.taskId, baseTaskRevision: 0, name: 'Stale' }], ['brief set', { schemaVersion: 1, taskId: s.taskId, baseTaskRevision: 0, brief }], ['variant create', { schemaVersion: 1, taskId: s.taskId, baseTaskRevision: 0 }], ['artboard replace', { schemaVersion: 1 }], ['context', { schemaVersion: 1, taskId: s.taskId, artboardId: s.artboard.id, taskRevision: 0 }], ['transaction apply', s.patch(0, 'color', 'red')], ['snapshot create', { schemaVersion: 1, taskId: s.taskId, baseTaskRevision: 0, name: 'Stale' }], ['unknown', {}],
+  ] as const) {
+    const capture = async (fn: () => Promise<unknown>) => { try { return { ok: true, data: await fn() }; } catch (error) { return toEnvelope(error); } };
+    expect(await capture(() => executeOnline(s.project, command, input))).toEqual(await capture(() => executeOffline(command, input, s.project.root)));
+  }
+  expect(await executeOnline(s.project, 'transaction apply', s.patch(1, 'color', 'blue'))).toMatchObject({ revision: 2 });
+  expect(await executeOffline('context', { schemaVersion: 1, taskId: s.taskId, artboardId: s.artboard.id, nodeId: s.artboard.nodes[0]!.id }, s.project.root)).toMatchObject({ node: { component: { style: { color: 'blue' } } } });
+});
+it('produces matching successful writes and manifests from identical canonical state for every family', async () => {
+  const s = await service(); const task = { schemaVersion: 1, taskId: s.taskId }; const backup = join(s.root, 'parity-backup');
+  let revision = 1;
+  const commands: [string, Record<string, unknown>][] = [
+    ['task rename', { ...task, name: 'Renamed' }],
+    ['brief set', { ...task, brief: { ...brief, confirmed: true } }],
+    ['variant create', { ...task, variantId: randomUUID(), name: 'Alternative' }],
+    ['artboard replace', { ...task, artboard: { ...s.artboard, name: 'Changed' } }],
+    ['transaction apply', { ...task, operations: s.patch(1, 'color', 'orange').operations }],
+    ['snapshot create', { ...task, name: 'Saved' }],
+  ];
+  for (const [command, input] of commands) {
+    await cp(s.project.dataRoot, backup, { recursive: true });
+    const request = { ...input, baseTaskRevision: revision++ };
+    const offline = await executeOffline(command, request, s.project.root, { runtimeRoot: s.project.runtimeRoot });
+    const offlineManifest = await readTask(s.project, s.taskId);
+    await rm(s.project.dataRoot, { recursive: true }); await cp(backup, s.project.dataRoot, { recursive: true }); await rm(backup, { recursive: true });
+    const online = await executeOnline(s.project, command, request);
+    expect(normalize(online)).toEqual(normalize(offline));
+    const onlineManifest = await readTask(s.project, s.taskId);
+    expect(normalize(onlineManifest)).toEqual(normalize(offlineManifest));
+    expect(onlineManifest.taskRevision).toBe(revision);
+  }
+  const input = { ...task, artboardId: s.artboard.id };
+  expect(await executeOnline(s.project, 'context', input)).toEqual(await executeOffline('context', input, s.project.root));
+});
+it('open --json spawns a reusable daemon, returns a one-use IAB URL and stop ends it', async () => {
+  const { cli } = await fixture(); await cli(['init']);
+  const taskId = (await cli(['task', 'create'], { schemaVersion: 1, name: 'Open' })).envelope.data.taskId;
+  try {
+    const opened = await cli(['open'], { schemaVersion: 1, taskId }); expect(opened.exitCode).toBe(0); expect(opened.stderr).toBe('');
+    const url = opened.envelope.data.url; expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/open\?t=/);
+    expect((await fetch(url, { redirect: 'manual' })).status).toBe(303);
+    expect((await cli(['status'])).envelope.data.running).toBe(true);
+    expect((await cli(['task', 'show'], { schemaVersion: 1, taskId })).envelope.data.name).toBe('Open');
+  } finally { expect((await cli(['stop'])).exitCode).toBe(0); }
+  expect((await cli(['status'])).envelope.data.running).toBe(false);
+});

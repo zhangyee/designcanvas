@@ -12,6 +12,7 @@ import { ArtboardDocumentV1Schema, RevisionHistoryV1Schema, TransactionV1Schema,
 import type { ArtboardDocumentV1, JsonValue, SnapshotV1, TaskManifestV1, TransactionV1 } from './schema.js';
 import { readTask } from './tasks.js';
 import { projectArtboard } from './projection.js';
+import { publishCommit } from './commit-events.js';
 
 export interface CommitResult {
   taskId: string;
@@ -234,6 +235,7 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
     };
     await fail('after-object-write');
     await atomicWrite(project, join(task.root, 'task.json'), jsonBytes(next), () => fail('before-manifest-rename'));
+    publishCommit(project, { taskId: result.taskId, revision, changedArtboards: result.changedArtboards });
     await fail('after-manifest-rename');
     return result;
   });

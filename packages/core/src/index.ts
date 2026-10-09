@@ -8,6 +8,8 @@ export * from './quotas.js';
 export * from './lock.js';
 export * from './process-identity.js';
 export * from './transactions.js';
+export { subscribeCommits } from './commit-events.js';
+export type { CommittedRevision } from './commit-events.js';
 export * from './snapshots.js';
 export * from './gc.js';
 export * from './sanitize.js';

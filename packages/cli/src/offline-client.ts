@@ -1,12 +1,13 @@
 import { join } from 'node:path';
 import { DesignCanvasError, openProject, readPrivateFile } from '@designcanvas/core';
 import { commands } from './commands/index.js';
+import type { ProjectOptions } from '@designcanvas/core';
 
-export async function executeOffline(command: string, input: unknown, projectRoot: string): Promise<unknown> {
+export async function executeOffline(command: string, input: unknown, projectRoot: string, options: ProjectOptions = {}): Promise<unknown> {
   const handler = Object.hasOwn(commands, command) ? commands[command] : undefined;
   if (!handler) throw new DesignCanvasError('UNKNOWN_COMMAND', 'Unknown DesignCanvas command');
   let project;
-  try { project = openProject(projectRoot); }
+  try { project = openProject(projectRoot, options); }
   catch { throw new DesignCanvasError('INVALID_PROJECT', 'Project root must be an existing directory'); }
   if (command !== 'init') {
     let metadata: unknown;

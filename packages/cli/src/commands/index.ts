@@ -7,6 +7,7 @@ import { artboardCommands } from './artboard.js';
 import { transactionCommands } from './transaction.js';
 import { snapshotCommands } from './snapshot.js';
 import { contextCommands } from './context.js';
+import { serverCommands } from './server.js';
 
 export interface Command { execute(project: ProjectContext, input: unknown): Promise<unknown> }
-export const commands: Record<string, Command> = { ...projectCommands, ...taskCommands, ...briefCommands, ...variantCommands, ...artboardCommands, ...transactionCommands, ...snapshotCommands, ...contextCommands };
+export const commands: Record<string, Command> = { ...projectCommands, ...taskCommands, ...briefCommands, ...variantCommands, ...artboardCommands, ...transactionCommands, ...snapshotCommands, ...contextCommands, ...serverCommands };
