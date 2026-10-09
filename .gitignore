@@ -1,0 +1,29 @@
+# 草稿文件夹不进git
+scratchpad/
+
+# coding-agents draft documents
+.codex/
+docs/superpowers/
+.superpowers/
+
+# DesignCanvas local project/runtime data
+.designcanvas/
+
+# JavaScript / TypeScript dependencies and generated output
+node_modules/
+dist/
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+
+# Local environment and logs
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+
+# Native build output
+.build/
+DerivedData/
