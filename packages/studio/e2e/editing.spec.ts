@@ -94,7 +94,7 @@ test('enters containers and explains why cross-parent grouping is disabled', asy
 });
 test('resizing from the northwest preserves the opposite corner in Free layout', async ({ page, design }) => {
   await design.open(); await page.getByRole('button', { name: 'Layer 1', exact: true }).click();
-  const handle = page.frameLocator('.gjs-frame').locator('.moveable-control[data-direction="nw"]'); const box = (await handle.boundingBox())!;
+  const handle = page.frameLocator('.gjs-frame').locator('.moveable-control[data-direction="nw"]'); await expect(handle).toBeVisible(); const box = (await handle.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await page.mouse.down(); await page.mouse.move(box.x + box.width / 2 + 20, box.y + box.height / 2 + 10, { steps: 5 }); await page.mouse.up();
   const node = page.frameLocator('.gjs-frame').locator(`[data-dc-id="${ids[0]}"]`);
   await expect(node).toHaveCSS('width', '80px'); await expect(node).toHaveCSS('left', '20px'); await expect(node).toHaveCSS('top', '10px');

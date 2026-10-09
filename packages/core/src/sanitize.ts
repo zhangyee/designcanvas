@@ -61,11 +61,52 @@ export function sanitizeDesignCss(input: string, context: 'stylesheet' | 'declar
 /** Copy a stylesheet without retaining selector identities or leaking rules to
  * unrelated destination nodes. Media/state rules and font dependencies survive. */
 export interface CopiedSelectorIdentity { before: { id?: string; class?: string }; after: { id?: string; class?: string }; stableId?: string }
-export function remapDesignCss(input: string, ids: Record<string, string>, classes: Record<string, string>, stableIds: Record<string, string>, scoped = true, roots = Object.values(stableIds), identities: CopiedSelectorIdentity[] = []): string {
+export const inheritedProperties = new Set('color cursor direction visibility quotes font font-family font-size font-size-adjust font-stretch font-style font-variant font-weight font-feature-settings font-kerning font-language-override font-optical-sizing font-synthesis font-variation-settings line-height letter-spacing word-spacing text-align text-indent text-transform text-shadow text-rendering white-space white-space-collapse word-break overflow-wrap word-wrap hyphens tab-size list-style list-style-type list-style-position list-style-image fill fill-opacity fill-rule stroke stroke-width stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset stroke-opacity'.split(' '));
+/** Retain the rule's specificity, order and media while anchoring source-matched
+ * external context to copied subjects. Subject interactive states remain live. */
+export function materializeContextCss(input: string, matches: (selector: string) => string[]): string {
   const ast = parseCss(sanitizeDesignCss(input));
+  const states = new Set(['hover', 'active', 'focus', 'focus-visible', 'focus-within']);
+  const hasState = (node: CssNode) => { let found = false; walk(node, part => { if (part.type === 'PseudoClassSelector' && states.has(part.name)) found = true; }); return found; };
+  walk(ast, node => {
+    if (node.type !== 'Rule' || node.prelude.type !== 'SelectorList') return;
+    node.prelude.children.forEach(selector => {
+      if (selector.type !== 'Selector') return;
+      let external = false; walk(selector, part => { if (part.type === 'Combinator') external = true; });
+      if (!external) return;
+      const original = generate(selector); const probe = cloneCss(selector); let subjectState = '';
+      selector.children.forEach(part => { if (part.type === 'Combinator') subjectState = ''; else if (hasState(part)) subjectState += generate(part); });
+      // Only defer states on the copied subject. External ancestor/sibling
+      // states must actually match at capture time, not be invented on paste.
+      if (probe.type !== 'Selector') return;
+      let subjectParts: CssNode[] = [];
+      probe.children.forEach(part => { if (part.type === 'Combinator') subjectParts = []; else subjectParts.push(part); });
+      probe.children = probe.children.filter(part => !(subjectParts.includes(part) && hasState(part)));
+      const targets = matches(generate(probe)); if (!targets.length) return;
+      const anchored = parseCss(`:is(${original},${targets.map(id => `:where([data-dc-id="${id}"])${subjectState}`).join(',')})`, { context: 'selector' });
+      if (anchored.type === 'Selector') selector.children = anchored.children;
+    });
+    return walk.skip;
+  });
+  return generate(ast);
+}
+export function remapDesignCss(input: string, ids: Record<string, string>, classes: Record<string, string>, stableIds: Record<string, string>, scoped = true, roots = Object.values(stableIds), identities: CopiedSelectorIdentity[] = [], computedDefaults = false): string {
+  const ast = parseCss(sanitizeDesignCss(input));
+  const boundary = identities.map(identity => identity.stableId ? `[data-dc-id="${identity.stableId}"]` : identity.after.id ? `[id=${JSON.stringify(identity.after.id)}]` : `[class=${JSON.stringify(identity.after.class ?? '')}]`).join(',');
+  const preserveOutside = (node: CssNode, selectors: string[], item: ListItem<CssNode>, list: List<CssNode>) => {
+    const outside = boundary ? `:not(:where(${boundary}))${generate(node)}` : generate(node);
+    const replacement = parseCss(`:is(${outside},${[...new Set(selectors)].join(',')})`, { context: 'selector' });
+    if (replacement.type === 'Selector' && replacement.children.first) list.replace(item, { prev: null, next: null, data: replacement.children.first });
+  };
   walk(ast, (node, item, list) => {
-    if (node.type === 'IdSelector' && ids[ident.decode(node.name)]) node.name = ident.encode(ids[ident.decode(node.name)]!);
-    if (node.type === 'ClassSelector' && classes[ident.decode(node.name)]) node.name = ident.encode(classes[ident.decode(node.name)]!);
+    if ((node.type === 'IdSelector' || node.type === 'ClassSelector') && item && list) {
+      const mapped = (node.type === 'IdSelector' ? ids : classes)[ident.decode(node.name)];
+      if (mapped) {
+        if (scoped) preserveOutside(node, [`${node.type === 'IdSelector' ? '#' : '.'}${ident.encode(mapped)}`], item, list);
+        else node.name = ident.encode(mapped);
+        return walk.skip;
+      }
+    }
     if (node.type === 'AttributeSelector' && node.value && (node.value.type === 'String' || node.value.type === 'Identifier')) {
       const previous = node.value.type === 'String' ? node.value.value : ident.decode(node.value.name);
       const attribute = ident.decode(node.name.name).toLowerCase();
@@ -84,9 +125,8 @@ export function remapDesignCss(input: string, ids: Record<string, string>, class
           }
         };
         const selectors = identities.filter(identity => matches(identity.before[attribute])).map(identity => identity.stableId ? `[data-dc-id="${identity.stableId}"]` : identity.after.id ? `[id=${JSON.stringify(identity.after.id)}]` : `[class=${JSON.stringify(identity.after.class ?? '')}]`);
-        const replacement = parseCss(selectors.length ? `:is(${[...new Set(selectors)].join(',')})` : ':not(*)', { context: 'selector' });
-        if (replacement.type === 'Selector' && replacement.children.first) list.replace(item, { prev: null, next: null, data: replacement.children.first });
-        return;
+        if (selectors.length) preserveOutside(node, selectors, item, list);
+        return walk.skip;
       }
       const mapped = node.name.name === 'data-dc-id' ? stableIds[previous] : node.name.name === 'id' ? ids[previous] : undefined;
       if (mapped) node.value = { type: 'String', value: mapped };
@@ -94,7 +134,6 @@ export function remapDesignCss(input: string, ids: Record<string, string>, class
     if (node.type === 'Url' && node.value.startsWith('#') && ids[node.value.slice(1)]) node.value = `#${ids[node.value.slice(1)]}`;
   });
   const scope = Object.values(stableIds).map(id => `[data-dc-id="${id}"]`).join(',');
-  const inheritedProperties = new Set('color cursor direction visibility quotes font font-family font-size font-size-adjust font-stretch font-style font-variant font-weight font-feature-settings font-kerning font-language-override font-optical-sizing font-synthesis font-variation-settings line-height letter-spacing word-spacing text-align text-indent text-transform text-shadow text-rendering white-space white-space-collapse word-break overflow-wrap word-wrap hyphens tab-size list-style list-style-type list-style-position list-style-image fill fill-opacity fill-rule stroke stroke-width stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset stroke-opacity'.split(' '));
   if (scoped && scope) walk(ast, (node, item, list) => {
     if (node.type !== 'Rule' || node.prelude.type !== 'SelectorList') return;
     const isRoot = (selector: CssNode) => [':root', 'html', 'body', 'html body'].includes(generate(selector));
@@ -107,7 +146,7 @@ export function remapDesignCss(input: string, ids: Record<string, string>, class
       const inheritedSelector = parseCss(`:where(${roots.map(id => `[data-dc-id="${id}"]`).join(',')})`, { context: 'selectorList' });
       if (inheritedSelector.type !== 'SelectorList') return;
       inherited.prelude = inheritedSelector;
-      if (roots.length && !inherited.block.children.isEmpty) list.insertData(inherited, item);
+      if (!computedDefaults && roots.length && !inherited.block.children.isEmpty) list.insertData(inherited, item);
       node.prelude.children = node.prelude.children.filter(selector => !isRoot(selector));
       if (node.prelude.children.isEmpty) { list.remove(item); return walk.skip; }
     }

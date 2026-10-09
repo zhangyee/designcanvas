@@ -1,6 +1,6 @@
 import type { ArtboardDocumentV1, JsonValue, TransactionV1 } from '@designcanvas/core';
 import { groupAvailability } from '../canvas/selection.js';
-import { isSafeResourceUrl, stylesheetFromProject, remapDesignCss, sanitizeDesignHtml } from '@designcanvas/core/design-content';
+import { isSafeResourceUrl, stylesheetFromProject, remapDesignCss, sanitizeDesignHtml, styleFromRecord } from '@designcanvas/core/design-content';
 import type { CopiedSelectorIdentity } from '@designcanvas/core/design-content';
 export type Operation = TransactionV1['operations'][number];
 export type Component = Record<string, JsonValue>;
@@ -35,7 +35,7 @@ export function assertEditable(document: ArtboardDocumentV1, ids: string[], unlo
     }
   }
 }
-export function layerCommand(document: ArtboardDocumentV1, command: LayerCommand): ArtboardDocumentV1 {
+export function layerCommand(document: ArtboardDocumentV1, command: LayerCommand, context?: LayerClipboard): ArtboardDocumentV1 {
   const next = structuredClone(document); const all = layers(next); const root = rootComponent(next);
   const selected = 'ids' in command ? all.filter(layer => command.ids.includes(layer.id)) : [];
   assertEditable(next, selected.map(layer => layer.id));
@@ -70,7 +70,7 @@ export function layerCommand(document: ArtboardDocumentV1, command: LayerCommand
         list.splice(index, 1, ...children(layer.component));
       }
       if (command.type === 'duplicate') {
-        const copy = cloneContent(copyLayers(document, [layer.id]), true);
+        const copy = cloneContent({ ...copyLayers(document, [layer.id]), ...(context?.inherited ? { inherited: context.inherited } : {}) }, true);
         next.nodes.push(...copy.nodes); next.interactions.push(...copy.interactions);
         next.projectData.styles = stylesheetFromProject(next.projectData.styles) + copy.css;
         list.splice(index + 1, 0, ...copy.components);
@@ -86,7 +86,7 @@ export function patchProperties(document: ArtboardDocumentV1, ids: string[], pat
   assertEditable(document, ids, path[0] === 'locked' && value === false);
   return ids.map(nodeId => ({ type: 'node.patch', artboardId: document.id, nodeId, path, value }));
 }
-export interface LayerClipboard { components: Component[]; nodes: ArtboardDocumentV1['nodes']; css?: string; interactions?: ArtboardDocumentV1['interactions'] }
+export interface LayerClipboard { components: Component[]; nodes: ArtboardDocumentV1['nodes']; css?: string; contextCss?: string; inherited?: Record<string, Record<string, string>>; interactions?: ArtboardDocumentV1['interactions'] }
 export function copyLayers(document: ArtboardDocumentV1, ids: string[]): LayerClipboard {
   const all = layers(document); const selected = all.filter(layer => ids.includes(layer.id));
   const top = selected.filter(layer => { let parentId = layer.parentId; while (parentId) { if (ids.includes(parentId)) return false; parentId = all.find(parent => parent.id === parentId)?.parentId; } return true; });
@@ -125,7 +125,8 @@ function cloneContent(clipboard: LayerClipboard, preserveLocks = false, scoped =
   const nodes = Object.entries(stableIds).map(([previous, id]) => ({ ...(clipboard.nodes.find(node => node.id === previous) ?? { hidden: false, locked: false }), id, ...(!preserveLocks ? { locked: false } : {}) }));
   const interactions = (clipboard.interactions ?? []).filter(link => stableIds[link.triggerNodeId]).map(link => ({ ...structuredClone(link), triggerNodeId: stableIds[link.triggerNodeId]! }));
   const roots = components.flatMap(component => record(component.attributes) && typeof component.attributes['data-dc-id'] === 'string' ? [component.attributes['data-dc-id']] : []);
-  return { components, nodes, interactions, css: remapDesignCss(clipboard.css ?? '', ids, classes, stableIds, scoped, roots, identities) };
+  const defaults = Object.entries(clipboard.inherited ?? {}).filter(([id]) => stableIds[id]).map(([id, style]) => `:where([data-dc-id="${id}"]){${styleFromRecord(style)}}`).join('');
+  return { components, nodes, interactions, css: remapDesignCss(defaults + (clipboard.css ?? ''), ids, classes, stableIds, scoped, roots, identities, !!clipboard.inherited) };
 }
 export function duplicateArtboard(document: ArtboardDocumentV1): ArtboardDocumentV1 {
   const next = structuredClone(document); const copied = cloneContent({ ...copyLayers(document, []), components: [rootComponent(document)] }, true, false);
@@ -136,7 +137,7 @@ export function pasteLayers(document: ArtboardDocumentV1, clipboard: LayerClipbo
   const next = structuredClone(document); if (parentId) assertEditable(next, [parentId]);
   const target = parentId ? layers(next).find(layer => layer.id === parentId)?.component : rootComponent(next);
   if (!target) throw new Error('PARENT_REQUIRED');
-  const copied = cloneContent(clipboard); next.nodes.push(...copied.nodes); next.interactions.push(...copied.interactions); children(target).push(...copied.components);
+  const copied = cloneContent({ ...clipboard, ...(clipboard.contextCss !== undefined ? { css: clipboard.contextCss } : {}) }); next.nodes.push(...copied.nodes); next.interactions.push(...copied.interactions); children(target).push(...copied.components);
   next.projectData.styles = stylesheetFromProject(next.projectData.styles) + copied.css;
   if (next.nodes.length > 3000) throw new Error('LAYER_LIMIT'); return next;
 }
