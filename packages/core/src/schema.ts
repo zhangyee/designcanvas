@@ -1,0 +1,146 @@
+import { z } from 'zod';
+import { DesignCanvasError } from './errors.js';
+
+export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+export const JsonValueSchema: z.ZodType<JsonValue> = z.lazy(() => z.union([
+  z.null(), z.boolean(), z.number().finite(), z.string(), z.array(JsonValueSchema), z.record(JsonValueSchema),
+]));
+export const UuidSchema = z.string().uuid();
+export const Sha256Schema = z.string().regex(/^[a-f0-9]{64}$/);
+const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const text = z.string().min(1);
+const size = z.number().finite().positive();
+const timestamp = z.string().datetime();
+const version = z.literal(1);
+
+export const PrototypeInteractionV1Schema = z.object({
+  triggerNodeId: UuidSchema,
+  event: z.literal('click'),
+  action: z.object({ type: z.literal('navigate'), targetArtboardId: UuidSchema }).strict(),
+}).strict();
+
+export const NodeMetadataV1Schema = z.object({
+  id: UuidSchema,
+  locked: z.boolean(),
+  hidden: z.boolean(),
+  semanticRole: text.optional(),
+}).strict();
+
+export const ArtboardDocumentV1Schema = z.object({
+  schemaVersion: version,
+  id: UuidSchema,
+  taskRevision: revision,
+  artboardRevision: revision,
+  name: text,
+  semanticSlot: text,
+  width: size,
+  height: size,
+  projectData: z.record(JsonValueSchema),
+  nodes: z.array(NodeMetadataV1Schema).max(3000),
+  interactions: z.array(PrototypeInteractionV1Schema),
+}).strict().superRefine((document, context) => {
+  if (new Set(document.nodes.map(node => node.id)).size !== document.nodes.length) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['nodes'], message: 'Node IDs must be unique' });
+  }
+});
+
+export const SnapshotV1Schema = z.object({
+  schemaVersion: version,
+  id: UuidSchema,
+  taskRevision: revision,
+  manifestObject: Sha256Schema,
+  kind: z.enum(['automatic', 'manual']),
+  name: text.optional(),
+  pinned: z.boolean(),
+  createdAt: timestamp,
+}).strict().superRefine((snapshot, context) => {
+  if (snapshot.kind === 'manual' && snapshot.name === undefined) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['name'], message: 'Manual snapshots require a name' });
+  }
+});
+
+export const ArtboardReferenceV1Schema = z.object({
+  id: UuidSchema, name: text, semanticSlot: text, object: Sha256Schema,
+}).strict();
+export const VariantV1Schema = z.object({
+  id: UuidSchema,
+  number: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  name: text,
+  artboards: z.array(ArtboardReferenceV1Schema),
+}).strict();
+export const TaskManifestV1Schema = z.object({
+  schemaVersion: version,
+  taskId: UuidSchema,
+  taskRevision: revision,
+  name: text,
+  briefObject: Sha256Schema.nullable(),
+  nextVariantNumber: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  variants: z.array(VariantV1Schema),
+  snapshots: z.array(SnapshotV1Schema),
+  updatedAt: timestamp,
+}).strict().superRefine((manifest, context) => {
+  const artboards = manifest.variants.flatMap(variant => variant.artboards);
+  const unique = (values: (string | number)[], path: string[]) => {
+    if (new Set(values).size !== values.length) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path, message: 'Stable identities must be unique' });
+    }
+  };
+  unique(manifest.variants.map(variant => variant.id), ['variants']);
+  unique(manifest.variants.map(variant => variant.number), ['variants']);
+  unique(artboards.map(artboard => artboard.id), ['variants']);
+  unique(manifest.snapshots.map(snapshot => snapshot.id), ['snapshots']);
+  if (manifest.variants.some(variant => variant.number >= manifest.nextVariantNumber)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['nextVariantNumber'], message: 'Next variant number must exceed existing numbers' });
+  }
+  if (artboards.length > 30) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['variants'], message: 'A task supports at most 30 artboards' });
+  }
+  if (manifest.snapshots.filter(snapshot => snapshot.kind === 'automatic' && !snapshot.pinned).length > 20) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['snapshots'], message: 'Retain at most 20 unpinned automatic snapshots' });
+  }
+});
+
+export const BriefV1Schema = z.object({
+  schemaVersion: version,
+  goal: text,
+  audience: text,
+  designType: text,
+  target: z.object({ width: size, height: size, device: text.optional() }).strict(),
+  artboards: z.array(z.object({ name: text, semanticSlot: text, width: size, height: size }).strict()).min(1).max(30),
+  designSystem: z.array(text),
+  assets: z.array(text),
+  preserve: z.array(text),
+  mayChange: z.array(text),
+  contentAssumptions: z.array(text),
+  navigation: z.array(z.object({ from: text, to: text }).strict()),
+  missingAssets: z.array(z.object({ purpose: text, handling: z.enum(['pending', 'network-search', 'imagegen', 'placeholder']) }).strict()),
+  confirmed: z.boolean(),
+}).strict();
+
+export const TransactionOperationV1Schema = z.object({
+  type: z.literal('node.patch'),
+  artboardId: UuidSchema,
+  nodeId: UuidSchema,
+  path: z.array(text).min(1),
+  value: JsonValueSchema,
+}).strict();
+export const TransactionV1Schema = z.object({
+  schemaVersion: version,
+  taskId: UuidSchema,
+  baseTaskRevision: revision,
+  operations: z.array(TransactionOperationV1Schema).min(1),
+}).strict();
+
+export type TaskManifestV1 = z.infer<typeof TaskManifestV1Schema>;
+export type ArtboardDocumentV1 = z.infer<typeof ArtboardDocumentV1Schema>;
+export type BriefV1 = z.infer<typeof BriefV1Schema>;
+export type TransactionV1 = z.infer<typeof TransactionV1Schema>;
+export type SnapshotV1 = z.infer<typeof SnapshotV1Schema>;
+export type PrototypeInteractionV1 = z.infer<typeof PrototypeInteractionV1Schema>;
+
+export function parseWritableManifest(input: unknown): TaskManifestV1 {
+  if (typeof input === 'object' && input !== null && 'schemaVersion' in input && typeof input.schemaVersion === 'number' && input.schemaVersion > 1) {
+    throw new DesignCanvasError('SCHEMA_TOO_NEW', 'Task schema is newer than this version of DesignCanvas; upgrade before writing');
+  }
+  return TaskManifestV1Schema.parse(input);
+}

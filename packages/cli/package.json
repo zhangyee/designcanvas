@@ -1,0 +1,8 @@
+{
+  "name": "designcanvas-cli",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "engines": { "node": ">=22.12.0" },
+  "dependencies": { "@designcanvas/core": "0.1.0" }
+}
