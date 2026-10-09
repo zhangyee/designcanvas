@@ -5,3 +5,7 @@ export * from './project.js';
 export * from './object-store.js';
 export * from './tasks.js';
 export * from './quotas.js';
+export * from './lock.js';
+export * from './transactions.js';
+export * from './snapshots.js';
+export * from './gc.js';

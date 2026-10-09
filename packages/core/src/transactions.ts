@@ -1,0 +1,218 @@
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { DesignCanvasError } from './errors.js';
+import { atomicWrite, jsonBytes } from './fsync.js';
+import { withTaskLock } from './lock.js';
+import { getObject, putObject } from './object-store.js';
+import { openTask } from './paths.js';
+import type { TaskContext } from './paths.js';
+import type { ProjectContext } from './project.js';
+import { checkArtboardQuota } from './quotas.js';
+import { ArtboardDocumentV1Schema, RevisionHistoryV1Schema, TransactionV1Schema, parseWritableManifest } from './schema.js';
+import type { ArtboardDocumentV1, JsonValue, SnapshotV1, TaskManifestV1, TransactionV1 } from './schema.js';
+import { readTask } from './tasks.js';
+
+export interface CommitResult { taskId: string; revision: number; changedArtboards: string[] }
+export type CommitFault = 'after-object-write' | 'before-manifest-rename' | 'after-manifest-rename';
+export interface TransactionOptions {
+  failAt?: CommitFault;
+  onCommitPhase?: (phase: CommitFault) => void | Promise<void>;
+  /** Task 4 supplies the deterministic, sanitized projection generator. */
+  projectArtboard?: (document: ArtboardDocumentV1) => string | Promise<string>;
+}
+type Operation = TransactionV1['operations'][number];
+type History = { revision: number; paths: string[] }[];
+const escapePath = (part: string) => part.replaceAll('~', '~0').replaceAll('/', '~1');
+const pathOf = (operation: Operation): string => {
+  if (operation.type === 'node.patch') return ['artboards', operation.artboardId, 'nodes', operation.nodeId, ...operation.path].map(escapePath).join('/');
+  if (operation.type === 'artboard.replace' || operation.type === 'artboard.create') return `artboards/${operation.artboard.id}`;
+  if (operation.type === 'artboard.delete') return `artboards/${operation.artboardId}`;
+  if (operation.type === 'snapshot.restore') return 'artboards';
+  return operation.type;
+};
+const intersects = (one: string, two: string) => one === two || one.startsWith(`${two}/`) || two.startsWith(`${one}/`);
+function conflict(current: TaskManifestV1, operations: Operation[]): never {
+  throw new DesignCanvasError('REVISION_CONFLICT', 'Re-read the changed context before retrying', {
+    retryable: true,
+    details: { currentRevision: current.taskRevision, paths: [...new Set(operations.map(pathOf))], context: { taskId: current.taskId, artboardIds: [...new Set(operations.flatMap(operation => 'artboardId' in operation ? [operation.artboardId] : 'artboard' in operation ? [operation.artboard.id] : []))] } },
+  });
+}
+async function loadHistory(task: TaskContext, current: TaskManifestV1): Promise<History> {
+  if (!current.historyObject) return [];
+  return RevisionHistoryV1Schema.parse(JSON.parse(Buffer.from(await getObject(task, current.historyObject)).toString())).entries;
+}
+function validateBase(current: TaskManifestV1, transaction: TransactionV1, history: History): void {
+  if (current.taskRevision === transaction.baseTaskRevision) return;
+  if (transaction.baseTaskRevision > current.taskRevision || transaction.operations.some(operation => operation.type !== 'node.patch')) conflict(current, transaction.operations);
+  const since = history.filter(entry => entry.revision > transaction.baseTaskRevision);
+  if (since.length !== current.taskRevision - transaction.baseTaskRevision || since.some((entry, index) => entry.revision !== transaction.baseTaskRevision + index + 1)) conflict(current, transaction.operations);
+  const changed = transaction.operations.filter(operation => since.some(entry => entry.paths.some(path => intersects(path, pathOf(operation)))));
+  if (changed.length) conflict(current, changed);
+}
+function object(value: JsonValue | undefined): value is Record<string, JsonValue> { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+function findNodes(value: JsonValue, nodeId: string, found: Record<string, JsonValue>[] = []): Record<string, JsonValue>[] {
+  if (Array.isArray(value)) { for (const child of value) findNodes(child, nodeId, found); }
+  else if (object(value)) {
+    const attributes = value.attributes;
+    if (value.id === nodeId || (object(attributes) && attributes['data-dc-id'] === nodeId)) found.push(value);
+    for (const child of Object.values(value)) findNodes(child, nodeId, found);
+  }
+  return found;
+}
+function patchNode(document: ArtboardDocumentV1, operation: Extract<Operation, { type: 'node.patch' }>, current: TaskManifestV1): void {
+  // Structural edits and identity changes cannot masquerade as replayable property patches.
+  if (!['style', 'attributes', 'content', 'locked', 'hidden', 'semanticRole'].includes(operation.path[0]!) || operation.path.some(part => ['__proto__', 'prototype', 'constructor', 'id', 'data-dc-id', 'components'].includes(part))) throw new DesignCanvasError('INVALID_PATCH_PATH', 'Only nonstructural node properties can be patched');
+  if ((operation.path[0] === 'attributes' && operation.path.length !== 2) || (operation.path[0] === 'content' && (operation.path.length !== 1 || typeof operation.value !== 'string'))) throw new DesignCanvasError('INVALID_PATCH_PATH', 'Identity and structure cannot be changed through property patches');
+  const metadata = document.nodes.find(node => node.id === operation.nodeId);
+  if (!metadata) conflict(current, [operation]);
+  let target: Record<string, JsonValue>;
+  if (['locked', 'hidden', 'semanticRole'].includes(operation.path[0]!)) {
+    if (operation.path.length !== 1) throw new DesignCanvasError('INVALID_PATCH_PATH', 'Metadata fields are scalar');
+    target = metadata as unknown as Record<string, JsonValue>;
+  } else {
+    const matches = findNodes(document.projectData, operation.nodeId);
+    if (matches.length !== 1) conflict(current, [operation]);
+    target = matches[0]!;
+  }
+  for (const part of operation.path.slice(0, -1)) {
+    const value = target[part];
+    if (value === undefined) { const child: Record<string, JsonValue> = {}; target[part] = child; target = child; }
+    else if (object(value)) target = value;
+    else throw new DesignCanvasError('INVALID_PATCH_PATH', 'Patch traverses a non-object property');
+  }
+  target[operation.path.at(-1)!] = structuredClone(operation.value);
+}
+function trimSnapshots(snapshots: SnapshotV1[]): SnapshotV1[] {
+  let remove = Math.max(0, snapshots.filter(snapshot => snapshot.kind === 'automatic' && !snapshot.pinned).length - 20);
+  return snapshots.filter(snapshot => !(snapshot.kind === 'automatic' && !snapshot.pinned && remove-- > 0));
+}
+async function snapshot(task: TaskContext, current: TaskManifestV1, kind: 'automatic' | 'manual', id: string = randomUUID(), name?: string): Promise<SnapshotV1> {
+  // Snapshot bodies contain only the design state. Avoid transitive retention of evicted snapshots.
+  const { historyObject: _history, ...body } = current;
+  const manifestObject = await putObject(task, jsonBytes({ ...body, snapshots: [] }));
+  return { schemaVersion: 1, id, taskRevision: current.taskRevision, manifestObject, kind, pinned: false, createdAt: new Date().toISOString(), ...(name === undefined ? {} : { name }) };
+}
+export async function applyTransaction(project: ProjectContext, input: TransactionV1, options: TransactionOptions = {}): Promise<CommitResult> {
+  const transaction = TransactionV1Schema.parse(input);
+  return withTaskLock(project, transaction.taskId, async () => {
+    const task = openTask(project, transaction.taskId);
+    const current = await readTask(project, transaction.taskId);
+    const history = await loadHistory(task, current);
+    validateBase(current, transaction, history);
+    const revision = current.taskRevision + 1;
+    if (!Number.isSafeInteger(revision)) throw new DesignCanvasError('REVISION_EXHAUSTED', 'Task revision capacity reached');
+    let next = structuredClone(current);
+    const documents = new Map<string, ArtboardDocumentV1>();
+    const changed = new Set<string>();
+    const structural = new Set<string>();
+    const refs = () => next.variants.flatMap(variant => variant.artboards);
+    const load = async (id: string): Promise<ArtboardDocumentV1> => {
+      const cached = documents.get(id);
+      if (cached) return cached;
+      const ref = refs().find(reference => reference.id === id);
+      if (!ref) conflict(current, transaction.operations);
+      const document = ArtboardDocumentV1Schema.parse(JSON.parse(Buffer.from(await getObject(task, ref.object)).toString()));
+      if (document.id !== id) throw new DesignCanvasError('INVALID_ARTBOARD', 'Artboard identity does not match its reference');
+      documents.set(id, document);
+      return document;
+    };
+    const add = (variantId: string, document: ArtboardDocumentV1) => {
+      const variant = next.variants.find(candidate => candidate.id === variantId);
+      if (!variant) throw new DesignCanvasError('VARIANT_NOT_FOUND', 'Variant does not exist');
+      if (refs().some(reference => reference.id === document.id)) throw new DesignCanvasError('DUPLICATE_ARTBOARD', 'Artboard already exists');
+      variant.artboards.push({ id: document.id, name: document.name, semanticSlot: document.semanticSlot, object: '0'.repeat(64) });
+      documents.set(document.id, { ...structuredClone(document), artboardRevision: 0 });
+      changed.add(document.id); structural.add(document.id);
+    };
+    let automatic = transaction.operations.some(operation => ['artboard.replace', 'artboard.delete', 'variant.create', 'snapshot.restore'].includes(operation.type));
+    if (transaction.operations.some(operation => operation.type === 'snapshot.restore') && transaction.operations.length !== 1) throw new DesignCanvasError('INVALID_TRANSACTION', 'Snapshot restore must be a standalone transaction');
+    for (const operation of transaction.operations) {
+      switch (operation.type) {
+        case 'task.rename':
+          if (!operation.name.trim()) throw new DesignCanvasError('INVALID_TASK_NAME', 'Task name must not be empty');
+          next.name = operation.name; break;
+        case 'variant.create': {
+          if (next.variants.some(variant => variant.id === operation.variantId)) throw new DesignCanvasError('DUPLICATE_VARIANT', 'Variant already exists');
+          const number = next.nextVariantNumber++;
+          next.variants.push({ id: operation.variantId, number, name: operation.name ?? `Variant #${number}`, artboards: [] });
+          for (const document of operation.artboards) add(operation.variantId, document);
+          break;
+        }
+        case 'artboard.create': add(operation.variantId, operation.artboard); break;
+        case 'node.patch': {
+          const document = await load(operation.artboardId);
+          patchNode(document, operation, current);
+          changed.add(document.id); break;
+        }
+        case 'artboard.replace': {
+          const previous = await load(operation.artboard.id);
+          documents.set(operation.artboard.id, { ...structuredClone(operation.artboard), artboardRevision: previous.artboardRevision });
+          changed.add(operation.artboard.id); structural.add(operation.artboard.id); break;
+        }
+        case 'artboard.delete': {
+          await load(operation.artboardId);
+          for (const variant of next.variants) variant.artboards = variant.artboards.filter(reference => reference.id !== operation.artboardId);
+          documents.delete(operation.artboardId);
+          changed.add(operation.artboardId); structural.add(operation.artboardId); break;
+        }
+        case 'snapshot.create':
+          next.snapshots.push(await snapshot(task, current, 'manual', operation.snapshotId, operation.name)); break;
+        case 'snapshot.pin': {
+          const target = next.snapshots.find(candidate => candidate.id === operation.snapshotId);
+          if (!target) throw new DesignCanvasError('SNAPSHOT_NOT_FOUND', 'Snapshot does not exist');
+          target.pinned = operation.pinned; break;
+        }
+        case 'snapshot.restore': {
+          const target = current.snapshots.find(candidate => candidate.id === operation.snapshotId);
+          if (!target) throw new DesignCanvasError('SNAPSHOT_NOT_FOUND', 'Snapshot does not exist');
+          const restored = parseWritableManifest(JSON.parse(Buffer.from(await getObject(task, target.manifestObject)).toString()));
+          if (restored.taskId !== current.taskId) throw new DesignCanvasError('INVALID_SNAPSHOT', 'Snapshot belongs to a different task');
+          for (const reference of refs()) changed.add(reference.id);
+          next = { ...restored, nextVariantNumber: Math.max(current.nextVariantNumber, restored.nextVariantNumber), snapshots: next.snapshots };
+          for (const reference of refs()) {
+            const restoredDocument = await load(reference.id);
+            const oldRef = current.variants.flatMap(variant => variant.artboards).find(candidate => candidate.id === reference.id);
+            if (oldRef) {
+              const oldDocument = ArtboardDocumentV1Schema.parse(JSON.parse(Buffer.from(await getObject(task, oldRef.object)).toString()));
+              restoredDocument.artboardRevision = Math.max(oldDocument.artboardRevision, restoredDocument.artboardRevision);
+            }
+            changed.add(reference.id);
+          }
+          break;
+        }
+      }
+    }
+    checkArtboardQuota(next);
+    automatic ||= changed.size > 1;
+    // Refuse dangling prototype links; a later explicit interaction transaction can resolve them.
+    const ids = new Set(refs().map(reference => reference.id));
+    for (const ref of refs()) {
+      const document = await load(ref.id);
+      const dangling = document.interactions.filter(interaction => !ids.has(interaction.action.targetArtboardId));
+      if (dangling.length) throw new DesignCanvasError('DANGLING_INTERACTIONS', 'Resolve navigation links before deleting the target', { details: { artboardId: document.id, targetArtboardIds: dangling.map(interaction => interaction.action.targetArtboardId) } });
+    }
+    if (automatic) next.snapshots.push(await snapshot(task, current, 'automatic'));
+    next.snapshots = trimSnapshots(next.snapshots);
+    for (const id of changed) {
+      const ref = refs().find(reference => reference.id === id);
+      if (!ref) continue;
+      const document = ArtboardDocumentV1Schema.parse({ ...documents.get(id), taskRevision: revision, artboardRevision: documents.get(id)!.artboardRevision + 1 });
+      ref.object = await putObject(task, jsonBytes(document));
+      ref.name = document.name; ref.semanticSlot = document.semanticSlot;
+      if (options.projectArtboard) await atomicWrite(project, join(task.root, 'projections', `${id}.dc.html`), Buffer.from(await options.projectArtboard(document)));
+    }
+    const paths = [...new Set([...transaction.operations.map(pathOf), ...[...structural].map(id => `artboards/${id}`)])];
+    next.historyObject = await putObject(task, jsonBytes({ schemaVersion: 1, entries: [...history, { revision, paths }].slice(-100) }));
+    next.taskRevision = revision;
+    next.updatedAt = new Date().toISOString();
+    next = parseWritableManifest(next);
+    const fail = async (point: CommitFault) => {
+      await options.onCommitPhase?.(point);
+      if (options.failAt === point) throw new DesignCanvasError('INJECTED_FAILURE', `Injected failure at ${point}`);
+    };
+    await fail('after-object-write');
+    await atomicWrite(project, join(task.root, 'task.json'), jsonBytes(next), () => fail('before-manifest-rename'));
+    await fail('after-manifest-rename');
+    return { taskId: transaction.taskId, revision, changedArtboards: [...changed] };
+  });
+}

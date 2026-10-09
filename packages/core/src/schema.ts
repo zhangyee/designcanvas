@@ -74,6 +74,7 @@ export const TaskManifestV1Schema = z.object({
   taskRevision: revision,
   name: text,
   briefObject: Sha256Schema.nullable(),
+  historyObject: Sha256Schema.optional(),
   nextVariantNumber: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   variants: z.array(VariantV1Schema),
   snapshots: z.array(SnapshotV1Schema),
@@ -117,12 +118,26 @@ export const BriefV1Schema = z.object({
   confirmed: z.boolean(),
 }).strict();
 
-export const TransactionOperationV1Schema = z.object({
+export const TransactionOperationV1Schema = z.union([z.object({
   type: z.literal('node.patch'),
   artboardId: UuidSchema,
   nodeId: UuidSchema,
   path: z.array(text).min(1),
   value: JsonValueSchema,
+}).strict(),
+  z.object({ type: z.literal('task.rename'), name: text }).strict(),
+  z.object({ type: z.literal('variant.create'), variantId: UuidSchema, name: text.optional(), artboards: z.array(ArtboardDocumentV1Schema) }).strict(),
+  z.object({ type: z.literal('artboard.create'), variantId: UuidSchema, artboard: ArtboardDocumentV1Schema }).strict(),
+  z.object({ type: z.literal('artboard.replace'), artboard: ArtboardDocumentV1Schema }).strict(),
+  z.object({ type: z.literal('artboard.delete'), artboardId: UuidSchema }).strict(),
+  z.object({ type: z.literal('snapshot.create'), snapshotId: UuidSchema, name: text }).strict(),
+  z.object({ type: z.literal('snapshot.restore'), snapshotId: UuidSchema }).strict(),
+  z.object({ type: z.literal('snapshot.pin'), snapshotId: UuidSchema, pinned: z.boolean() }).strict(),
+]);
+/** Bounded proof metadata only: no prior design bodies or competing writable state. */
+export const RevisionHistoryV1Schema = z.object({
+  schemaVersion: version,
+  entries: z.array(z.object({ revision, paths: z.array(z.string()) }).strict()).max(100),
 }).strict();
 export const TransactionV1Schema = z.object({
   schemaVersion: version,

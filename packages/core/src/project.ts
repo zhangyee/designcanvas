@@ -3,16 +3,18 @@ import { createHash } from 'node:crypto';
 import { constants, realpathSync, statSync } from 'node:fs';
 import { mkdir, open } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
 import { promisify } from 'node:util';
 import { DesignCanvasError } from './errors.js';
 import { assertSafePath, isFsError, privateDirectory, readPrivateFile, syncParent } from './paths.js';
 
-export interface ProjectContext { readonly root: string; readonly dataRoot: string; readonly projectHash: string }
+export interface ProjectContext { readonly root: string; readonly dataRoot: string; readonly projectHash: string; readonly runtimeRoot: string }
+export interface ProjectOptions { runtimeRoot?: string }
 const git = promisify(execFile);
-export function openProject(root: string): ProjectContext {
+export function openProject(root: string, options: ProjectOptions = {}): ProjectContext {
   const normalized = realpathSync(resolve(root));
   if (!statSync(normalized).isDirectory()) throw new DesignCanvasError('INVALID_PROJECT', 'Project root must be a directory');
-  return { root: normalized, dataRoot: join(normalized, '.designcanvas'), projectHash: createHash('sha256').update(normalized).digest('hex') };
+  return { root: normalized, dataRoot: join(normalized, '.designcanvas'), projectHash: createHash('sha256').update(normalized).digest('hex'), runtimeRoot: resolve(options.runtimeRoot ?? process.env.DESIGNCANVAS_RUNTIME_ROOT ?? join(homedir(), 'Library/Caches/DesignCanvas/runtime')) };
 }
 async function addGitExclude(project: ProjectContext): Promise<void> {
   let path: string;
@@ -35,8 +37,8 @@ async function addGitExclude(project: ProjectContext): Promise<void> {
     }
   } finally { await file.close(); }
 }
-export async function initializeProject(root: string): Promise<ProjectContext> {
-  const project = openProject(root);
+export async function initializeProject(root: string, options: ProjectOptions = {}): Promise<ProjectContext> {
+  const project = openProject(root, options);
   await privateDirectory(project, project.dataRoot);
   for (const name of ['tasks', 'trash']) await privateDirectory(project, join(project.dataRoot, name));
   const path = assertSafePath(project, join(project.dataRoot, 'project.json'));
