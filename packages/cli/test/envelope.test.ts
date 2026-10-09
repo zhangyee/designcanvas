@@ -13,3 +13,8 @@ it('omits absent details and preserves successful typed results', () => {
   expect(toEnvelope(new DesignCanvasError('INVALID_INPUT', 'Invalid input')).error).toEqual({ code: 'INVALID_INPUT', message: 'Invalid input', retryable: false });
   expect(successEnvelope({ taskRevision: 42 })).toEqual({ schemaVersion: 1, ok: true, data: { taskRevision: 42 } });
 });
+
+it('rejects missing command results instead of serializing success without required data', () => {
+  expect(() => successEnvelope(undefined)).toThrowError(expect.objectContaining({ code: 'INTERNAL_ERROR' }));
+  expect(JSON.parse(JSON.stringify(successEnvelope(null)))).toEqual({ schemaVersion: 1, ok: true, data: null });
+});

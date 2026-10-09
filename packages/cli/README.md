@@ -62,6 +62,19 @@ revision expectations must match current state. `STALE_TARGET`, `NODE_NOT_FOUND`
 no replacement target is guessed. Briefs, unrelated artboards, history, and
 annotation bodies are never included in node context.
 
+Node lookup follows only `pages[0].component` and its rendered `components`
+descendants. Targets must use the projector's `attributes['data-dc-id']` and agree
+with canonical node metadata; arbitrary object IDs and orphan metadata do not
+identify a node. Node results omit unrelated component extension fields.
+
+Variant creation returns the variant captured by its own committed transaction,
+including its stable number and final artboard references. A subsequent snapshot
+restore may remove that variant from current state without changing the creation
+result. `transaction apply` includes optional `createdVariants` for transactions
+that create variants; other transaction results retain their existing shape.
+An absent command result becomes `INTERNAL_ERROR` instead of a success envelope
+with missing `data`; explicit `null` remains a valid result.
+
 The offline interface calls the shared core APIs and transaction engine. Brief
 confirmation and authorization to generate designs remain the `/design` workflow's
 responsibility; the CLI does not fetch assets, generate designs, or modify application

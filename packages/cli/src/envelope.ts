@@ -13,6 +13,7 @@ export interface ErrorEnvelope {
 }
 
 export function successEnvelope<T>(data: T): SuccessEnvelope<T> {
+  if (data === undefined) throw new DesignCanvasError('INTERNAL_ERROR', 'Command produced no result');
   return { schemaVersion: 1, ok: true, data };
 }
 

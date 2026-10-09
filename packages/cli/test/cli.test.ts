@@ -161,3 +161,31 @@ it('validates every read command schema and keeps project initialization explici
   expect(badReplacement.envelope.error.code).toBe('INVALID_INPUT');
   expect((await cli(['task', 'show'], { schemaVersion: 1, taskId })).envelope.data.taskRevision).toBe(0);
 });
+
+it('rejects orphan IDs outside the rendered component tree without returning unrelated private data', async () => {
+  const { cli } = await fixture(); await cli(['init']);
+  const taskId = (await cli(['task', 'create'], { schemaVersion: 1, name: 'Context boundary' })).envelope.data.taskId;
+  const canonical = importArtboardHtml(artboard());
+  const assetId = randomUUID(); const configId = randomUUID(); const arbitraryId = randomUUID();
+  canonical.nodes.push(...[assetId, configId, arbitraryId].map(id => ({ id, hidden: false, locked: false })));
+  canonical.projectData.assets = [{ id: assetId, privatePayload: 'PRIVATE ASSET DATA' }];
+  const page = (canonical.projectData.pages as any[])[0]; const wrapper = page.component;
+  wrapper.id = arbitraryId;
+  const main = wrapper.components[0];
+  main.privatePayload = 'PRIVATE COMPONENT EXTENSION';
+  main.editorConfiguration = { attributes: { 'data-dc-id': configId }, privatePayload: 'PRIVATE EDITOR CONFIG' };
+  const variant = await cli(['variant', 'create'], { schemaVersion: 1, taskId, baseTaskRevision: 0, artboards: [canonical] });
+  expect(variant.exitCode).toBe(0);
+  const projection = await cli(['artboard', 'export-html'], { schemaVersion: 1, taskId, artboardId: canonical.id });
+  expect(projection.exitCode).toBe(0); expect(projection.envelope.data.html).toContain('Pay securely');
+  expect(projection.stdout).not.toContain('PRIVATE');
+  for (const nodeId of [assetId, configId, arbitraryId]) {
+    const result = await cli(['context'], { schemaVersion: 1, taskId, artboardId: canonical.id, nodeId });
+    expect(result.exitCode).not.toBe(0);
+    expect(result.envelope.error.code).toBe('NODE_NOT_FOUND');
+    expect(result.stdout).not.toContain('PRIVATE');
+  }
+  const node = await cli(['context'], { schemaVersion: 1, taskId, artboardId: canonical.id, nodeId: canonical.nodes[0]!.id });
+  expect(node.exitCode).toBe(0); expect(node.envelope.data.node.component.tagName).toBe('main');
+  expect(node.stdout).toContain('Pay securely'); expect(node.stdout).not.toContain('PRIVATE');
+});

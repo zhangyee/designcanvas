@@ -13,7 +13,13 @@ import type { ArtboardDocumentV1, JsonValue, SnapshotV1, TaskManifestV1, Transac
 import { readTask } from './tasks.js';
 import { projectArtboard } from './projection.js';
 
-export interface CommitResult { taskId: string; revision: number; changedArtboards: string[] }
+export interface CommitResult {
+  taskId: string;
+  revision: number;
+  changedArtboards: string[];
+  /** Detached creation results captured from the committed manifest while holding the task lock. */
+  createdVariants?: TaskManifestV1['variants'];
+}
 export type CommitFault = 'after-object-write' | 'before-manifest-rename' | 'after-manifest-rename';
 export interface TransactionOptions {
   failAt?: CommitFault;
@@ -217,6 +223,11 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
     next.taskRevision = revision;
     next.updatedAt = new Date().toISOString();
     next = parseWritableManifest(next);
+    const createdIds = new Set(transaction.operations.flatMap(operation => operation.type === 'variant.create' ? [operation.variantId] : []));
+    const result: CommitResult = {
+      taskId: transaction.taskId, revision, changedArtboards: [...changed],
+      ...(createdIds.size === 0 ? {} : { createdVariants: structuredClone(next.variants.filter(variant => createdIds.has(variant.id))) }),
+    };
     const fail = async (point: CommitFault) => {
       await options.onCommitPhase?.(point);
       if (options.failAt === point) throw new DesignCanvasError('INJECTED_FAILURE', `Injected failure at ${point}`);
@@ -224,6 +235,6 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
     await fail('after-object-write');
     await atomicWrite(project, join(task.root, 'task.json'), jsonBytes(next), () => fail('before-manifest-rename'));
     await fail('after-manifest-rename');
-    return { taskId: transaction.taskId, revision, changedArtboards: [...changed] };
+    return result;
   });
 }
