@@ -1,5 +1,5 @@
 import type { ArtboardDocumentV1, JsonValue } from '@designcanvas/core';
-import { componentHtml, sanitizeDesignHtml, sanitizeDesignCss, styleFromRecord, isSafeResourceUrl } from '@designcanvas/core/design-content';
+import { componentHtml, sanitizeDesignHtml, stylesheetFromProject, isSafeResourceUrl } from '@designcanvas/core/design-content';
 export type GrapesProjectData = Record<string, unknown>;
 export interface AdapterMetadata { document: ArtboardDocumentV1; loadedProject: GrapesProjectData }
 const clone = <T,>(value: T): T => structuredClone(value);
@@ -39,12 +39,7 @@ export function canonicalToGrapes(document: ArtboardDocumentV1): GrapesProjectDa
     delete page.frames;
     if (record(page.component) && page.component.type !== 'wrapper') page.component = { type: 'wrapper', components: [page.component] };
   }
-  if (typeof project.styles === 'string') project.styles = sanitizeDesignCss(project.styles);
-  else if (Array.isArray(project.styles)) project.styles = project.styles.map(rule => {
-    if (!record(rule)) return rule;
-    const safe = sanitizeDesignHtml(`<div style="${styleFromRecord(rule.style, Array.isArray(rule.dcStyleOrder) ? rule.dcStyleOrder as string[] : undefined).replaceAll('"', '&quot;')}"></div>`);
-    return { ...rule, style: safe.components[0]?.style ?? {} };
-  });
+  project.styles = stylesheetFromProject(project.styles);
   if (Array.isArray(project.assets)) project.assets = project.assets.filter(asset => record(asset) && typeof asset.src === 'string' && isSafeResourceUrl(asset.src));
   delete project.dataSources;
   delete project.symbols;
@@ -77,18 +72,38 @@ function edited(source: unknown, before: unknown, current: unknown): unknown {
   }
   return clone(current);
 }
+/** Legacy element.content is parsed into child components by Grapes. Adopt that one representation
+ * in the merge source so old content cannot coexist with edited/deleted normalized text children.
+ */
+function normalizeSourceContent(component: unknown): void {
+  if (!record(component) || component.type === 'textnode') return;
+  if (typeof component.content === 'string') {
+    const fragment = sanitizeDesignHtml(componentHtml({ ...component, components: [] } as JsonValue));
+    const normalized = component.type === 'wrapper' ? fragment.wrapper : fragment.components[0];
+    const children = normalized?.components ?? fragment.components;
+    component.components = [...clone(children), ...(Array.isArray(component.components) ? component.components : [])];
+    delete component.content;
+  }
+  if (Array.isArray(component.components)) component.components.forEach(normalizeSourceContent);
+}
 export function grapesToCanonical(data: GrapesProjectData, metadata: ArtboardDocumentV1 | AdapterMetadata): ArtboardDocumentV1 {
   const document = 'document' in metadata ? metadata.document : metadata;
   const before = 'document' in metadata ? metadata.loadedProject : canonicalToGrapes(document);
   const project = flatProject(data); const beforeProject = flatProject(before);
   const sourceProject = clone(document.projectData);
+  // Rejected serialized rules never enter the loaded baseline. Keep its source membership aligned
+  // so a valid sibling edit cannot inherit a stripped predecessor's syntax-bearing fields.
+  if (Array.isArray(sourceProject.styles)) sourceProject.styles = sourceProject.styles.filter(rule => stylesheetFromProject([rule]) !== '');
+  if (Array.isArray(sourceProject.pages)) for (const page of sourceProject.pages) if (record(page)) normalizeSourceContent(page.component);
   const sourcePages = sourceProject.pages;
   const currentPages = project.pages; const previousPages = beforeProject.pages;
   if (Array.isArray(sourcePages) && Array.isArray(currentPages) && Array.isArray(previousPages)) sourcePages.forEach((sourcePage, index) => {
     const page = currentPages[index]; const old = previousPages[index];
     if (record(sourcePage) && record(sourcePage.component) && sourcePage.component.type !== 'wrapper' && record(page) && record(page.component) && record(old) && record(old.component)) {
       const children = page.component.components; const previous = old.component.components;
-      if (Array.isArray(children) && children.length === 1 && Array.isArray(previous)) { page.component = children[0]; old.component = previous[0]; }
+      const properties = (component: Record<string, unknown>) => Object.fromEntries(Object.entries(component).filter(([key]) => key !== 'components'));
+      const wrapperUnchanged = equal(properties(page.component), properties(old.component));
+      if (wrapperUnchanged && Array.isArray(children) && children.length === 1 && Array.isArray(previous)) { page.component = children[0]; old.component = previous[0]; }
       else sourcePage.component = { type: 'wrapper', components: [sourcePage.component] };
     }
   });

@@ -1,5 +1,4 @@
 import { join } from 'node:path';
-import { ident } from 'css-tree';
 import { DesignCanvasError } from './errors.js';
 import { atomicWrite } from './fsync.js';
 import { withTaskLock } from './lock.js';
@@ -8,28 +7,12 @@ import { isFsError, openTask, privateDirectory, readPrivateFile } from './paths.
 import type { ProjectContext } from './project.js';
 import { ArtboardDocumentV1Schema, UuidSchema } from './schema.js';
 import type { ArtboardDocumentV1, JsonValue } from './schema.js';
-import { componentHtml, escapeHtml, sanitizeDesignCss, sanitizeDesignHtml, styleFromRecord } from './sanitize.js';
+import { componentHtml, escapeHtml, sanitizeDesignHtml, styleFromRecord, stylesheetFromProject } from './sanitize.js';
 import type { DesignComponent } from './sanitize.js';
 import { readTask } from './tasks.js';
 
 export const projectionCsp = "default-src 'none'; img-src 'self' data: blob:; font-src 'self' data: blob:; style-src 'unsafe-inline'; script-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 function record(value: JsonValue | undefined): value is Record<string, JsonValue> { return !!value && typeof value === 'object' && !Array.isArray(value); }
-function cssFromProject(value: JsonValue | undefined): string {
-  if (typeof value === 'string') return sanitizeDesignCss(value);
-  if (!Array.isArray(value)) return '';
-  return value.map(rule => {
-    if (!record(rule)) return '';
-    const selectors = Array.isArray(rule.selectors) ? rule.selectors.map(selector => typeof selector === 'string' ? (selector.startsWith('#') || selector.startsWith('.') ? selector : `.${ident.encode(selector)}`) : record(selector) && typeof selector.name === 'string' ? `${selector.type === 2 ? '#' : selector.type === 3 ? '' : '.'}${ident.encode(selector.name)}` : '').filter(Boolean).join('') : typeof rule.selectors === 'string' ? rule.selectors : '';
-    const state = typeof rule.state === 'string' && rule.state ? `:${rule.state}` : '';
-    const declarations = record(rule.style) ? Object.fromEntries(Object.entries(rule.style).map(([key, value]) => [key, typeof value === 'string' && (rule.important === true || (Array.isArray(rule.important) && rule.important.includes(key))) && !value.endsWith('!important') ? `${value}!important` : value])) : {};
-    const style = styleFromRecord(declarations, Array.isArray(rule.dcStyleOrder) ? rule.dcStyleOrder.filter((property): property is string => typeof property === 'string') : undefined);
-    const selector = [selectors ? `${selectors}${state}` : '', typeof rule.selectorsAdd === 'string' ? rule.selectorsAdd : ''].filter(Boolean).join(',');
-    let css = selector ? `${selector}{${style}}` : '';
-    if (rule.atRuleType === 'font-face') css = `@font-face{${style}}`;
-    else if (typeof rule.atRuleType === 'string' && typeof rule.mediaText === 'string') css = `@${rule.atRuleType} ${rule.mediaText}{${css}}`;
-    return sanitizeDesignCss(css);
-  }).join('');
-}
 export function projectArtboard(input: ArtboardDocumentV1): string {
   const document = ArtboardDocumentV1Schema.parse(input);
   const pages = document.projectData.pages;
@@ -54,7 +37,7 @@ export function projectArtboard(input: ArtboardDocumentV1): string {
   };
   if (fragment.wrapper) visit(fragment.wrapper); else fragment.components.forEach(visit);
   const html = fragment.components.map(component => componentHtml(component, true)).join('');
-  const css = [cssFromProject(document.projectData.styles), fragment.css, document.nodes.some(node => node.hidden) ? '[data-dc-hidden="true"]{display:none!important}' : ''].filter(Boolean).join('');
+  const css = [stylesheetFromProject(document.projectData.styles), fragment.css, document.nodes.some(node => node.hidden) ? '[data-dc-hidden="true"]{display:none!important}' : ''].filter(Boolean).join('');
   const bodyAttrs: Record<string, string> = { ...fragment.wrapper?.attributes, 'data-dc-artboard-id': document.id, 'data-dc-artboard-revision': String(document.artboardRevision), 'data-dc-task-revision': String(document.taskRevision) };
   let wrapperStyle = styleFromRecord(fragment.wrapper?.style, fragment.wrapper?.dcStyleOrder);
   if (fragment.wrapper?.attributes?.['data-dc-hidden'] === 'true') wrapperStyle = `${wrapperStyle}${wrapperStyle ? ';' : ''}display:none!important`;

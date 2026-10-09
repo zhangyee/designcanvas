@@ -76,6 +76,42 @@ export function styleFromRecord(input: unknown, order?: string[]): string {
   return ordered.filter(([key]) => /^--[\w-]+$|^[a-zA-Z-]+$/.test(key))
     .flatMap(([key, value]) => (Array.isArray(value) ? value : [value]).filter(item => typeof item === 'string' || (typeof item === 'number' && Number.isFinite(item))).map(item => sanitizeDesignCss(`${key}:${String(item)}`, 'declarationList'))).filter(Boolean).join(';');
 }
+/** Convert project rules to complete static CSS and validate each syntax-bearing field in its AST context.
+ * A declaration-only sanitizer is insufficient: selector/state/at-rule strings can otherwise break out
+ * of their intended rule and inject another rule before the editor's CSS loader sees them.
+ */
+export function stylesheetFromProject(value: unknown): string {
+  if (typeof value === 'string') return sanitizeDesignCss(value);
+  if (!Array.isArray(value)) return '';
+  const record = (input: unknown): input is Record<string, unknown> => !!input && typeof input === 'object' && !Array.isArray(input);
+  return value.map(rule => {
+    if (!record(rule)) return '';
+    const selectors = Array.isArray(rule.selectors) ? rule.selectors.map(selector => typeof selector === 'string' ? (selector.startsWith('#') || selector.startsWith('.') ? selector : `.${ident.encode(selector)}`) : record(selector) && typeof selector.name === 'string' ? `${selector.type === 2 ? '#' : selector.type === 3 ? '' : '.'}${ident.encode(selector.name)}` : '').filter(Boolean).join('') : typeof rule.selectors === 'string' ? rule.selectors : '';
+    const state = typeof rule.state === 'string' && rule.state ? `:${rule.state}` : '';
+    const declarations = record(rule.style) ? Object.fromEntries(Object.entries(rule.style).map(([key, item]) => [key, typeof item === 'string' && (rule.important === true || (Array.isArray(rule.important) && rule.important.includes(key))) && !item.endsWith('!important') ? `${item}!important` : item])) : {};
+    const style = styleFromRecord(declarations, Array.isArray(rule.dcStyleOrder) ? rule.dcStyleOrder.filter((property): property is string => typeof property === 'string') : undefined);
+    const selector = [selectors ? `${selectors}${state}` : '', typeof rule.selectorsAdd === 'string' ? rule.selectorsAdd : ''].filter(Boolean).join(',');
+    try {
+      if (selector) { const ast = parseCss(selector, { context: 'selectorList' }); if (ast.type !== 'SelectorList' || !safeCssTree(ast)) return ''; }
+      if (state) {
+        const ast = parseCss(state, { context: 'selector' });
+        if (ast.type !== 'Selector' || ast.children.toArray().some(node => !['PseudoClassSelector', 'PseudoElementSelector'].includes(node.type)) || !safeCssTree(ast)) return '';
+      }
+      let css = selector ? `${selector}{${style}}` : '';
+      if (rule.atRuleType !== undefined && rule.atRuleType !== '') {
+        if (typeof rule.atRuleType !== 'string' || !['media', 'supports', 'container', 'layer', 'scope', 'font-face', 'starting-style'].includes(rule.atRuleType)) return '';
+        if (rule.atRuleType === 'font-face') css = `@font-face{${style}}`;
+        else {
+          if (typeof rule.mediaText !== 'string') return '';
+          if (rule.mediaText) { const ast = parseCss(rule.mediaText, { context: 'atrulePrelude', atrule: rule.atRuleType }); if (ast.type !== 'AtrulePrelude' || !safeCssTree(ast)) return ''; }
+          css = `@${rule.atRuleType} ${rule.mediaText}{${css}}`;
+        }
+      }
+      // The complete stylesheet passes the same declaration/resource checks as raw CSS.
+      return sanitizeDesignCss(css);
+    } catch { return ''; }
+  }).join('');
+}
 function declarations(input: string, removeProjectedHiddenOverride = false): Pick<DesignComponent, 'style' | 'dcStyleOrder'> {
   const result: Record<string, string | string[]> = Object.create(null) as Record<string, string | string[]>;
   const order: string[] = [];

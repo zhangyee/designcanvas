@@ -4,6 +4,7 @@ import { createEditor } from '../src/editor/create-editor.js';
 import { goldenCorpus, wrapperArtboard } from './fixtures/golden-corpus.js';
 import { orderedRuleArtboard } from './fixtures/golden-corpus.js';
 import { goldenArtboard } from './fixtures/golden-corpus.js';
+import { projectArtboard } from '@designcanvas/core';
 import type { JsonValue } from '@designcanvas/core';
 const editors: ReturnType<typeof createEditor>[] = [];
 afterEach(() => { editors.splice(0).forEach(editor => editor.destroy()); document.body.innerHTML = ''; });
@@ -105,4 +106,67 @@ it('restores a removed node through session undo without replacing its stable id
   expect(active.toCanonical().nodes).toEqual([]);
   active.editor.UndoManager.undo();
   expect(active.toCanonical()).toEqual(goldenArtboard);
+});
+it.each(['edit', 'delete'] as const)('uses normalized child text as the single canonical representation after a legacy content %s', action => {
+  const doc = structuredClone(goldenArtboard);
+  const source = (doc.projectData.pages as { component: Record<string, JsonValue> }[])[0]!.component;
+  delete source.components; source.content = 'Original';
+  const active = mount(doc); const element = active.editor.getWrapper()!.components().at(0)!;
+  const text = element.components().at(0)!;
+  if (action === 'edit') text.set('content', 'Edited'); else text.remove();
+  const output = active.toCanonical();
+  const component = (output.projectData.pages as { component: Record<string, unknown> }[])[0]!.component;
+  expect(component).not.toHaveProperty('content');
+  expect(projectArtboard(output)).not.toContain('Original');
+  if (action === 'edit') expect(projectArtboard(output).match(/Edited/g)).toHaveLength(1);
+  else expect(component.components ?? []).toEqual([]);
+});
+it.each([
+  { selectorsAdd: 'h1{}body{background-image:url(https://external.example/leak.png)}/*' },
+  { selectors: 'h1{}body{background-image:url(https://external.example/leak.png)}/*' },
+  { state: 'hover{}body{background-image:url(https://external.example/leak.png)}/*' },
+  { atRuleType: 'media', mediaText: '(min-width:1px){}body{background-image:url(https://external.example/leak.png)}/*' },
+  { atRuleType: 'media{}body{background-image:url(https://external.example/leak.png)}/*', mediaText: '(min-width:1px)' },
+])('rejects serialized stylesheet syntax injection before loading the real editor: %j', injection => {
+  const doc = structuredClone(goldenArtboard);
+  doc.projectData.styles = [{ selectors: 'h1', style: { color: 'red' }, ...injection }];
+  const active = mount(doc);
+  const css = active.editor.getCss()!;
+  expect(css).not.toContain('external.example');
+  expect(css).not.toContain('background-image');
+  expect(css).not.toContain('body{');
+});
+it('preserves meaningful edits to a synthesized wrapper while retaining its canonical child', () => {
+  const active = mount(goldenArtboard); const wrapper = active.editor.getWrapper()!;
+  wrapper.addAttributes({ title: 'Edited canvas' }); wrapper.addStyle({ padding: '19.875px' });
+  const output = active.toCanonical();
+  const component = (output.projectData.pages as { component: Record<string, unknown> }[])[0]!.component;
+  expect(component).toMatchObject({ type: 'wrapper', attributes: { title: 'Edited canvas' }, style: { padding: '19.875px' } });
+  expect(projectArtboard(output)).toContain('padding:19.875px');
+  expect(projectArtboard(output)).toContain('Pay &lt;now&gt; &amp; review');
+  expect(output.nodes).toEqual(goldenArtboard.nodes);
+});
+it('keeps a valid stylesheet sibling authoritative after stripping an injected predecessor', () => {
+  const doc = structuredClone(goldenArtboard);
+  doc.projectData.styles = [
+    { selectorsAdd: 'h1{}body{background-image:url(https://external.example/leak.png)}/*', style: { color: 'red' } },
+    { selectors: [{ name: 'h1', type: 3 }], state: 'hover', style: { color: 'blue' }, dcStyleOrder: ['color'] },
+  ];
+  const active = mount(doc); active.editor.Css.setRule('h1:hover', { color: 'green' });
+  expect(projectArtboard(active.toCanonical())).toContain('h1:hover{color:green}');
+  expect(projectArtboard(active.toCanonical())).not.toContain('external.example');
+});
+it('retains valid serialized pseudo states and media rules through complete stylesheet sanitation', () => {
+  const doc = structuredClone(goldenArtboard);
+  doc.projectData.styles = [
+    { selectors: [{ name: 'h1', type: 3 }], state: 'hover', style: { gap: '7.375px' } },
+    { selectors: [{ name: 'h1', type: 3 }], state: 'focus', style: { outline: '1.25px solid' } },
+    { selectors: [{ name: 'h1', type: 3 }], atRuleType: 'media', mediaText: '(min-width:390.125px)', style: { display: 'grid', 'grid-template-columns': '1fr 2fr', gap: '3.125px' } },
+  ];
+  const active = mount(doc); const css = active.editor.getCss()!;
+  expect(css).toContain('h1:hover{gap:7.375px;}');
+  expect(css).toContain('h1:focus{outline:1.25px solid;}');
+  expect(css).toContain('@media (min-width:390.125px)');
+  expect(css).toContain('grid-template-columns:1fr 2fr;gap:3.125px;');
+  expect(active.toCanonical()).toEqual(doc);
 });
