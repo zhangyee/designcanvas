@@ -70,7 +70,9 @@ export function layerCommand(document: ArtboardDocumentV1, command: LayerCommand
         list.splice(index, 1, ...children(layer.component));
       }
       if (command.type === 'duplicate') {
-        const copy = cloneContent({ ...copyLayers(document, [layer.id]), ...(context?.inherited ? { inherited: context.inherited } : {}), ...(context?.contextCss !== undefined ? { css: context.contextCss } : {}) }, true);
+        const source = copyLayers(document, [layer.id]);
+        const contextual = context?.components.find(component => record(component.attributes) && component.attributes['data-dc-id'] === layer.id);
+        const copy = cloneContent({ ...source, ...(contextual ? { components: [contextual] } : {}), ...(context?.inherited ? { inherited: context.inherited } : {}), ...(context?.contextCss !== undefined ? { css: context.contextCss } : {}) }, true);
         next.nodes.push(...copy.nodes); next.interactions.push(...copy.interactions);
         next.projectData.styles = stylesheetFromProject(next.projectData.styles) + copy.css;
         list.splice(index + 1, 0, ...copy.components);

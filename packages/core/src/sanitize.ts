@@ -62,6 +62,100 @@ export function sanitizeDesignCss(input: string, context: 'stylesheet' | 'declar
  * unrelated destination nodes. Media/state rules and font dependencies survive. */
 export interface CopiedSelectorIdentity { before: { id?: string; class?: string }; after: { id?: string; class?: string }; stableId?: string }
 export const inheritedProperties = new Set('color cursor direction visibility quotes font font-family font-size font-size-adjust font-stretch font-style font-variant font-weight font-feature-settings font-kerning font-language-override font-optical-sizing font-synthesis font-variation-settings line-height letter-spacing word-spacing text-align text-indent text-transform text-shadow text-rendering white-space white-space-collapse word-break overflow-wrap word-wrap hyphens tab-size list-style list-style-type list-style-position list-style-image fill fill-opacity fill-rule stroke stroke-width stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset stroke-opacity'.split(' '));
+/** A read-only DOM mirror asks the browser to cascade private aliases of the
+ * authored inherited values. Unlike resolved RGB, these retain currentColor.
+ * Freeze source matches, not specificity/order/layers, so mirror focus or added
+ * probe attributes cannot change which source declarations participate. */
+export function inheritanceProbeCss(input: string, prefix: string, attribute: string, matches: (selector: string) => string[]): string {
+  const ast = parseCss(sanitizeDesignCss(input));
+  walk(ast, (node, item, list) => {
+    if (node.type !== 'Rule' || node.prelude.type !== 'SelectorList' || !item || !list) return;
+    node.prelude.children.forEach(selector => {
+      for (const token of matches(generate(selector))) {
+        const rule = cloneCss(node); if (rule.type !== 'Rule') continue;
+        const frozen = parseCss(`:is(${generate(selector)}:not(*),:where([${attribute}="${token}"]))`, { context: 'selectorList' });
+        if (frozen.type !== 'SelectorList') continue; rule.prelude = frozen;
+        rule.block.children.forEach((declaration, declarationItem) => {
+          if (declaration.type !== 'Declaration') return;
+          const property = ident.decode(declaration.property).toLowerCase(); if (!inheritedProperties.has(property)) return;
+          const alias = cloneCss(declaration); if (alias.type !== 'Declaration') return;
+          alias.property = prefix + property; rule.block.children.insertData(alias, declarationItem);
+          const owner = cloneCss(alias); if (owner.type !== 'Declaration') return;
+          owner.property = prefix + 'owner-' + property;
+          const value = generate(declaration.value).toLowerCase(); const ownerValue = parseCss(['inherit', 'unset', 'revert', 'revert-layer'].includes(value) ? value : token, { context: 'value' });
+          if (ownerValue.type !== 'Value') return; owner.value = ownerValue;
+          rule.block.children.insertData(owner, declarationItem);
+        });
+        list.insertData(rule, item);
+      }
+    });
+    list.remove(item); return walk.skip;
+  });
+  return generate(ast);
+}
+/** Preserve semantic color references, resolving their already-computed
+ * font-relative lengths at the declaration's source, not at a new child. */
+export function inheritedSemanticValue(value: string, fontSize: number, rootFontSize: number): string | undefined {
+  const ast = parseCss(sanitizeDesignCss(`x:${value}`, 'declarationList'), { context: 'declarationList' });
+  let semantic = false;
+  walk(ast, node => {
+    if (node.type === 'Identifier' && ident.decode(node.name).toLowerCase() === 'currentcolor') semantic = true;
+    if (node.type === 'Dimension' && ['em', 'rem'].includes(node.unit.toLowerCase())) { node.value = String(Number(node.value) * (node.unit.toLowerCase() === 'em' ? fontSize : rootFontSize)); node.unit = 'px'; }
+  });
+  if (!semantic || ast.type !== 'DeclarationList') return;
+  const declaration = ast.children.first; return declaration?.type === 'Declaration' ? generate(declaration.value) : undefined;
+}
+/** A copied root no longer has its source parent/root font context. Resolve only
+ * those external units; descendants' em/% relationships stay native and live. */
+export function copyRelativeValue(property: string, value: string, rootFontSize: number, boundary?: Record<string, string>): string {
+  if (boundary && inheritedProperties.has(property) && (['inherit', 'unset'].includes(value.toLowerCase()) || (property === 'color' && value.toLowerCase() === 'currentcolor'))) return boundary[property] ?? value;
+  const ast = parseCss(value, { context: 'value' });
+  walk(ast, (node, item, list) => {
+    if (node.type === 'Dimension' && node.unit.toLowerCase() === 'rem') { node.value = String(Number(node.value) * rootFontSize); node.unit = 'px'; }
+    else if (boundary && property === 'font-size') {
+      const fontSize = parseFloat(boundary['font-size'] ?? ''); if (!Number.isFinite(fontSize)) return;
+      if (node.type === 'Dimension' && node.unit.toLowerCase() === 'em') { node.value = String(Number(node.value) * fontSize); node.unit = 'px'; }
+      if (node.type === 'Percentage' && item && list) list.replace(item, { prev: null, next: null, data: { type: 'Dimension', value: String(Number(node.value) * fontSize / 100), unit: 'px' } });
+    }
+  });
+  return generate(ast);
+}
+export function copyRelativeCss(input: string, rootFontSize: number, boundaries: Record<string, Record<string, string>>, expandFont: (value: string) => Record<string, string>): string {
+  const ast = parseCss(sanitizeDesignCss(input));
+  walk(ast, node => { if (node.type === 'Dimension' && node.unit.toLowerCase() === 'rem') { node.value = String(Number(node.value) * rootFontSize); node.unit = 'px'; } });
+  const generated = new WeakSet<CssNode>();
+  walk(ast, (node, item, list) => {
+    if (node.type !== 'Rule' || node.prelude.type !== 'SelectorList' || !item || !list) return;
+    if (generated.has(node)) return walk.skip;
+    for (const [id, boundary] of Object.entries(boundaries)) {
+      const rule = cloneCss(node); if (rule.type !== 'Rule' || rule.prelude.type !== 'SelectorList') continue;
+      let changed = false;
+      const declarations = rule.block.children.toArray(); rule.block.children.clear();
+      for (const declaration of declarations) {
+        if (declaration.type !== 'Declaration') continue;
+        const previous = generate(declaration.value); const property = ident.decode(declaration.property).toLowerCase();
+        if (!inheritedProperties.has(property)) continue;
+        const expanded = property === 'font' ? Object.entries(expandFont(previous)) : [];
+        for (const [name, value] of expanded.length ? expanded : [[property, previous]]) {
+          const resolved = copyRelativeValue(name!, value!, rootFontSize, boundary);
+          if (resolved !== value) changed = true;
+          const parsed = parseCss(resolved, { context: 'value' }); if (parsed.type !== 'Value') continue;
+          const adjusted = cloneCss(declaration); if (adjusted.type !== 'Declaration') continue;
+          adjusted.property = name!; adjusted.value = parsed; rule.block.children.appendData(adjusted);
+        }
+      }
+      // Keep unchanged later declarations too: they may override an earlier
+      // relative/inherit declaration within this very same rule.
+      if (!changed || rule.block.children.isEmpty) continue;
+      rule.prelude.children = rule.prelude.children.filter(selector => { let pseudoElement = false; walk(selector, part => { if (part.type === 'PseudoElementSelector') pseudoElement = true; }); return !pseudoElement; });
+      if (rule.prelude.children.isEmpty) continue;
+      rule.prelude.children.forEach(selector => { if (selector.type === 'Selector') { const guard = parseCss(`:where([data-dc-id="${id}"])`, { context: 'selector' }); if (guard.type === 'Selector' && guard.children.first) selector.children.appendData(guard.children.first); } });
+      generated.add(rule); if (item.next) list.insertData(rule, item.next); else list.appendData(rule);
+    }
+    return walk.skip;
+  });
+  return generate(ast);
+}
 /** Retain the rule's specificity, order and media while anchoring source-matched
  * external context to copied subjects. Subject interactive states remain live. */
 export function materializeContextCss(input: string, matches: (selector: string) => string[]): string {

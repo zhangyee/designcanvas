@@ -1,7 +1,8 @@
 import type { ArtboardDocumentV1 } from '@designcanvas/core';
-import { inheritedProperties, materializeContextCss } from '@designcanvas/core/design-content';
+import { materializeContextCss, copyRelativeCss, copyRelativeValue, inheritedProperties } from '@designcanvas/core/design-content';
 import { copyLayers, record } from './commands.js';
 import type { Component, LayerClipboard } from './commands.js';
+import { boundaryInheritance } from './inheritance-context.js';
 
 /** The active same-origin rendering is authoritative for source CSS inheritance
  * and external selector matches; only data is retained, never DOM references. */
@@ -13,17 +14,25 @@ export function captureCopyContext(document: ArtboardDocumentV1, ids: string[], 
     if (Array.isArray(component.components)) component.components.forEach(child => { if (record(child)) collect(child); });
   };
   clipboard.components.forEach(collect);
-  clipboard.inherited = {};
-  for (const [id, element] of elements) {
-    const computed = dom.defaultView!.getComputedStyle(element);
-    // Materialize each descendant's own inherited result, never the root's
-    // resolved pixels for the entire subtree (e.g. currentColor or em fonts).
-    // Typed OM retains computed semantics such as unitless line-height where
-    // getComputedStyle exposes only a font-dependent used pixel value.
-    const typed = element.computedStyleMap?.();
-    const properties = new Set([...inheritedProperties, ...Array.from(computed).filter(name => name.startsWith('--'))]);
-    clipboard.inherited[id] = Object.fromEntries([...properties].map(name => [name, typed?.get(name)?.toString() ?? computed.getPropertyValue(name)]).filter(([, value]) => value));
-  }
-  clipboard.contextCss = materializeContextCss(clipboard.css ?? '', selector => [...elements].filter(([, element]) => { try { return element.matches(selector); } catch { return false; } }).map(([id]) => id));
+  const roots = new Map<string, Element>();
+  for (const component of clipboard.components) { const id = record(component.attributes) ? component.attributes['data-dc-id'] : undefined; if (typeof id === 'string') roots.set(id, elements.get(id)!); }
+  const inheritance = boundaryInheritance(dom, clipboard.css ?? '', roots);
+  clipboard.inherited = inheritance.defaults;
+  const rootFontSize = parseFloat(dom.defaultView!.getComputedStyle(dom.documentElement).fontSize);
+  const expandFont = (value: string): Record<string, string> => { const style = dom.createElement('span').style; style.font = value; return Object.fromEntries([...inheritedProperties].filter(property => property.startsWith('font-') || property === 'line-height').map(property => [property, style.getPropertyValue(property)] as const).filter(([, item]) => item)); };
+  const resolveInline = (component: Component) => {
+    const id = record(component.attributes) ? component.attributes['data-dc-id'] : undefined;
+    const boundary = typeof id === 'string' ? inheritance.inputs[id] : undefined;
+    if (record(component.style)) {
+      const style = component.style;
+      const font = style.font;
+      for (const [property, value] of Object.entries(style)) if (typeof value === 'string') style[property] = copyRelativeValue(property, value, rootFontSize, boundary);
+      if (boundary && typeof font === 'string') for (const [property, value] of Object.entries(expandFont(font))) style[property] = copyRelativeValue(property, value, rootFontSize, boundary);
+    }
+    if (Array.isArray(component.components)) component.components.forEach(child => { if (record(child)) resolveInline(child); });
+  };
+  clipboard.components.forEach(resolveInline);
+  const contextual = materializeContextCss(clipboard.css ?? '', selector => [...elements].filter(([, element]) => { try { return element.matches(selector); } catch { return false; } }).map(([id]) => id));
+  clipboard.contextCss = copyRelativeCss(contextual, rootFontSize, inheritance.inputs, expandFont);
   return clipboard;
 }
