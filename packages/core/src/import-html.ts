@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { generate, parse, walk } from 'css-tree';
+import { generate, ident, parse, walk } from 'css-tree';
 import { DesignCanvasError } from './errors.js';
 import { sanitizeDesignHtml } from './sanitize.js';
 import type { DesignComponent } from './sanitize.js';
@@ -35,7 +35,7 @@ export function importArtboardHtml(input: ImportArtboardHtmlInput): ArtboardDocu
   if (copies.size && fragment.css) {
     const ast = parse(fragment.css, { parseCustomProperty: true });
     walk(ast, node => {
-      if (node.type !== 'AttributeSelector' || node.name.name !== 'data-dc-id' || !node.value) return;
+      if (node.type !== 'AttributeSelector' || ident.decode(node.name.name).toLowerCase() !== 'data-dc-id' || !node.value) return;
       const previous = node.value.type === 'String' ? node.value.value : node.value.name;
       if (copies.has(previous)) node.value = { type: 'String', value: copies.get(previous)! };
     });

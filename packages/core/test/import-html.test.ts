@@ -58,7 +58,26 @@ it('enforces the canonical 3000-node import limit', () => {
 it('preserves explicit HTML body styles on the canonical wrapper', () => {
   const document = core.importArtboardHtml({ ...input, html: '<html><body class="canvas" style="padding:7.375px;background:#123456"><span>Body</span></body></html>' });
   const output = core.projectArtboard(document);
-  expect(output).toContain('background:#123456;padding:7.375px');
+  expect(output).toContain('padding:7.375px;background:#123456');
   expect(output).toContain('class="canvas"');
   expect(document.nodes).toHaveLength(1);
+});
+it.each([
+  'place-items:center;align-items:start',
+  'top:10px;inset:0',
+  'columns:2;column-count:3',
+  'margin-inline-start:12.375px;margin-left:3.125px',
+  'overflow-wrap:anywhere;word-wrap:normal',
+  'place-self:center;align-self:start',
+])('preserves every imported declaration in source order without shorthand-family guesses: %s', style => {
+  const document = core.importArtboardHtml({ ...input, html: `<div style="${style}">Cascade</div>` });
+  const div = elements(core.projectArtboard(document)).find(element => element.tagName === 'div')!;
+  expect(div.attrs.find(attribute => attribute.name === 'style')!.value).toBe(style);
+});
+it.each([`"${copyNodeId}"`, copyNodeId])('rewrites CSS-escaped stable-ID attribute names on copies: %s', selectorValue => {
+  const original = core.importArtboardHtml({ ...input, html: `<style>[data-dc-\\69 d=${selectorValue}]:focus{gap:3.125px}</style><div data-dc-id="${copyNodeId}">Copy</div>` });
+  const copy = core.importArtboardHtml({ ...input, html: core.projectArtboard(original), mode: 'copy' });
+  const output = core.projectArtboard(copy);
+  expect(output).not.toContain(copyNodeId);
+  expect(output).toContain(`="${copy.nodes[0]!.id}"]:focus{gap:3.125px}`);
 });

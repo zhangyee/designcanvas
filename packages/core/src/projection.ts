@@ -22,7 +22,7 @@ function cssFromProject(value: JsonValue | undefined): string {
     const selectors = Array.isArray(rule.selectors) ? rule.selectors.map(selector => typeof selector === 'string' ? (selector.startsWith('#') || selector.startsWith('.') ? selector : `.${ident.encode(selector)}`) : record(selector) && typeof selector.name === 'string' ? `${selector.type === 2 ? '#' : selector.type === 3 ? '' : '.'}${ident.encode(selector.name)}` : '').filter(Boolean).join('') : typeof rule.selectors === 'string' ? rule.selectors : '';
     const state = typeof rule.state === 'string' && rule.state ? `:${rule.state}` : '';
     const declarations = record(rule.style) ? Object.fromEntries(Object.entries(rule.style).map(([key, value]) => [key, typeof value === 'string' && (rule.important === true || (Array.isArray(rule.important) && rule.important.includes(key))) && !value.endsWith('!important') ? `${value}!important` : value])) : {};
-    const style = styleFromRecord(declarations);
+    const style = styleFromRecord(declarations, Array.isArray(rule.dcStyleOrder) ? rule.dcStyleOrder.filter((property): property is string => typeof property === 'string') : undefined);
     const selector = [selectors ? `${selectors}${state}` : '', typeof rule.selectorsAdd === 'string' ? rule.selectorsAdd : ''].filter(Boolean).join(',');
     let css = selector ? `${selector}{${style}}` : '';
     if (rule.atRuleType === 'font-face') css = `@font-face{${style}}`;
@@ -53,10 +53,11 @@ export function projectArtboard(input: ArtboardDocumentV1): string {
     component.components?.forEach(visit);
   };
   if (fragment.wrapper) visit(fragment.wrapper); else fragment.components.forEach(visit);
-  const html = fragment.components.map(component => componentHtml(component)).join('');
+  const html = fragment.components.map(component => componentHtml(component, true)).join('');
   const css = [cssFromProject(document.projectData.styles), fragment.css, document.nodes.some(node => node.hidden) ? '[data-dc-hidden="true"]{display:none!important}' : ''].filter(Boolean).join('');
   const bodyAttrs: Record<string, string> = { ...fragment.wrapper?.attributes, 'data-dc-artboard-id': document.id, 'data-dc-artboard-revision': String(document.artboardRevision), 'data-dc-task-revision': String(document.taskRevision) };
-  const wrapperStyle = styleFromRecord(fragment.wrapper?.style, fragment.wrapper?.dcStyleOrder);
+  let wrapperStyle = styleFromRecord(fragment.wrapper?.style, fragment.wrapper?.dcStyleOrder);
+  if (fragment.wrapper?.attributes?.['data-dc-hidden'] === 'true') wrapperStyle = `${wrapperStyle}${wrapperStyle ? ';' : ''}display:none!important`;
   if (wrapperStyle) bodyAttrs.style = wrapperStyle;
   const body = Object.entries(bodyAttrs).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, value]) => ` ${key}="${escapeHtml(value)}"`).join('');
   return `<!doctype html>\n<html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${projectionCsp}"><title>${escapeHtml(document.name)}</title><style>html,body{margin:0;padding:0}body{width:${document.width}px;height:${document.height}px;overflow:hidden}\n${css}</style></head><body${body}>${html}</body></html>\n`;

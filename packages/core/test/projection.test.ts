@@ -3,10 +3,12 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { expect, it } from 'vitest';
+import { generate, parse as parseCss } from 'css-tree';
 import * as core from '../src/index.js';
 import { goldenArtboard, goldenProjectionLiteral } from './fixtures/golden-artboards.js';
 import { setup, readDocument, document } from './transaction-fixture.js';
 import { child } from './transaction-process.js';
+import { elements } from './html-fixture.js';
 
 it('matches a hand-authored byte golden with exact decimals, CSS variables, states, grid and metadata', () => {
   expect(core.projectArtboard(goldenArtboard)).toBe(goldenProjectionLiteral);
@@ -120,4 +122,36 @@ it.each(['read', 'commit'])('recreates a missing cache directory on %s and rejec
   await unlink(path); await symlink(manifestPath, path);
   await expect(core.ensureArtboardProjection(project, taskId, artboard.id)).rejects.toMatchObject({ code: 'UNSAFE_PATH' });
   expect(await readFile(manifestPath, 'utf8')).toBe(before);
+});
+it.each(['div', 'body'])('canonical hidden metadata overrides inline important display on %s without losing editable layout', tag => {
+  const imported = core.importArtboardHtml({ html: `<${tag} data-dc-id="${goldenArtboard.nodes[0]!.id}" data-dc-hidden="true" style="display:grid!important;gap:7.375px">Hidden</${tag}>`, name: 'Hidden', semanticSlot: 'hidden', width: 800, height: 600 });
+  const before = structuredClone(imported);
+  const projected = core.projectArtboard(imported);
+  const node = elements(projected).find(element => element.attrs.some(attribute => attribute.name === 'data-dc-id' && attribute.value === imported.nodes[0]!.id))!;
+  const declarations = parseCss(node.attrs.find(attribute => attribute.name === 'style')!.value, { context: 'declarationList' });
+  if (declarations.type !== 'DeclarationList') throw new Error('Expected a declaration list');
+  expect(declarations.children.toArray().filter(item => item.type === 'Declaration' && item.property === 'display').map(item => generate(item))).toEqual(['display:grid!important', 'display:none!important']);
+  expect(imported).toEqual(before);
+  const restored = core.importArtboardHtml({ html: projected, id: imported.id, name: 'Hidden', semanticSlot: 'hidden', width: 800, height: 600 });
+  expect(restored.projectData).toEqual(imported.projectData);
+  expect(restored.nodes).toEqual(imported.nodes);
+  restored.nodes[0]!.hidden = false;
+  const visible = core.projectArtboard(restored);
+  expect(visible).toContain('display:grid!important;gap:7.375px');
+  expect(visible).not.toContain('display:none!important');
+});
+it('preserves declaration precedence in legacy component maps and serialized rule maps', () => {
+  const input = structuredClone(goldenArtboard);
+  const style = { 'place-items': 'center', 'align-items': 'start', top: '10px', inset: '0', columns: '2', 'column-count': '3', 'margin-inline-start': '12.375px', 'margin-left': '3.125px', 'overflow-wrap': 'anywhere', 'word-wrap': 'normal' };
+  input.projectData.pages = [{ component: { tagName: 'div', attributes: { 'data-dc-id': input.nodes[0]!.id }, style, components: [] } }];
+  input.projectData.styles = [{ selectors: ['layout'], style }];
+  const output = core.projectArtboard(input);
+  const expected = 'place-items:center;align-items:start;top:10px;inset:0;columns:2;column-count:3;margin-inline-start:12.375px;margin-left:3.125px;overflow-wrap:anywhere;word-wrap:normal';
+  expect(elements(output).find(element => element.tagName === 'div')!.attrs.find(attribute => attribute.name === 'style')!.value).toBe(expected);
+  expect(output).toContain(`.layout{${expected}}`);
+});
+it('restores an absent editable style map after removing generated hidden CSS', () => {
+  const imported = core.importArtboardHtml({ html: '<div data-dc-hidden="true">Hidden</div>', name: 'Hidden', semanticSlot: 'hidden', width: 800, height: 600 });
+  const restored = core.importArtboardHtml({ html: core.projectArtboard(imported), id: imported.id, name: 'Hidden', semanticSlot: 'hidden', width: 800, height: 600 });
+  expect(restored.projectData).toEqual(imported.projectData);
 });

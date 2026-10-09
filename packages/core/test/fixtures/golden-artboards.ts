@@ -7,7 +7,7 @@ export const goldenArtboard: ArtboardDocumentV1 = {
   name: 'Payment & review', semanticSlot: 'checkout/payment', width: 390.125, height: 844.5,
   nodes: [{ id: nodeId, locked: true, hidden: false, semanticRole: 'heading' }], interactions: [],
   projectData: {
-    pages: [{ component: { tagName: 'h1', attributes: { 'data-dc-id': nodeId, title: 'A "quote"' }, style: { gap: '7.375px', display: 'grid', '--accent': '#123456' }, components: [{ type: 'textnode', content: 'Pay <now> & review' }] } }],
+    pages: [{ component: { tagName: 'h1', attributes: { 'data-dc-id': nodeId, title: 'A "quote"' }, style: { gap: '7.375px', display: 'grid', '--accent': '#123456' }, dcStyleOrder: ['--accent', 'display', 'gap'], components: [{ type: 'textnode', content: 'Pay <now> & review' }] } }],
     styles: [{ selectors: [{ name: 'h1', type: 3 }], state: 'hover', style: { color: 'var(--accent)', 'grid-template-columns': '1fr 2fr' } }],
   },
 };
