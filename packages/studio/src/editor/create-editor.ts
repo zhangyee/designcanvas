@@ -1,7 +1,7 @@
 import grapesjs from 'grapesjs';
-import type { Editor, Component } from 'grapesjs';
+import type { Editor, Component, CssRule } from 'grapesjs';
 import type { ArtboardDocumentV1 } from '@designcanvas/core';
-import { canonicalToGrapes, grapesToCanonical } from './adapter.js';
+import { canonicalToGrapes, grapesToCanonical, captureAdapterMetadata, sessionRuleIdentity } from './adapter.js';
 export function createEditor(container: HTMLElement, document: ArtboardDocumentV1) {
   const editor: Editor = grapesjs.init({
     container, height: `${document.height}px`, width: `${document.width}px`,
@@ -15,7 +15,13 @@ export function createEditor(container: HTMLElement, document: ArtboardDocumentV
   if (rawCss !== undefined) project.styles = [];
   editor.loadProjectData(project);
   if (rawCss !== undefined) editor.setStyle(rawCss);
-  const metadata = { document: structuredClone(document), loadedProject: structuredClone(editor.getProjectData()) };
+  const adapterProject = () => ({
+    ...editor.getProjectData(),
+    // CSS models contain selector collections. Use their JSON serialization, then add a transport-only
+    // live identity to distinguish repeated-selector cascade rules through deletes and reorders.
+    styles: editor.Css.getAll().map((rule: CssRule) => ({ ...JSON.parse(JSON.stringify(rule.toJSON())), [sessionRuleIdentity]: rule.cid })),
+  });
+  const metadata = captureAdapterMetadata(document, adapterProject(), css => editor.Parser.parseCss(css));
   editor.on('component:add', (component: Component) => {
     if (component.get('type') === 'textnode' || component.is('wrapper')) return;
     const id = component.getAttributes()['data-dc-id'];
@@ -23,5 +29,5 @@ export function createEditor(container: HTMLElement, document: ArtboardDocumentV
     editor.getWrapper()?.onAll(other => { if (other !== component && other.getAttributes()['data-dc-id'] === id) duplicate = true; });
     if (typeof id !== 'string' || duplicate) component.addAttributes({ 'data-dc-id': crypto.randomUUID() });
   });
-  return { editor, toCanonical: () => grapesToCanonical(editor.getProjectData(), metadata), destroy: () => editor.destroy() };
+  return { editor, toCanonical: () => grapesToCanonical(adapterProject(), metadata), destroy: () => editor.destroy() };
 }

@@ -170,3 +170,51 @@ it('retains valid serialized pseudo states and media rules through complete styl
   expect(css).toContain('grid-template-columns:1fr 2fr;gap:3.125px;');
   expect(active.toCanonical()).toEqual(doc);
 });
+it('preserves selector-list source correspondence when editing a subsequent real Grapes rule', () => {
+  const doc = structuredClone(goldenArtboard);
+  doc.projectData.styles = [
+    { selectors: '.a,.b', style: { color: 'red', gap: '7.375px' }, dcStyleOrder: ['gap', 'color'] },
+    { selectors: '.c', style: { color: 'blue' }, dcStyleOrder: ['color'] },
+  ];
+  const active = mount(doc);
+  expect(active.toCanonical()).toEqual(doc);
+  active.editor.Css.setRule('.c', { color: 'green' });
+  const output = active.toCanonical();
+  const projection = projectArtboard(output);
+  expect(projection).toContain('.c{color:green}');
+  expect(projection).not.toContain('.c{color:blue}');
+  expect(projection).toContain('.a'); expect(projection).toContain('.b');
+  expect(projection).toContain('gap:7.375px;color:red');
+  expect(JSON.stringify(output)).not.toContain('dcSessionRuleId');
+});
+it('preserves expansion metadata through real rule deletion and reordering without restoring grouped selectors', () => {
+  const doc = structuredClone(goldenArtboard);
+  doc.projectData.styles = [
+    { selectors: '.a,.b', style: { color: 'red', gap: '7.375px' }, dcStyleOrder: ['gap', 'color'] },
+    { selectors: '.c', state: 'hover', atRuleType: 'media', mediaText: '(min-width:390.125px)', style: { color: 'blue' }, dcStyleOrder: ['color'] },
+  ];
+  const active = mount(doc);
+  active.editor.Css.remove(active.editor.Css.getRule('.a')!);
+  const rules = active.editor.Css.getAll(); rules.reset([...rules.models].reverse());
+  const output = active.toCanonical(); const projection = projectArtboard(output);
+  expect(projection).not.toContain('.a');
+  expect(projection).toContain('.b{gap:7.375px;color:red}');
+  expect(projection).toContain('@media (min-width:390.125px){.c:hover{color:blue}}');
+  expect(projection.indexOf('.c:hover')).toBeLessThan(projection.indexOf('.b{'));
+  expect((output.projectData.styles as Record<string, JsonValue>[])[1]!.dcStyleOrder).toEqual(['gap', 'color']);
+});
+it('retains repeated-selector cascade sources when a separate rule changes', () => {
+  const doc = structuredClone(goldenArtboard);
+  doc.projectData.styles = [
+    { selectors: '.a', style: { color: 'red', gap: '7.375px' }, dcStyleOrder: ['gap', 'color'] },
+    { selectors: '.a', style: { color: 'blue' }, dcStyleOrder: ['color'] },
+    { selectors: '.c', style: { color: 'yellow' } },
+  ];
+  const active = mount(doc); active.editor.Css.setRule('.c', { color: 'green' });
+  const output = active.toCanonical(); const projection = projectArtboard(output);
+  expect(projection).toContain('gap:7.375px');
+  expect(projection).toContain('color:blue');
+  expect(projection).toContain('.c{color:green}');
+  expect(output.projectData.styles).toEqual([doc.projectData.styles[0], doc.projectData.styles[1], { selectors: '.c', style: { color: 'green' } }]);
+  expect(JSON.stringify(output)).not.toContain('dcSessionRuleId');
+});
