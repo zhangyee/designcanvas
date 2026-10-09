@@ -14,14 +14,15 @@ export function captureCopyContext(document: ArtboardDocumentV1, ids: string[], 
   };
   clipboard.components.forEach(collect);
   clipboard.inherited = {};
-  for (const component of clipboard.components) {
-    const id = record(component.attributes) ? component.attributes['data-dc-id'] : undefined;
-    if (typeof id !== 'string') continue;
-    const computed = dom.defaultView!.getComputedStyle(elements.get(id)!);
-    // Computed inherited defaults retain the source's actual html/body/ancestor
-    // cascade without transplanting document margins, backgrounds or padding.
+  for (const [id, element] of elements) {
+    const computed = dom.defaultView!.getComputedStyle(element);
+    // Materialize each descendant's own inherited result, never the root's
+    // resolved pixels for the entire subtree (e.g. currentColor or em fonts).
+    // Typed OM retains computed semantics such as unitless line-height where
+    // getComputedStyle exposes only a font-dependent used pixel value.
+    const typed = element.computedStyleMap?.();
     const properties = new Set([...inheritedProperties, ...Array.from(computed).filter(name => name.startsWith('--'))]);
-    clipboard.inherited[id] = Object.fromEntries([...properties].map(name => [name, computed.getPropertyValue(name)]).filter(([, value]) => value));
+    clipboard.inherited[id] = Object.fromEntries([...properties].map(name => [name, typed?.get(name)?.toString() ?? computed.getPropertyValue(name)]).filter(([, value]) => value));
   }
   clipboard.contextCss = materializeContextCss(clipboard.css ?? '', selector => [...elements].filter(([, element]) => { try { return element.matches(selector); } catch { return false; } }).map(([id]) => id));
   return clipboard;

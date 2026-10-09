@@ -66,24 +66,47 @@ export const inheritedProperties = new Set('color cursor direction visibility qu
  * external context to copied subjects. Subject interactive states remain live. */
 export function materializeContextCss(input: string, matches: (selector: string) => string[]): string {
   const ast = parseCss(sanitizeDesignCss(input));
-  const states = new Set(['hover', 'active', 'focus', 'focus-visible', 'focus-within']);
-  const hasState = (node: CssNode) => { let found = false; walk(node, part => { if (part.type === 'PseudoClassSelector' && states.has(part.name)) found = true; }); return found; };
+  const states = new Set('hover active focus focus-visible focus-within checked indeterminate disabled enabled valid invalid in-range out-of-range required optional read-only read-write placeholder-shown autofill user-valid user-invalid target target-within open modal fullscreen picture-in-picture'.split(' '));
+  type Condition = boolean | string;
+  const cache = new Map<string, Set<string>>();
+  const matching = (selector: string) => { let result = cache.get(selector); if (!result) { result = new Set(matches(selector)); cache.set(selector, result); } return result; };
+  const any = (conditions: Condition[]): Condition => conditions.includes(true) ? true : conditions.some(value => typeof value === 'string') ? `:is(${conditions.filter(value => typeof value === 'string').join(',')})` : false;
+  // Partially evaluate selectors for one source subject. Combinator prefixes
+  // describe existing ancestors/siblings; only the rightmost subject remains
+  // dynamic. Functional selector lists recursively preserve boolean semantics.
+  const condition = (selector: CssNode, id: string): Condition => {
+    if (selector.type !== 'Selector') return false;
+    const parts = selector.children.toArray(); const last = parts.findLastIndex(part => part.type === 'Combinator');
+    if (last >= 0) {
+      const context = cloneCss(selector);
+      if (context.type !== 'Selector') return false;
+      let index = 0; context.children = context.children.filter(() => index++ <= last); context.children.appendData({ type: 'TypeSelector', name: '*' });
+      if (!matching(generate(context)).has(id)) return false;
+    }
+    const residual: string[] = [];
+    for (const part of parts.slice(last + 1)) {
+      let value: Condition;
+      if (part.type === 'PseudoClassSelector' && states.has(part.name.toLowerCase())) value = generate(part);
+      else if (part.type === 'PseudoClassSelector' && ['is', 'where', 'not'].includes(part.name.toLowerCase()) && part.children) {
+        const branches = part.children.toArray().flatMap(child => child.type === 'SelectorList' ? child.children.toArray() : []);
+        const selected = any(branches.map(branch => condition(branch, id)));
+        value = part.name.toLowerCase() === 'not' ? typeof selected === 'boolean' ? !selected : `:not(${selected})` : selected;
+      } else value = matching(generate(part)).has(id);
+      if (value === false) return false;
+      if (typeof value === 'string') residual.push(value);
+    }
+    return residual.length ? residual.join('') : true;
+  };
+  const subjects = [...matching('*')];
   walk(ast, node => {
     if (node.type !== 'Rule' || node.prelude.type !== 'SelectorList') return;
     node.prelude.children.forEach(selector => {
       if (selector.type !== 'Selector') return;
-      let external = false; walk(selector, part => { if (part.type === 'Combinator') external = true; });
-      if (!external) return;
-      const original = generate(selector); const probe = cloneCss(selector); let subjectState = '';
-      selector.children.forEach(part => { if (part.type === 'Combinator') subjectState = ''; else if (hasState(part)) subjectState += generate(part); });
-      // Only defer states on the copied subject. External ancestor/sibling
-      // states must actually match at capture time, not be invented on paste.
-      if (probe.type !== 'Selector') return;
-      let subjectParts: CssNode[] = [];
-      probe.children.forEach(part => { if (part.type === 'Combinator') subjectParts = []; else subjectParts.push(part); });
-      probe.children = probe.children.filter(part => !(subjectParts.includes(part) && hasState(part)));
-      const targets = matches(generate(probe)); if (!targets.length) return;
-      const anchored = parseCss(`:is(${original},${targets.map(id => `:where([data-dc-id="${id}"])${subjectState}`).join(',')})`, { context: 'selector' });
+      const targets = subjects.flatMap(id => { const residual = condition(selector, id); return residual === false ? [] : [`:where([data-dc-id="${id}"]${residual === true ? '' : residual})`]; });
+      if (!targets.length) return;
+      // Zero-specificity anchored branches leave the original selector's exact
+      // specificity intact, including :where() and nested :not()/selector lists.
+      const anchored = parseCss(`:is(${generate(selector)},${targets.join(',')})`, { context: 'selector' });
       if (anchored.type === 'Selector') selector.children = anchored.children;
     });
     return walk.skip;
