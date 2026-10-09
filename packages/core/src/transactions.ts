@@ -137,6 +137,8 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
         case 'task.rename':
           if (!operation.name.trim()) throw new DesignCanvasError('INVALID_TASK_NAME', 'Task name must not be empty');
           next.name = operation.name; break;
+        case 'brief.set':
+          next.briefObject = await putObject(task, jsonBytes(operation.brief)); break;
         case 'variant.create': {
           if (next.variants.some(variant => variant.id === operation.variantId)) throw new DesignCanvasError('DUPLICATE_VARIANT', 'Variant already exists');
           const number = next.nextVariantNumber++;

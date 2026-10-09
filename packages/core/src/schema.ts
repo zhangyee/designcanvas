@@ -126,6 +126,7 @@ export const TransactionOperationV1Schema = z.union([z.object({
   value: JsonValueSchema,
 }).strict(),
   z.object({ type: z.literal('task.rename'), name: text }).strict(),
+  z.object({ type: z.literal('brief.set'), brief: BriefV1Schema }).strict(),
   z.object({ type: z.literal('variant.create'), variantId: UuidSchema, name: text.optional(), artboards: z.array(ArtboardDocumentV1Schema) }).strict(),
   z.object({ type: z.literal('artboard.create'), variantId: UuidSchema, artboard: ArtboardDocumentV1Schema }).strict(),
   z.object({ type: z.literal('artboard.replace'), artboard: ArtboardDocumentV1Schema }).strict(),
