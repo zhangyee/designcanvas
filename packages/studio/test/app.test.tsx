@@ -16,7 +16,7 @@ it('loads the session task and mounts exactly one editor when navigating canonic
   await act(async () => root.render(<App client={client} />));
   expect(container.textContent).toContain('Session design');
   expect(container.querySelectorAll('.gjs-editor')).toHaveLength(1);
-  const secondButton = [...container.querySelectorAll('button')].find(button => button.textContent === 'Second artboard')!;
+  const secondButton = [...container.querySelectorAll('button')].find(button => button.textContent?.startsWith('Second artboard'))!;
   await act(async () => secondButton.click());
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   expect(container.querySelector('[aria-label="Editor: Second artboard"]')).not.toBeNull();

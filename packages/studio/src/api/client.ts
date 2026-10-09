@@ -4,7 +4,10 @@ export function createStudioClient(fetcher: typeof fetch = fetch) {
   let session: StudioSession | undefined;
   async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const response = await fetcher(path, { ...init, credentials: 'same-origin', redirect: 'error', cache: 'no-store' });
-    if (!response.ok) throw new Error(`Studio request failed (${response.status})`);
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({})) as { error?: { message?: string; code?: string } };
+      throw Object.assign(new Error(body.error?.message ?? `Studio request failed (${response.status})`), { code: body.error?.code ?? (response.status === 409 ? 'REVISION_CONFLICT' : 'NETWORK_ERROR') });
+    }
     return response.json() as Promise<T>;
   }
   function authenticated(): StudioSession {
@@ -15,7 +18,7 @@ export function createStudioClient(fetcher: typeof fetch = fetch) {
     const current = authenticated();
     const envelope = await request<{ ok: boolean; data: T; error?: { message: string } }>('/commands', {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': current.csrf },
-      body: JSON.stringify({ command: name, input: { ...input, taskId: current.taskId } }),
+      body: JSON.stringify({ command: name, input: { schemaVersion: 1, ...input, taskId: current.taskId } }),
     });
     if (!envelope.ok) throw new Error(envelope.error?.message ?? 'Studio command failed');
     return envelope.data;
@@ -25,6 +28,7 @@ export function createStudioClient(fetcher: typeof fetch = fetch) {
     async manifest() { return request<TaskManifestV1>(`/tasks/${encodeURIComponent(authenticated().taskId)}/manifest`); },
     async artboard(id: string) { return (await command<{ artboard: ArtboardDocumentV1 }>('context', { artboardId: id })).artboard; },
     projectionUrl(id: string) { return `/tasks/${encodeURIComponent(authenticated().taskId)}/artboards/${encodeURIComponent(id)}/projection`; },
+    eventsUrl(revision: number) { return `/events?taskId=${encodeURIComponent(authenticated().taskId)}&afterRevision=${revision}`; },
     command,
   };
 }

@@ -129,6 +129,7 @@ export const TransactionOperationV1Schema = z.union([z.object({
   z.object({ type: z.literal('brief.set'), brief: BriefV1Schema }).strict(),
   z.object({ type: z.literal('variant.create'), variantId: UuidSchema, name: text.optional(), artboards: z.array(ArtboardDocumentV1Schema) }).strict(),
   z.object({ type: z.literal('artboard.create'), variantId: UuidSchema, artboard: ArtboardDocumentV1Schema }).strict(),
+  z.object({ type: z.literal('artboard.reorder'), variantId: UuidSchema, artboardIds: z.array(UuidSchema).max(30) }).strict(),
   z.object({ type: z.literal('artboard.replace'), artboard: ArtboardDocumentV1Schema }).strict(),
   z.object({ type: z.literal('artboard.delete'), artboardId: UuidSchema }).strict(),
   z.object({ type: z.literal('snapshot.create'), snapshotId: UuidSchema, name: text }).strict(),

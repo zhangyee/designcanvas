@@ -11,7 +11,7 @@ it('boots from the authenticated session and scopes all reads/commands to that t
   expect(requests.map(request => request.path)).toEqual(['/session', '/tasks/session-task/manifest', '/commands']);
   expect(requests.every(request => request.init?.credentials === 'same-origin' && request.init.redirect === 'error')).toBe(true);
   expect(requests[2]!.init!.headers).toMatchObject({ 'x-csrf-token': 'csrf-secret' });
-  expect(JSON.parse(requests[2]!.init!.body as string)).toEqual({ command: 'context', input: { taskId: 'session-task', artboardId: 'board' } });
+  expect(JSON.parse(requests[2]!.init!.body as string)).toEqual({ command: 'context', input: { schemaVersion: 1, taskId: 'session-task', artboardId: 'board' } });
 });
 it('rejects failed sessions and server command failures', async () => {
   const client = createStudioClient(async () => new Response('denied', { status: 401 }));

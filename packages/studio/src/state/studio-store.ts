@@ -1,0 +1,131 @@
+import type { ArtboardDocumentV1, TaskManifestV1, BriefV1 } from '@designcanvas/core';
+import type { StudioClient } from '../api/client.js';
+import type { Operation } from '../editor/commands.js';
+import { TransactionQueue } from '../sync/transaction-queue.js';
+import type { RevisionEvent, SaveStatus } from '../sync/transaction-queue.js';
+export interface StudioState {
+  manifest?: TaskManifestV1; active?: ArtboardDocumentV1 | undefined; selected: string[]; status: SaveStatus;
+  error?: string | undefined; pending: boolean; projectionVersions: Record<string, number>; canUndo: boolean; canRedo: boolean;
+  artboards: Record<string, ArtboardDocumentV1>;
+  briefConfirmed: boolean;
+}
+interface HistoryEntry { undo: Operation[]; redo: Operation[] }
+export class StudioStore {
+  state: StudioState = { selected: [], status: 'saved', pending: false, projectionVersions: {}, canUndo: false, canRedo: false, artboards: {}, briefConfirmed: false };
+  private listeners = new Set<() => void>(); private queue?: TransactionQueue;
+  private updates = Promise.resolve(); private history: HistoryEntry[] = []; private future: HistoryEntry[] = [];
+  private ownRevision?: number; private before: StudioState | undefined; private request = 0;
+  private gestureBase = 0; private concurrent = false;
+  private refreshes = 0;
+  constructor(readonly client: StudioClient) {}
+  subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
+  snapshot = () => this.state;
+  private update(change: Partial<StudioState>) { this.state = { ...this.state, ...change }; for (const listener of this.listeners) listener(); }
+  private schedule(event: RevisionEvent, manifest?: TaskManifestV1) {
+    this.refreshes++; this.update({ pending: true });
+    this.updates = this.updates.then(() => this.refresh(event, manifest)).catch(error => { this.update({ status: 'offline' }); this.fail(error); }).finally(() => { this.refreshes--; if (!this.refreshes && !this.queue?.pending) this.update({ pending: false }); });
+  }
+  async load() {
+    try {
+      await this.client.bootstrap(); const manifest = await this.client.manifest();
+      this.queue = new TransactionQueue(manifest.taskId, manifest.taskRevision, async tx => {
+        const event = await this.client.command<RevisionEvent>('transaction apply', tx);
+        this.ownRevision = event.revision; return event;
+      }, event => {
+        this.schedule(event);
+      });
+      const documents = await Promise.all(manifest.variants.flatMap(variant => variant.artboards).map(board => this.client.artboard(board.id)));
+      const brief = manifest.briefObject ? await this.client.command<BriefV1 | null>('brief show', {}) : null;
+      this.update({ manifest, briefConfirmed: brief?.confirmed === true, artboards: Object.fromEntries(documents.map(document => [document.id, document])) }); const first = manifest.variants[0]?.artboards[0]; if (first) await this.activate(first.id);
+    } catch (error) { this.fail(error); }
+  }
+  async activate(id: string) {
+    if (this.state.pending) return;
+    const request = ++this.request;
+    // Unmount the old editor before fetching another canonical document.
+    this.update({ active: undefined, selected: [] });
+    try { const active = await this.client.artboard(id); if (request === this.request) this.update({ active, artboards: { ...this.state.artboards, [id]: active }, error: undefined }); }
+    catch (error) { this.fail(error); }
+  }
+  select(ids: string[]) { if (!this.state.pending) this.update({ selected: ids }); }
+  begin() {
+    if (this.state.pending || this.refreshes || this.state.manifest?.taskRevision !== this.queue?.revision) throw new Error('CONTEXT_REFRESHING');
+    this.queue?.begin(); this.gestureBase = this.queue?.revision ?? 0; this.concurrent = false; this.before = structuredClone(this.state); this.update({ pending: true, error: undefined });
+  }
+  cancel() { this.queue?.cancel(); this.update({ pending: false }); }
+  async end(operations: Operation[], remember = true) {
+    if (!this.queue) return false;
+    this.update({ status: 'saving' });
+    try {
+      await this.queue.end(operations); await this.updates;
+      if (remember && !this.concurrent && this.ownRevision === this.gestureBase + 1 && operations.length && this.before) {
+        const undo: Operation[] = []; const restored = new Set<string>();
+        for (const operation of [...operations].reverse()) {
+          if (operation.type === 'node.patch' || operation.type === 'artboard.replace') {
+            const id = operation.type === 'node.patch' ? operation.artboardId : operation.artboard.id;
+            const document = this.before.artboards[id];
+            if (document && !restored.has(id)) { undo.push({ type: 'artboard.replace', artboard: document }); restored.add(id); }
+          } else if (operation.type === 'artboard.create') undo.push({ type: 'artboard.delete', artboardId: operation.artboard.id });
+          else if (operation.type === 'artboard.delete') {
+            const variant = this.before.manifest?.variants.find(variant => variant.artboards.some(board => board.id === operation.artboardId)); const document = this.before.artboards[operation.artboardId];
+            if (variant && document) undo.push({ type: 'artboard.create', variantId: variant.id, artboard: document }, { type: 'artboard.reorder', variantId: variant.id, artboardIds: variant.artboards.map(board => board.id) });
+          } else if (operation.type === 'artboard.reorder') {
+            const variant = this.before.manifest?.variants.find(variant => variant.id === operation.variantId); if (variant) undo.push({ type: 'artboard.reorder', variantId: variant.id, artboardIds: variant.artboards.map(board => board.id) });
+          }
+        }
+        if (undo.length) this.history.push({ undo, redo: structuredClone(operations) }); this.future = [];
+      }
+      this.update({ status: 'saved', error: undefined });
+      return true;
+    } catch (error) {
+      await this.updates;
+      // Remove transient Grapes state even when no remote event accompanied the failure.
+      const id = this.state.active?.id;
+      if (id) try { this.update({ active: await this.client.artboard(id) }); } catch { /* Offline keeps last canonical state. */ }
+      this.update({ status: this.queue.status, error: error instanceof Error ? error.message : 'Save failed' });
+      return false;
+    } finally { this.before = undefined; this.update({ pending: false, canUndo: !!this.history.length, canRedo: !!this.future.length }); }
+  }
+  async execute(operations: Operation[], remember = true) {
+    if (this.state.pending || !operations.length) return false;
+    if (!this.state.briefConfirmed && operations.some(op => op.type === 'artboard.create')) { this.fail(new Error('BRIEF_CONFIRMATION_REQUIRED')); return false; }
+    try { this.begin(); return await this.end(operations, remember); } catch (error) { this.fail(error); return false; }
+  }
+  receive(event: RevisionEvent) { this.queue?.receive(event); }
+  connection(status: 'offline' | 'saved') { if (!this.state.pending && this.state.status !== 'conflict') this.update({ status }); }
+  async reconnect() {
+    try {
+      const manifest = await this.client.manifest(); const previous = this.state.manifest?.variants.flatMap(variant => variant.artboards) ?? [];
+      const current = manifest.variants.flatMap(variant => variant.artboards);
+      const event = { revision: manifest.taskRevision, changedArtboards: [...new Set([...current.filter(board => previous.find(old => old.id === board.id)?.object !== board.object).map(board => board.id), ...previous.filter(old => !current.some(board => board.id === old.id)).map(board => board.id)])] };
+      if (manifest.taskRevision > (this.queue?.revision ?? -1)) this.receive(event);
+      else if (manifest.taskRevision !== this.state.manifest?.taskRevision && !this.queue?.pending) this.schedule(event, manifest);
+      this.connection('saved');
+    } catch { this.connection('offline'); }
+  }
+  private async refresh(event: RevisionEvent, supplied?: TaskManifestV1) {
+    if (event.revision !== this.ownRevision) { this.concurrent = true; this.history = []; this.future = []; }
+    const manifest = supplied ?? await this.client.manifest(); const versions = { ...this.state.projectionVersions };
+    const briefConfirmed = manifest.briefObject === this.state.manifest?.briefObject ? this.state.briefConfirmed : manifest.briefObject ? (await this.client.command<BriefV1 | null>('brief show', {}))?.confirmed === true : false;
+    const documents = { ...this.state.artboards };
+    const currentIds = new Set(manifest.variants.flatMap(variant => variant.artboards).map(board => board.id));
+    for (const id of event.changedArtboards) { if (currentIds.has(id)) documents[id] = await this.client.artboard(id); else delete documents[id]; }
+    for (const id of event.changedArtboards) versions[id] = event.revision;
+    let active = this.state.active;
+    if (active && event.changedArtboards.includes(active.id)) {
+      active = documents[active.id];
+    }
+    if (!active) { const first = manifest.variants[0]?.artboards[0]; if (first) active = await this.client.artboard(first.id); }
+    const available = new Set(active?.nodes.map(node => node.id));
+    this.update({ manifest, active, briefConfirmed, artboards: documents, projectionVersions: versions, status: this.state.status === 'offline' ? 'saved' : this.state.status, selected: this.state.selected.filter(id => available.has(id)), canUndo: !!this.history.length, canRedo: !!this.future.length });
+  }
+  async undo() {
+    const entry = this.history.at(-1); if (!entry || this.state.pending) return;
+    if (await this.execute(entry.undo, false)) { this.history.pop(); this.future.push(entry); this.update({ canUndo: !!this.history.length, canRedo: true }); }
+  }
+  async redo() {
+    const entry = this.future.at(-1); if (!entry || this.state.pending) return;
+    if (await this.execute(entry.redo, false)) { this.future.pop(); this.history.push(entry); this.update({ canUndo: true, canRedo: !!this.future.length }); }
+  }
+  fail(error: unknown) { this.update({ error: error instanceof Error ? error.message : String(error) }); }
+}

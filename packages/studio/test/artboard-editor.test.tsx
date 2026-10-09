@@ -2,8 +2,16 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it } from 'vitest';
 import { ArtboardEditor } from '../src/editor/ArtboardEditor.js';
+import { createEditor } from '../src/editor/create-editor.js';
 import { wrapperArtboard, goldenArtboard } from './fixtures/golden-corpus.js';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+it('disables Grapes telemetry and external icon resources for the local-first editor', () => {
+  const container = document.createElement('div'); document.body.append(container);
+  const active = createEditor(container, wrapperArtboard);
+  expect(active.editor.getConfig().telemetry).toBe(false);
+  expect(active.editor.getConfig().cssIcons).toBe('');
+  active.destroy(); container.remove();
+});
 it('destroys the previous real editor before loading a different canonical artboard and unmounts cleanly', async () => {
   const container = document.createElement('div'); document.body.append(container);
   const root = createRoot(container);

@@ -13,6 +13,7 @@ import type { ArtboardDocumentV1, JsonValue, SnapshotV1, TaskManifestV1, Transac
 import { readTask } from './tasks.js';
 import { projectArtboard } from './projection.js';
 import { publishCommit } from './commit-events.js';
+import { componentHtml, sanitizeDesignHtml } from './sanitize.js';
 
 export interface CommitResult {
   taskId: string;
@@ -62,8 +63,8 @@ function findNodes(value: JsonValue, nodeId: string, found: Record<string, JsonV
   if (Array.isArray(value)) { for (const child of value) findNodes(child, nodeId, found); }
   else if (object(value)) {
     const attributes = value.attributes;
-    if (value.id === nodeId || (object(attributes) && attributes['data-dc-id'] === nodeId)) found.push(value);
-    for (const child of Object.values(value)) findNodes(child, nodeId, found);
+    if (value.type !== 'textnode' && object(attributes) && attributes['data-dc-id'] === nodeId) found.push(value);
+    if (Array.isArray(value.components)) findNodes(value.components, nodeId, found);
   }
   return found;
 }
@@ -73,13 +74,21 @@ function patchNode(document: ArtboardDocumentV1, operation: Extract<Operation, {
   if ((operation.path[0] === 'attributes' && operation.path.length !== 2) || (operation.path[0] === 'content' && (operation.path.length !== 1 || typeof operation.value !== 'string'))) throw new DesignCanvasError('INVALID_PATCH_PATH', 'Identity and structure cannot be changed through property patches');
   const metadata = document.nodes.find(node => node.id === operation.nodeId);
   if (!metadata) conflict(current, [operation]);
+  const pages = document.projectData.pages;
+  const page = Array.isArray(pages) && pages.length === 1 ? pages[0] : undefined;
+  const root = object(page) ? page.component : undefined;
+  if (!root) conflict(current, [operation]);
+  const matches = findNodes(root, operation.nodeId);
+  // Sanitization may remove nodes (e.g. script/plugin records). Only identities actually
+  // present in the rendered tree may be patched, including metadata-only patches.
+  const rendered = sanitizeDesignHtml(componentHtml(root));
+  const renderedMatches = findNodes((rendered.wrapper ?? rendered.components) as JsonValue, operation.nodeId);
+  if (matches.length !== 1 || renderedMatches.length !== 1) conflict(current, [operation]);
   let target: Record<string, JsonValue>;
   if (['locked', 'hidden', 'semanticRole'].includes(operation.path[0]!)) {
     if (operation.path.length !== 1) throw new DesignCanvasError('INVALID_PATCH_PATH', 'Metadata fields are scalar');
     target = metadata as unknown as Record<string, JsonValue>;
   } else {
-    const matches = findNodes(document.projectData, operation.nodeId);
-    if (matches.length !== 1) conflict(current, [operation]);
     target = matches[0]!;
   }
   const nodeTarget = target;
@@ -154,6 +163,13 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
           break;
         }
         case 'artboard.create': add(operation.variantId, operation.artboard); break;
+        case 'artboard.reorder': {
+          const variant = next.variants.find(candidate => candidate.id === operation.variantId);
+          if (!variant || operation.artboardIds.length !== variant.artboards.length || new Set(operation.artboardIds).size !== variant.artboards.length || operation.artboardIds.some(id => !variant.artboards.some(board => board.id === id))) throw new DesignCanvasError('INVALID_ARTBOARD_ORDER', 'Artboard order must be an exact permutation of the variant');
+          variant.artboards = operation.artboardIds.map(id => variant.artboards.find(board => board.id === id)!);
+          automatic ||= variant.artboards.length > 1;
+          break;
+        }
         case 'node.patch': {
           const document = await load(operation.artboardId);
           patchNode(document, operation, current);

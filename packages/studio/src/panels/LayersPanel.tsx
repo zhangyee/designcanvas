@@ -1,0 +1,32 @@
+import type { ArtboardDocumentV1 } from '@designcanvas/core';
+import { useState } from 'react';
+import { layers, layerCommand, patchProperties, copyLayers, pasteLayers } from '../editor/commands.js';
+import type { LayerClipboard } from '../editor/commands.js';
+import { alignLayers } from '../editor/layout.js';
+import type { Operation, LayerCommand } from '../editor/commands.js';
+import { groupAvailability } from '../canvas/selection.js';
+export function LayersPanel({ document, selected, select, execute, fail, disabled }: { document: ArtboardDocumentV1; selected: string[]; select: (ids: string[]) => void; execute: (ops: Operation[]) => void; fail: (error: unknown) => void; disabled: boolean }) {
+  const all = layers(document); const available = groupAvailability(all.filter(layer => selected.includes(layer.id)));
+  const [clipboard, setClipboard] = useState<LayerClipboard>();
+  const [entered, setEntered] = useState<string>();
+  const parentId = all.some(layer => layer.id === entered) ? entered : undefined;
+  const selectedLayer = all.find(layer => layer.id === selected[0]);
+  const canEnter = selected.length === 1 && selectedLayer && !['img', 'input', 'br', 'hr', 'wbr', 'col'].includes(String(selectedLayer.component.tagName));
+  const command = (input: LayerCommand) => { try { execute([{ type: 'artboard.replace', artboard: layerCommand(document, input) }]); } catch (error) { fail(error); } };
+  const flag = (field: 'locked' | 'hidden') => { try { execute(selected.flatMap(id => patchProperties(document, [id], [field], !document.nodes.find(node => node.id === id)?.[field]))); } catch (error) { fail(error); } };
+  return <section aria-label="Layers"><h2>Layers</h2><fieldset disabled={disabled}>
+    <div className="toolbar"><button disabled={!canEnter} onClick={() => setEntered(selected[0])}>Enter container</button><button disabled={!parentId} onClick={() => setEntered(undefined)}>Exit container</button></div>
+    {parentId && <small>Creating inside selected container</small>}
+    <div className="toolbar">{(['text', 'shape', 'container', 'image'] as const).map(kind => <button key={kind} disabled={document.nodes.length >= 3000} onClick={() => command({ type: 'create', kind, ...(parentId ? { parentId } : {}) })}>Add {kind}</button>)}</div>
+    <div className="toolbar"><button disabled={!available.enabled} title={available.reason} onClick={() => command({ type: 'group', ids: selected })}>Group</button><button disabled={!selected.length} onClick={() => command({ type: 'ungroup', ids: selected })}>Ungroup</button></div>
+    {!available.enabled && selected.length > 1 && <small>{available.reason}</small>}
+    <div className="toolbar">{(['duplicate', 'delete'] as const).map(type => <button key={type} disabled={!selected.length} onClick={() => command({ type, ids: selected })}>{type === 'duplicate' ? 'Duplicate' : 'Delete'}</button>)}<button disabled={!selected.length} onClick={() => flag('hidden')}>Show / hide</button><button disabled={!selected.length} onClick={() => flag('locked')}>Lock / unlock</button></div>
+    <div className="toolbar"><button disabled={!selected.length} onClick={() => setClipboard(copyLayers(document, selected))}>Copy</button><button disabled={!clipboard || document.nodes.length >= 3000} onClick={() => { try { if (clipboard) execute([{ type: 'artboard.replace', artboard: pasteLayers(document, clipboard, parentId) }]); } catch (error) { fail(error); } }}>Paste</button></div>
+    <label>Align / distribute<select value="" disabled={selected.length < 2} onChange={event => { try { execute(alignLayers(document, selected, event.target.value as Parameters<typeof alignLayers>[2])); } catch (error) { fail(error); } }}><option value="">Choose alignment</option>{['left', 'right', 'top', 'bottom', 'center', 'distribute'].map(value => <option key={value}>{value}</option>)}</select></label>
+    <div role="tree" aria-label="Layer tree">{all.map(layer => {
+      const content = Array.isArray(layer.component.components) ? layer.component.components.find(child => child && typeof child === 'object' && !Array.isArray(child) && child.type === 'textnode') : undefined;
+      const label = content && typeof content === 'object' && !Array.isArray(content) && typeof content.content === 'string' ? content.content : document.nodes.find(node => node.id === layer.id)?.semanticRole ?? String(layer.component.tagName ?? 'Container');
+      return <button type="button" key={layer.id} data-layer-id={layer.id} style={{ paddingLeft: 8 + layer.depth * 14 }} aria-pressed={selected.includes(layer.id)} onClick={event => select(event.shiftKey ? selected.includes(layer.id) ? selected.filter(id => id !== layer.id) : [...selected, layer.id] : [layer.id])}>{label}</button>;
+    })}</div>
+  </fieldset></section>;
+}

@@ -2,6 +2,37 @@ import { expect, it } from 'vitest';
 import * as core from '../src/index.js';
 import { setup, readDocument, document } from './transaction-fixture.js';
 
+it('patches only rendered canonical nodes, never orphan metadata or plugin records', async () => {
+  const { project, taskId, artboard, patch } = await setup();
+  const id = artboard.nodes[0]!.id;
+  for (const projectData of [
+    { pages: [], assets: [{ id, style: {} }] },
+    { pages: [{ component: { type: 'wrapper', components: [] } }], plugin: { attributes: { 'data-dc-id': id }, style: {} } },
+    { pages: [{ component: { tagName: 'script', attributes: { 'data-dc-id': id }, components: [] } }] },
+  ]) {
+    const current = await core.readTask(project, taskId);
+    await core.applyTransaction(project, { schemaVersion: 1, taskId, baseTaskRevision: current.taskRevision, operations: [{ type: 'artboard.replace', artboard: { ...artboard, projectData } }] });
+    const base = current.taskRevision + 1;
+    await expect(core.applyTransaction(project, patch(base, 'color', 'red'))).rejects.toMatchObject({ code: 'REVISION_CONFLICT' });
+    const metadataPatch = patch(base, 'color', 'red');
+    Object.assign(metadataPatch.operations[0]!, { path: ['locked'], value: true });
+    await expect(core.applyTransaction(project, metadataPatch)).rejects.toMatchObject({ code: 'REVISION_CONFLICT' });
+    expect((await core.readTask(project, taskId)).taskRevision).toBe(base);
+  }
+});
+
+it('reorders only an exact variant permutation without losing stable references', async () => {
+  const { project, taskId, artboard, variantId } = await setup();
+  const second = document();
+  await core.applyTransaction(project, { schemaVersion: 1, taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.create', variantId, artboard: second }] });
+  const tx = (artboardIds: string[]) => ({ schemaVersion: 1 as const, taskId, baseTaskRevision: 2, operations: [{ type: 'artboard.reorder', variantId, artboardIds }] }) as core.TransactionV1;
+  for (const ids of [[second.id], [second.id, second.id], [second.id, document().id]]) await expect(core.applyTransaction(project, tx(ids))).rejects.toThrow();
+  await core.applyTransaction(project, tx([second.id, artboard.id]));
+  const manifest = await core.readTask(project, taskId);
+  expect(manifest.variants[0]!.artboards.map(board => board.id)).toEqual([second.id, artboard.id]);
+  expect(manifest.snapshots.at(-1)).toMatchObject({ kind: 'automatic', taskRevision: 2 });
+});
+
 it('commits immutable artboard state and replays only untouched fields', async () => {
   const { project, taskId, artboard, patch } = await setup();
   expect(await core.applyTransaction(project, patch(1, 'color', 'red'))).toEqual({ taskId, revision: 2, changedArtboards: [artboard.id] });

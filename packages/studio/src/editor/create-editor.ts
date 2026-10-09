@@ -6,6 +6,7 @@ export function createEditor(container: HTMLElement, document: ArtboardDocumentV
   const editor: Editor = grapesjs.init({
     container, height: `${document.height}px`, width: `${document.width}px`,
     storageManager: false, fromElement: false, noticeOnUnload: false,
+    telemetry: false, cssIcons: '',
     avoidInlineStyle: false, forceClass: false, keepUnusedStyles: true,
     parser: { optionsHtml: { allowScripts: false, allowUnsafeAttr: false, allowUnsafeAttrValue: false } },
     canvas: { scripts: [], styles: [] },

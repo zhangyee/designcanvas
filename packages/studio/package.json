@@ -1,7 +1,24 @@
 {
-  "name": "@designcanvas/studio", "version": "0.1.0", "private": true,
-  "type": "module", "license": "GPL-3.0-only",
-  "scripts": { "build": "vite build", "typecheck": "tsc --noEmit" },
-  "dependencies": { "@designcanvas/core": "0.1.0", "grapesjs": "0.23.6", "react": "19.2.4", "react-dom": "19.2.4" },
-  "devDependencies": { "@types/react": "19.2.14", "@types/react-dom": "19.2.3", "jsdom": "26.1.0" }
+  "name": "@designcanvas/studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "scripts": {
+    "build": "vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@designcanvas/core": "0.1.0",
+    "grapesjs": "0.23.6",
+    "moveable": "0.53.0",
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "selecto": "1.26.3"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "jsdom": "26.1.0"
+  }
 }
