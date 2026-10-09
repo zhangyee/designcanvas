@@ -26,3 +26,15 @@ it('does not authorize an unreferenced object just because its URL appears in vi
   await applyTransaction(s.project, { schemaVersion: 1, taskId: s.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard: doc }] });
   expect((await fetch(`${s.origin}/assets/${sha}`, { headers: { cookie: b.cookie } })).status).toBe(400);
 });
+it.each(['stylesheet', 'inline'] as const)('serves assets referenced in %s CSS custom properties', async kind => {
+  const s = await service(); const b = await s.browser();
+  const sha = await putObject(openTask(s.project, s.taskId), Buffer.from(`custom-property-${kind}`));
+  const declaration = `--bg:url(/assets/${sha});background:var(--bg)`;
+  const html = kind === 'stylesheet' ? `<style>.tile{${declaration}}</style><div class="tile">Tile</div>` : `<div style="${declaration}">Tile</div>`;
+  const doc = importArtboardHtml({ id: s.artboard.id, name: 'Custom property', semanticSlot: 'tile', width: 800, height: 600, html });
+  await applyTransaction(s.project, { schemaVersion: 1, taskId: s.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard: doc }] });
+  const projection = await fetch(`${s.origin}/tasks/${s.taskId}/artboards/${s.artboard.id}/projection`, { headers: { cookie: b.cookie } });
+  expect(await projection.text()).toContain(`--bg:url(/assets/${sha})`);
+  const response = await fetch(`${s.origin}/assets/${sha}`, { headers: { cookie: b.cookie } });
+  expect(response.status).toBe(200); expect(await response.text()).toBe(`custom-property-${kind}`);
+});

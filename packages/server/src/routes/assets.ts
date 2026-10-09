@@ -5,7 +5,7 @@ import type { DefaultTreeAdapterMap } from 'parse5';
 import { parse as parseCss, walk } from 'css-tree';
 function references(projection: string, sha: string): boolean {
   let found = false; const url = `/assets/${sha}`;
-  const css = (value: string, context: 'stylesheet' | 'declarationList') => { walk(parseCss(value, { context }), node => { if (node.type === 'Url' && node.value === url) found = true; }); };
+  const css = (value: string, context: 'stylesheet' | 'declarationList') => { walk(parseCss(value, { context, parseCustomProperty: true }), node => { if (node.type === 'Url' && node.value === url) found = true; }); };
   const visit = (node: DefaultTreeAdapterMap['node']) => {
     if ('attrs' in node) {
       for (const attr of node.attrs) {
