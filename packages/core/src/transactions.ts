@@ -4,20 +4,21 @@ import { DesignCanvasError } from './errors.js';
 import { atomicWrite, jsonBytes } from './fsync.js';
 import { withTaskLock } from './lock.js';
 import { getObject, putObject } from './object-store.js';
-import { openTask } from './paths.js';
+import { openTask, privateDirectory } from './paths.js';
 import type { TaskContext } from './paths.js';
 import type { ProjectContext } from './project.js';
 import { checkArtboardQuota } from './quotas.js';
 import { ArtboardDocumentV1Schema, RevisionHistoryV1Schema, TransactionV1Schema, parseWritableManifest } from './schema.js';
 import type { ArtboardDocumentV1, JsonValue, SnapshotV1, TaskManifestV1, TransactionV1 } from './schema.js';
 import { readTask } from './tasks.js';
+import { projectArtboard } from './projection.js';
 
 export interface CommitResult { taskId: string; revision: number; changedArtboards: string[] }
 export type CommitFault = 'after-object-write' | 'before-manifest-rename' | 'after-manifest-rename';
 export interface TransactionOptions {
   failAt?: CommitFault;
   onCommitPhase?: (phase: CommitFault) => void | Promise<void>;
-  /** Task 4 supplies the deterministic, sanitized projection generator. */
+  /** Optional precommit renderer hook. Output must match the safe deterministic core projection. */
   projectArtboard?: (document: ArtboardDocumentV1) => string | Promise<string>;
 }
 type Operation = TransactionV1['operations'][number];
@@ -74,6 +75,7 @@ function patchNode(document: ArtboardDocumentV1, operation: Extract<Operation, {
     if (matches.length !== 1) conflict(current, [operation]);
     target = matches[0]!;
   }
+  const nodeTarget = target;
   for (const part of operation.path.slice(0, -1)) {
     const value = target[part];
     if (value === undefined) { const child: Record<string, JsonValue> = {}; target[part] = child; target = child; }
@@ -81,6 +83,10 @@ function patchNode(document: ArtboardDocumentV1, operation: Extract<Operation, {
     else throw new DesignCanvasError('INVALID_PATCH_PATH', 'Patch traverses a non-object property');
   }
   target[operation.path.at(-1)!] = structuredClone(operation.value);
+  if (operation.path[0] === 'style' && operation.path.length === 2 && Array.isArray(nodeTarget.dcStyleOrder)) {
+    const property = operation.path[1]!;
+    nodeTarget.dcStyleOrder = [...nodeTarget.dcStyleOrder.filter(item => typeof item === 'string' && item !== property), property];
+  }
 }
 function trimSnapshots(snapshots: SnapshotV1[]): SnapshotV1[] {
   let remove = Math.max(0, snapshots.filter(snapshot => snapshot.kind === 'automatic' && !snapshot.pinned).length - 20);
@@ -199,7 +205,10 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
       const document = ArtboardDocumentV1Schema.parse({ ...documents.get(id), taskRevision: revision, artboardRevision: documents.get(id)!.artboardRevision + 1 });
       ref.object = await putObject(task, jsonBytes(document));
       ref.name = document.name; ref.semanticSlot = document.semanticSlot;
-      if (options.projectArtboard) await atomicWrite(project, join(task.root, 'projections', `${id}.dc.html`), Buffer.from(await options.projectArtboard(document)));
+      const projection = projectArtboard(document);
+      if (options.projectArtboard && await options.projectArtboard(document) !== projection) throw new DesignCanvasError('INVALID_PROJECTION', 'Projection hook must return the sanitized deterministic canonical projection');
+      await privateDirectory(project, join(task.root, 'projections'));
+      await atomicWrite(project, join(task.root, 'projections', `${id}.dc.html`), Buffer.from(projection));
     }
     const paths = [...new Set([...transaction.operations.map(pathOf), ...[...structural].map(id => `artboards/${id}`)])];
     next.historyObject = await putObject(task, jsonBytes({ schemaVersion: 1, entries: [...history, { revision, paths }].slice(-100) }));

@@ -10,3 +10,6 @@ export * from './process-identity.js';
 export * from './transactions.js';
 export * from './snapshots.js';
 export * from './gc.js';
+export * from './sanitize.js';
+export * from './import-html.js';
+export * from './projection.js';

@@ -1,0 +1,166 @@
+import { parse } from 'parse5';
+import type { DefaultTreeAdapterMap } from 'parse5';
+import { generate, ident, parse as parseCss, walk } from 'css-tree';
+import type { CssNode, List, ListItem } from 'css-tree';
+import type { JsonValue } from './schema.js';
+
+export interface DesignComponent {
+  type?: string;
+  tagName?: string;
+  attributes?: Record<string, string>;
+  style?: Record<string, string | string[]>;
+  /** Ordering only; values remain solely in the GrapesJS style map. */
+  dcStyleOrder?: string[];
+  classes?: (string | { name: string })[];
+  src?: string;
+  content?: string;
+  components?: DesignComponent[];
+}
+export interface SanitizedFragment { components: DesignComponent[]; css: string; wrapper?: DesignComponent }
+const tags = new Set('a abbr address article aside b bdi bdo blockquote br button caption cite code col colgroup dd del details dfn div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hgroup hr i img input kbd label legend li main mark nav ol optgroup option p picture pre progress q rp rt ruby s samp section select small span strong sub summary sup table tbody td textarea tfoot th thead time tr u ul var wbr svg g path rect circle ellipse line polyline polygon text tspan defs linearGradient radialGradient stop clipPath mask pattern symbol title desc'.split(' '));
+const attributes = new Set('id class title role lang dir tabindex width height alt disabled checked selected readonly multiple type value placeholder for colspan rowspan scope datetime open viewBox preserveAspectRatio d x y x1 y1 x2 y2 cx cy r rx ry points fill fill-opacity fill-rule stroke stroke-width stroke-linecap stroke-linejoin stroke-opacity opacity transform offset stop-color stop-opacity gradientUnits gradientTransform clip-path mask xmlns'.split(' '));
+const voidTags = new Set('br col hr img input wbr'.split(' '));
+export const escapeHtml = (text: string): string => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+export function isDesignTag(tag: string): boolean { return tags.has(tag); }
+
+/** A resource cannot select an arbitrary project path or an authenticated API route. */
+export function isSafeResourceUrl(input: string): boolean {
+  if (/^\/assets\/[a-f0-9]{64}$/.test(input)) return true;
+  if (/^data:(?:image\/(?:png|jpeg|gif|webp|avif|bmp)|font\/(?:woff2?|ttf|otf));base64,[a-zA-Z0-9+/]*={0,2}$/.test(input)) return true;
+  return /^blob:http:\/\/127\.0\.0\.1:[0-9]+\/[a-f0-9-]{36}$/.test(input);
+}
+const decoded = (input: string) => ident.decode(input).toLowerCase();
+function safeCssTree(ast: CssNode): boolean {
+  let safe = true;
+  walk(ast, node => {
+    if (node.type === 'Raw') safe = false;
+    if (node.type === 'Url' && !isSafeResourceUrl(node.value) && !/^#[\w-]+$/.test(node.value)) safe = false;
+    if (node.type === 'Function' && ['expression', 'url', 'image-set', '-webkit-image-set', 'image', 'src', 'paint', 'element', '-moz-element', 'attr'].includes(decoded(node.name))) safe = false;
+    if (node.type === 'Declaration' && ['behavior', '-moz-binding'].includes(decoded(node.property))) safe = false;
+  });
+  return safe;
+}
+export function sanitizeDesignCss(input: string, context: 'stylesheet' | 'declarationList' = 'stylesheet'): string {
+  let ast: CssNode;
+  try { ast = parseCss(input, { context, parseCustomProperty: true }); } catch { return ''; }
+  walk(ast, {
+    enter(node: CssNode, item: ListItem<CssNode>, list: List<CssNode>) {
+      if (node.type === 'Atrule' && (!['media', 'supports', 'container', 'layer', 'scope', 'font-face', 'starting-style'].includes(decoded(node.name)) || (node.prelude && !safeCssTree(node.prelude)))) {
+        if (item && list) list.remove(item);
+        return walk.skip;
+      }
+      if ((node.type === 'Declaration' && !safeCssTree(node)) || node.type === 'Raw') {
+        if (item && list) list.remove(item);
+        return walk.skip;
+      }
+    },
+  });
+  // A style element is HTML raw text; CSS strings must never close it.
+  return generate(ast).replaceAll('<', '\\3c ');
+}
+export function styleFromRecord(input: unknown, order?: string[]): string {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return '';
+  const entries = Object.entries(input);
+  // Normalize independent property groups, preserving shorthand/longhand precedence.
+  const family = (property: string): string => {
+    if (property === 'line-height') return 'font';
+    if (['row-gap', 'column-gap', 'gap'].includes(property)) return 'gap';
+    const group = /^(margin|padding|border|background|font|flex|grid|overflow|animation|transition|outline|list-style|text-decoration|mask|columns|column-rule)(?:-|$)/.exec(property)?.[1];
+    return group ?? property;
+  };
+  if (!Object.hasOwn(input, 'all')) entries.sort(([a], [b]) => family(a) < family(b) ? -1 : family(a) > family(b) ? 1 : 0);
+  const consumed = new Map<string, number>();
+  const ordered: [string, unknown][] = [];
+  const values = input as Record<string, unknown>;
+  for (const property of order ?? []) {
+    if (!Object.hasOwn(values, property)) continue;
+    const choices = Array.isArray(values[property]) ? values[property] : [values[property]];
+    const index = consumed.get(property) ?? 0;
+    if (index < choices.length) { ordered.push([property, choices[index]]); consumed.set(property, index + 1); }
+  }
+  for (const [key, value] of entries) ordered.push(...(Array.isArray(value) ? value : [value]).slice(consumed.get(key) ?? 0).map(item => [key, item] as [string, unknown]));
+  return ordered.filter(([key]) => /^--[\w-]+$|^[a-zA-Z-]+$/.test(key))
+    .flatMap(([key, value]) => (Array.isArray(value) ? value : [value]).filter(item => typeof item === 'string' || (typeof item === 'number' && Number.isFinite(item))).map(item => sanitizeDesignCss(`${key}:${String(item)}`, 'declarationList'))).filter(Boolean).join(';');
+}
+function declarations(input: string): Pick<DesignComponent, 'style' | 'dcStyleOrder'> {
+  const result: Record<string, string | string[]> = Object.create(null) as Record<string, string | string[]>;
+  const order: string[] = [];
+  let interleaved = false;
+  const ast = parseCss(sanitizeDesignCss(input, 'declarationList'), { context: 'declarationList', parseCustomProperty: true });
+  walk(ast, node => {
+    if (node.type !== 'Declaration') return;
+    const value = `${generate(node.value)}${node.important ? '!important' : ''}`;
+    const previous = result[node.property];
+    if (previous !== undefined && order.at(-1) !== node.property) interleaved = true;
+    order.push(node.property);
+    result[node.property] = previous === undefined ? value : [...(Array.isArray(previous) ? previous : [previous]), value];
+  });
+  return { style: result, ...(interleaved ? { dcStyleOrder: order } : {}) };
+}
+export function sanitizeAttributes(input: Record<string, unknown>, tag: string): Record<string, string> {
+  const result: Record<string, string> = Object.create(null) as Record<string, string>;
+  for (const [key, value] of Object.entries(input)) {
+    if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') continue;
+    if (key.startsWith('on') || /[\s<>="']/.test(key)) continue;
+    const text = String(value);
+    if (key === 'src' && tag === 'img' && isSafeResourceUrl(text)) result[key] = text;
+    else if (key === 'href' && tag === 'a' && /^#[\w-]*$/.test(text)) result[key] = text;
+    else if (attributes.has(key) || /^aria-[\w-]+$/.test(key) || /^data-dc-(?:id|locked|hidden|role)$/.test(key)) {
+      // SVG paint resources are CSS values; they cannot introduce remote fetches.
+      if (['fill', 'stroke', 'clip-path', 'mask'].includes(key)) {
+        try { if (!safeCssTree(parseCss(text, { context: 'value' }))) continue; } catch { continue; }
+      }
+      result[key] = text;
+    }
+  }
+  return result;
+}
+export function sanitizeDesignHtml(input: string): SanitizedFragment {
+  const document = parse(input, { sourceCodeLocationInfo: true });
+  const html = document.childNodes.find(node => 'tagName' in node && node.tagName === 'html');
+  const body = html && 'childNodes' in html ? html.childNodes.find(node => 'tagName' in node && node.tagName === 'body') : undefined;
+  const projectionBody = body && 'attrs' in body && body.attrs.some(attr => attr.name === 'data-dc-artboard-id');
+  const css: string[] = [];
+  const convert = (node: DefaultTreeAdapterMap['node']): DesignComponent[] => {
+    if (node.nodeName === '#text' && 'value' in node) {
+      if (projectionBody && body && 'sourceCodeLocation' in body && body.sourceCodeLocation?.endTag && node.sourceCodeLocation && node.sourceCodeLocation.startOffset >= body.sourceCodeLocation.endTag.startOffset) return [];
+      if (projectionBody && body && 'sourceCodeLocation' in body && body.sourceCodeLocation?.endTag && node.sourceCodeLocation && node.sourceCodeLocation.endOffset > body.sourceCodeLocation.endTag.startOffset && input.endsWith('</html>\n') && node.value.endsWith('\n')) return [{ type: 'textnode', content: node.value.slice(0, -1) }];
+      return [{ type: 'textnode', content: node.value }];
+    }
+    if (!('tagName' in node)) return 'childNodes' in node ? node.childNodes.flatMap(convert) : [];
+    if (node.tagName === 'style') {
+      let text = node.childNodes.filter(child => child.nodeName === '#text').map(child => 'value' in child ? child.value : '').join('');
+      if (projectionBody) text = text.replace(/^html,body\{margin:0;padding:0\}body\{width:[0-9.e+-]+px;height:[0-9.e+-]+px;overflow:hidden\}\n/, '').replace(/\[data-dc-hidden="true"\]\{display:none!important\}$/, '');
+      css.push(sanitizeDesignCss(text));
+      return [];
+    }
+    if (node.tagName === 'head') return node.childNodes.filter(child => 'tagName' in child && child.tagName === 'style').flatMap(convert);
+    if (['html', 'head', 'body'].includes(node.tagName)) return node.childNodes.flatMap(convert);
+    if (!isDesignTag(node.tagName)) return [];
+    const raw = Object.fromEntries(node.attrs.map(attribute => [attribute.name, attribute.value]));
+    return [{ tagName: node.tagName, attributes: sanitizeAttributes(raw, node.tagName), ...(raw.style ? declarations(raw.style) : {}), components: node.childNodes.flatMap(convert) }];
+  };
+  const components = convert(document);
+  const rawBody = body && 'attrs' in body ? Object.fromEntries(body.attrs.map(attr => [attr.name, attr.value])) : {};
+  const bodyAttributes = sanitizeAttributes(rawBody, 'body');
+  const bodyStyle = rawBody.style ? declarations(rawBody.style) : {};
+  const wrapper = Object.keys(bodyAttributes).length || Object.keys(bodyStyle.style ?? {}).length ? { type: 'wrapper', attributes: bodyAttributes, ...bodyStyle, components } : undefined;
+  return { components, css: css.filter(Boolean).join(''), ...(wrapper ? { wrapper } : {}) };
+}
+/** Serialize only static, recognized GrapesJS components; final HTML is parsed/sanitized again. */
+export function componentHtml(value: JsonValue | DesignComponent): string {
+  if (typeof value === 'string') return value;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return '';
+  const component = value as DesignComponent;
+  if (component.type === 'textnode') return escapeHtml(component.content ?? '');
+  const children = (component.components ?? []).map(child => componentHtml(child)).join('');
+  const tag = component.type === 'wrapper' ? 'body' : component.tagName ?? (component.type === 'image' ? 'img' : component.type === 'link' ? 'a' : 'div');
+  if (tag !== 'body' && !isDesignTag(tag)) return '';
+  const attrs = sanitizeAttributes(component.attributes ?? {}, tag);
+  if (Array.isArray(component.classes)) attrs.class = component.classes.map(value => typeof value === 'string' ? value : value.name).join(' ');
+  if (component.src && tag === 'img' && isSafeResourceUrl(component.src)) attrs.src = component.src;
+  const style = styleFromRecord(component.style, component.dcStyleOrder);
+  if (style) attrs.style = style;
+  const attributesText = Object.entries(attrs).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, text]) => ` ${key}="${escapeHtml(text)}"`).join('');
+  return `<${tag}${attributesText}>${voidTags.has(tag) ? '' : `${component.content ?? ''}${children}</${tag}>`}`;
+}

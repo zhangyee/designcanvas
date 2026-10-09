@@ -62,10 +62,11 @@ it('writes changed projections before manifest commit and aborts on renderer fai
   const { project, taskId, patch, artboard } = await setup();
   const { readFile } = await import('node:fs/promises');
   const { join } = await import('node:path');
-  await core.applyTransaction(project, patch(1, 'color', 'red'), { projectArtboard: () => '<main>red</main>', async onCommitPhase(phase) {
+  await core.applyTransaction(project, patch(1, 'color', 'red'), { projectArtboard: core.projectArtboard, async onCommitPhase(phase) {
     if (phase === 'before-manifest-rename') {
       expect((await core.readTask(project, taskId)).taskRevision).toBe(1);
-      expect(await readFile(join(core.openTask(project, taskId).root, 'projections', `${artboard.id}.dc.html`), 'utf8')).toBe('<main>red</main>');
+      const html = await readFile(join(core.openTask(project, taskId).root, 'projections', `${artboard.id}.dc.html`), 'utf8');
+      expect(html).toContain('color:red'); expect(html).toContain('data-dc-task-revision="2"');
     }
   } });
   await expect(core.applyTransaction(project, patch(2, 'color', 'blue'), { projectArtboard() { throw new Error('renderer failed'); } })).rejects.toThrow('renderer failed');
