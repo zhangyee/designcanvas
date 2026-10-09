@@ -1,4 +1,4 @@
-import { readFile, readdir, rename, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, readFile, readdir, rename, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import * as core from '../src/index.js';
@@ -67,4 +67,14 @@ it('rejects an escaped objects directory for reads and writes', async () => {
   await expect(core.getObject(task, helloSha)).rejects.toMatchObject({ code: 'UNSAFE_PATH' });
   await expect(core.putObject(task, Buffer.from('new'))).rejects.toMatchObject({ code: 'UNSAFE_PATH' });
   expect(await readdir(outside)).toEqual([helloSha]);
+});
+it('secures existing permissive object storage before returning object bytes', async () => {
+  const task = await taskFixture();
+  await core.putObject(task, hello);
+  const object = join(task.root, 'objects', helloSha);
+  await chmod(join(task.root, 'objects'), 0o755);
+  await chmod(object, 0o644);
+  expect(await core.getObject(task, helloSha)).toEqual(hello);
+  expect((await stat(join(task.root, 'objects'))).mode & 0o777).toBe(0o700);
+  expect((await stat(object)).mode & 0o777).toBe(0o600);
 });

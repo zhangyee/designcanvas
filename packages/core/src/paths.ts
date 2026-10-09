@@ -1,4 +1,4 @@
-import { constants, lstatSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, open } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DesignCanvasError } from './errors.js';
@@ -17,6 +17,27 @@ export function validateObjectId(sha: string): void {
   if (!Sha256Schema.safeParse(sha).success) throw new DesignCanvasError('INVALID_OBJECT_ID', 'Object ID must be lowercase SHA-256 hex');
 }
 
+function permissionError(): DesignCanvasError {
+  return new DesignCanvasError('PRIVATE_STORAGE_PERMISSIONS', 'Storage must be owned by the current account and secured with private permissions');
+}
+function requireOwnership(uid: number): void {
+  if (process.getuid === undefined || uid !== process.getuid()) throw permissionError();
+}
+function secureDirectory(path: string): void {
+  let descriptor: number;
+  try { descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW); } catch (error) {
+    if (isFsError(error, 'EACCES') || isFsError(error, 'EPERM')) throw permissionError();
+    throw error;
+  }
+  try {
+    const stats = fstatSync(descriptor);
+    if (!stats.isDirectory()) throw new DesignCanvasError('UNSAFE_PATH', 'Data path must be a directory');
+    requireOwnership(stats.uid);
+    try { fchmodSync(descriptor, 0o700); } catch { throw permissionError(); }
+    if ((fstatSync(descriptor).mode & 0o7777) !== 0o700) throw permissionError();
+  } finally { closeSync(descriptor); }
+}
+
 /** Reject all data symlinks, including links whose destination happens to be inside the project. */
 export function assertSafePath(project: ProjectContext, path: string): string {
   const root = realpathSync(project.root);
@@ -28,7 +49,9 @@ export function assertSafePath(project: ProjectContext, path: string): string {
   for (const segment of rel.split(sep)) {
     current = join(current, segment);
     try {
-      if (lstatSync(current).isSymbolicLink()) throw new DesignCanvasError('UNSAFE_PATH', 'Data symlinks are not allowed');
+      const stats = lstatSync(current);
+      if (stats.isSymbolicLink()) throw new DesignCanvasError('UNSAFE_PATH', 'Data symlinks are not allowed');
+      if (stats.isDirectory() && (current === project.dataRoot || current.startsWith(`${project.dataRoot}${sep}`)) && (stats.mode & 0o7777) !== 0o700) secureDirectory(current);
     } catch (error) {
       if (!isFsError(error, 'ENOENT')) throw error;
     }
@@ -61,9 +84,18 @@ export async function privateDirectory(project: ProjectContext, path: string): P
 }
 export async function readPrivateFile(project: ProjectContext, path: string): Promise<Buffer> {
   assertSafePath(project, path);
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW).catch(error => {
+    if (isFsError(error, 'EACCES') || isFsError(error, 'EPERM')) throw permissionError();
+    throw error;
+  });
   try {
-    if (!(await file.stat()).isFile()) throw new DesignCanvasError('UNSAFE_PATH', 'Data path must be a regular file');
+    const stats = await file.stat();
+    if (!stats.isFile()) throw new DesignCanvasError('UNSAFE_PATH', 'Data path must be a regular file');
+    if ((stats.mode & 0o7777) !== 0o600) {
+      requireOwnership(stats.uid);
+      try { await file.chmod(0o600); } catch { throw permissionError(); }
+      if (((await file.stat()).mode & 0o7777) !== 0o600) throw permissionError();
+    }
     return await file.readFile();
   } finally { await file.close(); }
 }
