@@ -3,11 +3,23 @@ import type { StudioStore, StudioState } from '../state/studio-store.js';
 import { ArtboardEditor } from '../editor/ArtboardEditor.js';
 import { VirtualArtboard } from './VirtualArtboard.js';
 import { moveArtboard, record } from '../editor/commands.js';
+import { snapArtboard } from './geometry.js';
+import type { SnapGuide } from './geometry.js';
 export function InfiniteCanvas({ store, state }: { store: StudioStore; state: StudioState }) {
   const [zoom, setZoom] = useState(1); const host = useRef<HTMLDivElement>(null);
   const [pan, setPan] = useState({ x: 24, y: 24 }); const drag = useRef<{ x: number; y: number } | undefined>(undefined);
   const [temporary, setTemporary] = useState<{ id: string; x: number; y: number }>();
+  const [guides, setGuides] = useState<SnapGuide[]>([]);
   const boardDrag = useRef<{ id: string; x: number; y: number; startX: number; startY: number } | undefined>(undefined);
+  const snap = (id: string, x: number, y: number) => {
+    const document = state.artboards[id]!;
+    const others = (state.manifest?.variants.flatMap(variant => variant.artboards) ?? []).flatMap((board, index) => {
+      const other = state.artboards[board.id]; if (!other || board.id === id) return [];
+      const coordinates = other.projectData.dcCanvas;
+      return [{ x: record(coordinates) && typeof coordinates.x === 'number' ? coordinates.x : index * 840, y: record(coordinates) && typeof coordinates.y === 'number' ? coordinates.y : 0, width: other.width, height: other.height }];
+    });
+    return snapArtboard({ x, y, width: document.width, height: document.height }, others, 5 / zoom);
+  };
   const fit = () => {
     if (!state.active || !host.current) return;
     const nextZoom = Math.max(.1, Math.min((host.current.clientWidth - 48) / state.active.width, (host.current.clientHeight - 100) / state.active.height, 1));
@@ -26,11 +38,12 @@ export function InfiniteCanvas({ store, state }: { store: StudioStore; state: St
           const y = temporary?.id === board.id ? temporary.y : record(coordinates) && typeof coordinates.y === 'number' ? coordinates.y : 0;
           return <article key={board.id} className="canvas-artboard" style={{ position: 'absolute', left: x, top: y }}><h3 aria-label={`Move artboard ${board.name}`} onPointerDown={event => {
             if (!document || state.pending) return; store.begin(); boardDrag.current = { id: board.id, x, y, startX: event.clientX, startY: event.clientY }; event.currentTarget.setPointerCapture(event.pointerId); event.stopPropagation();
-          }} onPointerMove={event => { const moving = boardDrag.current; if (moving) setTemporary({ id: moving.id, x: moving.x + (event.clientX - moving.startX) / zoom, y: moving.y + (event.clientY - moving.startY) / zoom }); }} onPointerUp={event => {
-            const moving = boardDrag.current; if (!moving || !document) return; boardDrag.current = undefined; setTemporary(undefined); const nextX = moving.x + (event.clientX - moving.startX) / zoom; const nextY = moving.y + (event.clientY - moving.startY) / zoom;
+          }} onPointerMove={event => { const moving = boardDrag.current; if (moving) { const next = snap(moving.id, moving.x + (event.clientX - moving.startX) / zoom, moving.y + (event.clientY - moving.startY) / zoom); setTemporary({ id: moving.id, x: next.x, y: next.y }); setGuides(next.guides); } }} onPointerUp={event => {
+            const moving = boardDrag.current; if (!moving || !document) return; boardDrag.current = undefined; setTemporary(undefined); setGuides([]); const next = snap(moving.id, moving.x + (event.clientX - moving.startX) / zoom, moving.y + (event.clientY - moving.startY) / zoom); const nextX = next.x; const nextY = next.y;
             if (nextX === moving.x && nextY === moving.y) store.cancel(); else void store.end([{ type: 'artboard.replace', artboard: moveArtboard(document, nextX, nextY) }]);
           }}>{board.name}</h3>{state.active?.id === board.id ? <ArtboardEditor document={state.active} store={store} selected={state.selected} /> : <VirtualArtboard name={board.name} width={document?.width} height={document?.height} url={`${store.client.projectionUrl(board.id)}?revision=${state.projectionVersions[board.id] ?? 0}`} activate={() => { void store.activate(board.id); }} />}</article>;
         })}
+        {guides.map(guide => <div key={guide.axis} data-testid="artboard-snap-guide" aria-hidden="true" style={{ position: 'absolute', pointerEvents: 'none', background: '#e348a0', zIndex: 5, ...(guide.axis === 'x' ? { left: guide.position, top: -1000, width: 1 / zoom, height: 4000 } : { top: guide.position, left: -1000, height: 1 / zoom, width: 4000 }) }} />)}
       </div>
     </div>
     {state.manifest && !state.manifest.variants.some(variant => variant.artboards.length) && <p>{state.briefConfirmed ? 'No artboards yet. Create an artboard from the navigation panel.' : 'No artboards yet. Confirm the design brief before generating artboards.'}</p>}

@@ -20,6 +20,7 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
     const selecto = new Selecto({ container: body, dragContainer: body, selectableTargets: ['[data-dc-id]'], selectByClick: true, selectFromInside: false, hitRate: 0, toggleContinueSelect: 'shift', keyContainer: body.ownerDocument.defaultView! });
     let targets: HTMLElement[] = []; let changed = false;
     const originals = new Map<HTMLElement, string>();
+    const origins = new Map<HTMLElement, { x: number; y: number }>();
     const setSelection = (ids: string[]) => {
       const next = ids.flatMap(id => { const target = body.querySelector<HTMLElement>(`[data-dc-id="${id}"]`); return target ? [target] : []; });
       if (next.length === targets.length && next.every((target, index) => target === targets[index])) return;
@@ -34,10 +35,16 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
     selecto.on('dragStart', event => { if ((event.inputEvent.target as Element).closest('[data-dc-id],.moveable-control-box')) event.stop(); });
     selecto.on('selectEnd', event => { if (store.state.pending) return; const ids = event.selected.map(element => element.getAttribute('data-dc-id')!).filter(Boolean); store.select(ids); setSelection(ids); });
     const start = () => {
-      try { assertEditable(document, targets.map(target => target.dataset.dcId!)); store.begin(); changed = false; for (const target of targets) originals.set(target, target.getAttribute('style') ?? ''); return true; }
+      try { assertEditable(document, targets.map(target => target.dataset.dcId!)); store.begin(); changed = false; for (const target of targets) {
+        originals.set(target, target.getAttribute('style') ?? '');
+        const computed = body.ownerDocument.defaultView!.getComputedStyle(target);
+        // offsetLeft/Top are used pixels in the actual containing block, unlike
+        // canonical left/top which may come from CSS, percentages, or normal flow.
+        origins.set(target, { x: target.offsetLeft - (parseFloat(computed.marginLeft) || 0), y: target.offsetTop - (parseFloat(computed.marginTop) || 0) });
+      } return true; }
       catch (error) { store.fail(error); return false; }
     };
-    const reset = () => { for (const [target, style] of originals) target.setAttribute('style', style); originals.clear(); };
+    const reset = () => { for (const [target, style] of originals) target.setAttribute('style', style); originals.clear(); origins.clear(); };
     const finish = (operations: Operation[]) => { reset(); if (changed) void store.end(operations); else store.cancel(); };
     moveable.on('dragStart', event => { if (!start()) event.stop(); });
     moveable.on('drag', event => { changed = true; (event.target as HTMLElement).style.transform = event.transform; });
@@ -49,9 +56,20 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
       const siblings = Array.from(target.parentElement?.children ?? []).filter(element => element.hasAttribute('data-dc-id'));
       const center = target.getBoundingClientRect();
       const index = siblings.filter(element => element !== target).filter(element => { const box = element.getBoundingClientRect(); return mode === 'Column' ? box.y + box.height / 2 < center.y + center.height / 2 : box.x + box.width / 2 < center.x + center.width / 2; }).length;
-      const parentStyle = record(layer.parent.style) ? layer.parent.style : {};
-      const columns = String(parentStyle['grid-template-columns'] ?? '').match(/repeat\((\d+)/)?.[1];
-      return endDrag(document, id, { x: delta[0] ?? 0, y: delta[1] ?? 0, mode, index, column: Math.max(1, Math.round((center.x - (rect?.x ?? 0)) / Math.max(1, (rect?.width ?? document.width) / Number(columns ?? 3))) + 1), row: Math.max(1, Math.round((center.y - (rect?.y ?? 0)) / Math.max(1, center.height)) + 1) });
+      const track = (tracks: string, gap: string, position: number) => {
+        const sizes = tracks.replace(/\[[^\]]*\]/g, '').match(/[\d.]+px/g)?.map(Number.parseFloat) ?? [];
+        if (!sizes.length) throw new Error('GRID_GEOMETRY_UNAVAILABLE');
+        let start = 0; let nearest = 0; let distance = Infinity;
+        sizes.forEach((size, i) => { const next = Math.abs(position - start); if (next < distance) { nearest = i; distance = next; } start += size + (parseFloat(gap) || 0); }); return nearest + 1;
+      };
+      const targetStyle = body.ownerDocument.defaultView!.getComputedStyle(target);
+      const span = (start: string, end: string) => end.startsWith('span ') ? parseInt(end.slice(5)) : Math.max(1, (parseInt(end) - parseInt(start)) || 1);
+      const grid = mode === 'Grid' && computed && rect ? {
+        column: track(computed.gridTemplateColumns, computed.columnGap, center.x - rect.x - (parseFloat(computed.borderLeftWidth) || 0) - (parseFloat(computed.paddingLeft) || 0) + (target.parentElement?.scrollLeft ?? 0)),
+        row: track(computed.gridTemplateRows, computed.rowGap, center.y - rect.y - (parseFloat(computed.borderTopWidth) || 0) - (parseFloat(computed.paddingTop) || 0) + (target.parentElement?.scrollTop ?? 0)),
+        columnSpan: span(targetStyle.gridColumnStart, targetStyle.gridColumnEnd), rowSpan: span(targetStyle.gridRowStart, targetStyle.gridRowEnd),
+      } : {};
+      return endDrag(document, id, { x: delta[0] ?? 0, y: delta[1] ?? 0, mode, index, ...(origins.has(target) ? { origin: origins.get(target)! } : {}), ...grid });
     };
     moveable.on('dragEnd', event => { try { finish(event.lastEvent ? dragOperations(event.target as HTMLElement, event.lastEvent.beforeTranslate) : []); } catch (error) { reset(); store.cancel(); store.fail(error); } });
     moveable.on('resizeStart', event => { if (!start()) event.stop(); });
@@ -59,7 +77,7 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
     const resizeOperations = (target: HTMLElement, delta?: number[]) => {
       const operations = [...patchProperties(document, [target.dataset.dcId!], ['style', 'width'], target.style.width), ...patchProperties(document, [target.dataset.dcId!], ['style', 'height'], target.style.height)];
       const display = target.parentElement ? body.ownerDocument.defaultView!.getComputedStyle(target.parentElement).display : '';
-      if (delta && delta.some(value => value !== 0) && !display.includes('flex') && !display.includes('grid')) operations.push(...endDrag(document, target.dataset.dcId!, { x: delta[0] ?? 0, y: delta[1] ?? 0, mode: 'Free' }));
+      if (delta && delta.some(value => value !== 0) && !display.includes('flex') && !display.includes('grid')) operations.push(...endDrag(document, target.dataset.dcId!, { x: delta[0] ?? 0, y: delta[1] ?? 0, mode: 'Free', ...(origins.has(target) ? { origin: origins.get(target)! } : {}) }));
       return operations;
     };
     moveable.on('resizeEnd', event => { try { finish(resizeOperations(event.target as HTMLElement, event.lastEvent?.drag.beforeDist)); } catch (error) { reset(); store.cancel(); store.fail(error); } });

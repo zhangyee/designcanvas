@@ -1,6 +1,47 @@
 import { expect, it } from 'vitest';
 import * as core from '../src/index.js';
 import { setup, readDocument, document } from './transaction-fixture.js';
+import { TaskManifestV1Schema } from '../src/schema.js';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+it('backfills legacy numbering only on commit and validates numbering maps', async () => {
+  const { project, taskId, artboard } = await setup(); const manifest = await core.readTask(project, taskId);
+  for (const artboardNumbers of [{ [artboard.id]: 0 }, { [artboard.id]: 1.5 }, { [artboard.id]: 1, [crypto.randomUUID()]: 1 }, { [crypto.randomUUID()]: 2 }]) expect(TaskManifestV1Schema.safeParse({ ...manifest, artboardNumbers }).success).toBe(false);
+  delete manifest.artboardNumbers;
+  await writeFile(join(core.openTask(project, taskId).root, 'task.json'), JSON.stringify(manifest));
+  expect((await core.readTask(project, taskId)).artboardNumbers).toBeUndefined();
+  await core.applyTransaction(project, { schemaVersion: 1, taskId, baseTaskRevision: 1, operations: [{ type: 'task.rename', name: 'Migrated' }] });
+  expect((await core.readTask(project, taskId)).artboardNumbers).toEqual({ [artboard.id]: 1 });
+});
+
+it('preserves unique historical artboard numbers across concurrent creates, deletion, reorder and restore', async () => {
+  const { project, taskId, artboard, variantId } = await setup(); const second = document(); const third = document();
+  const tx = (baseTaskRevision: number, operations: core.TransactionV1['operations']) => core.applyTransaction(project, { schemaVersion: 1, taskId, baseTaskRevision, operations });
+  const results = await Promise.allSettled([second, third].map(artboard => tx(1, [{ type: 'artboard.create', variantId, artboard }])));
+  expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+  let manifest = await core.readTask(project, taskId); const added = manifest.variants[0]!.artboards[1]!.id;
+  expect(manifest.artboardNumbers).toMatchObject({ [artboard.id]: 1, [added]: 2 });
+  const snapshotId = crypto.randomUUID(); await tx(2, [{ type: 'snapshot.create', snapshotId, name: 'Numbering' }]);
+  await tx(3, [{ type: 'artboard.reorder', variantId, artboardIds: [added, artboard.id] }, { type: 'artboard.delete', artboardId: artboard.id }]);
+  const fourth = document(); await tx(4, [{ type: 'artboard.create', variantId, artboard: fourth }]);
+  await tx(5, [{ type: 'snapshot.restore', snapshotId }]); manifest = await core.readTask(project, taskId);
+  expect(manifest.artboardNumbers).toMatchObject({ [artboard.id]: 1, [added]: 2, [fourth.id]: 3 });
+  const fifth = document(); await tx(6, [{ type: 'artboard.create', variantId, artboard: fifth }]);
+  expect((await core.readTask(project, taskId)).artboardNumbers?.[fifth.id]).toBe(4);
+});
+
+it('rejects a rendered impostor with the ID of a filtered source or ancestor', async () => {
+  const { project, taskId, artboard, patch } = await setup(); const id = artboard.nodes[0]!.id;
+  for (const source of [{ tagName: 'script', attributes: { 'data-dc-id': id } }, { tagName: 'script', components: [{ tagName: 'span', attributes: { 'data-dc-id': id } }] }]) {
+    const base = (await core.readTask(project, taskId)).taskRevision;
+    const other = crypto.randomUUID();
+    await core.applyTransaction(project, { schemaVersion: 1, taskId, baseTaskRevision: base, operations: [{ type: 'artboard.replace', artboard: { ...artboard, nodes: [...artboard.nodes, { id: other, hidden: false, locked: false }], projectData: { pages: [{ component: { type: 'wrapper', components: [source, { tagName: 'div', attributes: { 'data-dc-id': other }, content: `<span data-dc-id="${id}">impostor</span>` }] } }] } } }] });
+    const tx = patch(base + 1, 'color', 'red'); Object.assign(tx.operations[0]!, { path: ['hidden'], value: true });
+    await expect(core.applyTransaction(project, tx)).rejects.toMatchObject({ code: 'REVISION_CONFLICT' });
+    expect((await core.readTask(project, taskId)).taskRevision).toBe(base + 1);
+  }
+});
 
 it('patches only rendered canonical nodes, never orphan metadata or plugin records', async () => {
   const { project, taskId, artboard, patch } = await setup();

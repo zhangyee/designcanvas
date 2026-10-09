@@ -17,15 +17,15 @@ export function setLayout(document: ArtboardDocumentV1, id: string | undefined, 
   if (mode !== 'Free' && Array.isArray(target.components)) for (const child of target.components) if (record(child) && record(child.style)) for (const property of ['position', 'left', 'top', 'right', 'bottom']) delete child.style[property];
   return next;
 }
-export function endDrag(document: ArtboardDocumentV1, id: string, delta: { x: number; y: number; index?: number; row?: number; column?: number; mode?: LayoutMode }): Operation[] {
+export function endDrag(document: ArtboardDocumentV1, id: string, delta: { x: number; y: number; index?: number; row?: number; column?: number; rowSpan?: number; columnSpan?: number; mode?: LayoutMode; origin?: { x: number; y: number } }): Operation[] {
   assertEditable(document, [id]);
   const layer = layers(document).find(item => item.id === id)!; const mode = delta.mode ?? layoutMode(layer.parent);
   const patch = (property: string, value: string) => patchProperties(document, [id], ['style', property], value);
   if (mode === 'Free') {
     const style = record(layer.component.style) ? layer.component.style : {};
-    return [...patch('position', 'absolute'), ...patch('left', `${(parseFloat(String(style.left)) || 0) + delta.x}px`), ...patch('top', `${(parseFloat(String(style.top)) || 0) + delta.y}px`)];
+    return [...patch('position', 'absolute'), ...patch('left', `${(delta.origin?.x ?? (parseFloat(String(style.left)) || 0)) + delta.x}px`), ...patch('top', `${(delta.origin?.y ?? (parseFloat(String(style.top)) || 0)) + delta.y}px`)];
   }
-  if (mode === 'Grid') return [...patch('grid-column', String(Math.max(1, delta.column ?? 1))), ...patch('grid-row', String(Math.max(1, delta.row ?? 1)))];
+  if (mode === 'Grid') return [...patch('grid-column', `${Math.max(1, delta.column ?? 1)}${delta.columnSpan && delta.columnSpan > 1 ? ` / span ${delta.columnSpan}` : ''}`), ...patch('grid-row', `${Math.max(1, delta.row ?? 1)}${delta.rowSpan && delta.rowSpan > 1 ? ` / span ${delta.rowSpan}` : ''}`)];
   const next = structuredClone(document); const target = layers(next).find(item => item.id === id)!;
   const list = target.parent.components;
   if (!Array.isArray(list)) throw new Error('INVALID_COMPONENT_TREE');

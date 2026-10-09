@@ -104,15 +104,20 @@ export class StudioStore {
     } catch { this.connection('offline'); }
   }
   private async refresh(event: RevisionEvent, supplied?: TaskManifestV1) {
-    if (event.revision !== this.ownRevision) { this.concurrent = true; this.history = []; this.future = []; }
     const manifest = supplied ?? await this.client.manifest(); const versions = { ...this.state.projectionVersions };
+    if (event.revision !== this.ownRevision || manifest.taskRevision > (this.state.manifest?.taskRevision ?? 0) + 1 || manifest.taskRevision > event.revision) { this.concurrent = true; this.history = []; this.future = []; }
     const briefConfirmed = manifest.briefObject === this.state.manifest?.briefObject ? this.state.briefConfirmed : manifest.briefObject ? (await this.client.command<BriefV1 | null>('brief show', {}))?.confirmed === true : false;
     const documents = { ...this.state.artboards };
-    const currentIds = new Set(manifest.variants.flatMap(variant => variant.artboards).map(board => board.id));
-    for (const id of event.changedArtboards) { if (currentIds.has(id)) documents[id] = await this.client.artboard(id); else delete documents[id]; }
-    for (const id of event.changedArtboards) versions[id] = event.revision;
+    const previous = this.state.manifest?.variants.flatMap(variant => variant.artboards) ?? [];
+    const current = manifest.variants.flatMap(variant => variant.artboards);
+    const currentIds = new Set(current.map(board => board.id));
+    // An HTTP commit response can overtake an earlier SSE event. The manifest is
+    // the complete change set; the event's list alone is only a hint.
+    const changed = new Set([...event.changedArtboards, ...current.filter(board => previous.find(old => old.id === board.id)?.object !== board.object).map(board => board.id), ...previous.filter(board => !currentIds.has(board.id)).map(board => board.id)]);
+    for (const id of changed) { if (currentIds.has(id)) documents[id] = await this.client.artboard(id); else delete documents[id]; }
+    for (const id of changed) versions[id] = manifest.taskRevision;
     let active = this.state.active;
-    if (active && event.changedArtboards.includes(active.id)) {
+    if (active && changed.has(active.id)) {
       active = documents[active.id];
     }
     if (!active) { const first = manifest.variants[0]?.artboards[0]; if (first) active = await this.client.artboard(first.id); }

@@ -58,6 +58,41 @@ export function sanitizeDesignCss(input: string, context: 'stylesheet' | 'declar
   // A style element is HTML raw text; CSS strings must never close it.
   return generate(ast).replaceAll('<', '\\3c ');
 }
+/** Copy a stylesheet without retaining selector identities or leaking rules to
+ * unrelated destination nodes. Media/state rules and font dependencies survive. */
+export function remapDesignCss(input: string, ids: Record<string, string>, classes: Record<string, string>, stableIds: Record<string, string>, scoped = true, roots = Object.values(stableIds)): string {
+  const ast = parseCss(sanitizeDesignCss(input));
+  walk(ast, node => {
+    if (node.type === 'IdSelector' && ids[ident.decode(node.name)]) node.name = ident.encode(ids[ident.decode(node.name)]!);
+    if (node.type === 'ClassSelector' && classes[ident.decode(node.name)]) node.name = ident.encode(classes[ident.decode(node.name)]!);
+    if (node.type === 'AttributeSelector' && node.value && (node.value.type === 'String' || node.value.type === 'Identifier')) {
+      const previous = node.value.type === 'String' ? node.value.value : ident.decode(node.value.name);
+      const mapped = node.name.name === 'data-dc-id' ? stableIds[previous] : node.name.name === 'id' ? ids[previous] : undefined;
+      if (mapped) node.value = { type: 'String', value: mapped };
+    }
+    if (node.type === 'Url' && node.value.startsWith('#') && ids[node.value.slice(1)]) node.value = `#${ids[node.value.slice(1)]}`;
+  });
+  const scope = Object.values(stableIds).map(id => `[data-dc-id="${id}"]`).join(',');
+  if (scoped && scope) walk(ast, node => {
+    if (node.type !== 'Rule' || node.prelude.type !== 'SelectorList') return;
+    node.prelude.children.forEach(selector => {
+      if (selector.type !== 'Selector') return;
+      // Document-level inherited defaults/custom properties become defaults on
+      // the pasted roots, never global declarations in the destination board.
+      if ([':root', 'html', 'body', 'html body'].includes(generate(selector))) {
+        const inherited = parseCss(`:where(${roots.map(id => `[data-dc-id="${id}"]`).join(',')})`, { context: 'selector' });
+        if (inherited.type === 'Selector') selector.children = inherited.children;
+        return;
+      }
+      const parsed = parseCss(`:where(${scope})`, { context: 'selector' });
+      if (parsed.type !== 'Selector' || !parsed.children.first) return;
+      let before: ListItem<CssNode> | undefined;
+      selector.children.forEach((part, item) => { if (part.type === 'PseudoElementSelector' && !before) before = item; });
+      if (before) selector.children.insertData(parsed.children.first, before); else selector.children.appendData(parsed.children.first);
+    });
+  });
+  return generate(ast);
+}
 export function styleFromRecord(input: unknown, order?: string[]): string {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return '';
   const entries = Object.entries(input);

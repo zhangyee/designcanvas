@@ -76,6 +76,7 @@ export const TaskManifestV1Schema = z.object({
   briefObject: Sha256Schema.nullable(),
   historyObject: Sha256Schema.optional(),
   nextVariantNumber: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  artboardNumbers: z.record(UuidSchema, z.number().int().positive().max(Number.MAX_SAFE_INTEGER)).optional(),
   variants: z.array(VariantV1Schema),
   snapshots: z.array(SnapshotV1Schema),
   updatedAt: timestamp,
@@ -89,6 +90,10 @@ export const TaskManifestV1Schema = z.object({
   unique(manifest.variants.map(variant => variant.id), ['variants']);
   unique(manifest.variants.map(variant => variant.number), ['variants']);
   unique(artboards.map(artboard => artboard.id), ['variants']);
+  if (manifest.artboardNumbers) {
+    unique(Object.values(manifest.artboardNumbers), ['artboardNumbers']);
+    if (artboards.some(artboard => manifest.artboardNumbers![artboard.id] === undefined)) context.addIssue({ code: z.ZodIssueCode.custom, path: ['artboardNumbers'], message: 'Every active artboard requires a stable number' });
+  }
   unique(manifest.snapshots.map(snapshot => snapshot.id), ['snapshots']);
   if (manifest.variants.some(variant => variant.number >= manifest.nextVariantNumber)) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['nextVariantNumber'], message: 'Next variant number must exceed existing numbers' });

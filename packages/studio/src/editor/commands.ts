@@ -1,10 +1,11 @@
 import type { ArtboardDocumentV1, JsonValue, TransactionV1 } from '@designcanvas/core';
 import { groupAvailability } from '../canvas/selection.js';
-import { isSafeResourceUrl } from '@designcanvas/core/design-content';
+import { isSafeResourceUrl, stylesheetFromProject, remapDesignCss, sanitizeDesignHtml } from '@designcanvas/core/design-content';
 export type Operation = TransactionV1['operations'][number];
 export type Component = Record<string, JsonValue>;
 export interface Layer { id: string; parentId?: string; depth: number; component: Component; parent: Component; }
-export type LayerCommand = { type: 'create'; kind: 'text' | 'shape' | 'container' | 'image'; parentId?: string } | { type: 'delete' | 'duplicate' | 'group' | 'ungroup'; ids: string[] };
+export interface UngroupGeometry { x: number; y: number; width: number; height: number; scaleX: number; scaleY: number }
+export type LayerCommand = { type: 'create'; kind: 'text' | 'shape' | 'container' | 'image'; parentId?: string } | { type: 'delete' | 'duplicate' | 'group' | 'ungroup'; ids: string[]; geometry?: Record<string, UngroupGeometry> };
 export const record = (value: unknown): value is Component => !!value && typeof value === 'object' && !Array.isArray(value);
 export function rootComponent(document: ArtboardDocumentV1): Component {
   const pages = document.projectData.pages; const page = Array.isArray(pages) ? pages[0] : undefined;
@@ -58,19 +59,22 @@ export function layerCommand(document: ArtboardDocumentV1, command: LayerCommand
       if (layer.component === root) throw new Error('ROOT_OPERATION_UNSUPPORTED');
       const list = children(layer.parent); const index = list.indexOf(layer.component);
       if (command.type === 'delete') list.splice(index, 1);
-      if (command.type === 'ungroup') list.splice(index, 1, ...children(layer.component));
-      if (command.type === 'duplicate') {
-        const copy = structuredClone(layer.component);
-        const reidentify = (component: Component) => {
-          if (record(component.attributes) && typeof component.attributes['data-dc-id'] === 'string') {
-            const previous = component.attributes['data-dc-id']; const id = crypto.randomUUID(); component.attributes['data-dc-id'] = id;
-            // HTML ids are not stable identity; remove copies to avoid duplicate CSS/DOM targets.
-            delete component.attributes.id;
-            next.nodes.push({ ...(next.nodes.find(node => node.id === previous) ?? { locked: false, hidden: false }), id });
+      if (command.type === 'ungroup') {
+        for (const child of children(layer.component)) if (record(child) && record(child.attributes)) {
+          const id = String(child.attributes['data-dc-id']); const geometry = command.geometry?.[id];
+          if (geometry) {
+            const parentStyle = record(layer.parent.style) ? layer.parent.style : {}; layer.parent.style = parentStyle;
+            if (!parentStyle.position || parentStyle.position === 'static') parentStyle.position = 'relative';
+            child.style = { ...(record(child.style) ? child.style : {}), position: 'absolute', left: `${geometry.x}px`, top: `${geometry.y}px`, width: `${geometry.width}px`, height: `${geometry.height}px`, margin: '0', 'box-sizing': 'border-box', 'transform-origin': '0 0', transform: `scale(${geometry.scaleX},${geometry.scaleY})` };
           }
-          if (Array.isArray(component.components)) for (const child of component.components) if (record(child)) reidentify(child);
-        };
-        reidentify(copy); list.splice(index + 1, 0, copy);
+        }
+        list.splice(index, 1, ...children(layer.component));
+      }
+      if (command.type === 'duplicate') {
+        const copy = cloneContent(copyLayers(document, [layer.id]), true);
+        next.nodes.push(...copy.nodes); next.interactions.push(...copy.interactions);
+        next.projectData.styles = stylesheetFromProject(next.projectData.styles) + copy.css;
+        list.splice(index + 1, 0, ...copy.components);
       }
     }
   }
@@ -83,25 +87,49 @@ export function patchProperties(document: ArtboardDocumentV1, ids: string[], pat
   assertEditable(document, ids, path[0] === 'locked' && value === false);
   return ids.map(nodeId => ({ type: 'node.patch', artboardId: document.id, nodeId, path, value }));
 }
-export interface LayerClipboard { components: Component[]; nodes: ArtboardDocumentV1['nodes'] }
+export interface LayerClipboard { components: Component[]; nodes: ArtboardDocumentV1['nodes']; css?: string; interactions?: ArtboardDocumentV1['interactions'] }
 export function copyLayers(document: ArtboardDocumentV1, ids: string[]): LayerClipboard {
   const all = layers(document); const selected = all.filter(layer => ids.includes(layer.id));
   const top = selected.filter(layer => { let parentId = layer.parentId; while (parentId) { if (ids.includes(parentId)) return false; parentId = all.find(parent => parent.id === parentId)?.parentId; } return true; });
-  return structuredClone({ components: top.map(layer => layer.component), nodes: document.nodes });
+  return structuredClone({ components: top.map(layer => layer.component), nodes: document.nodes, css: stylesheetFromProject(document.projectData.styles), interactions: document.interactions });
+}
+function cloneContent(clipboard: LayerClipboard, preserveLocks = false, scoped = true) {
+  const components = structuredClone(clipboard.components); const stableIds: Record<string, string> = {}; const ids: Record<string, string> = {}; const classes: Record<string, string> = {};
+  const visit = (component: Component, fn: (component: Component) => void) => { fn(component); if (Array.isArray(component.components)) for (const child of component.components) if (record(child)) visit(child, fn); };
+  const renameClass = (name: string) => classes[name] ??= `dc-${crypto.randomUUID()}`;
+  for (const root of components) visit(root, component => {
+    if (component.type === 'textnode') return;
+    if (typeof component.content === 'string' && component.content) { component.components = [...sanitizeDesignHtml(component.content).components as unknown as Component[], ...children(component)]; delete component.content; }
+    if (record(component.attributes)) {
+      const attrs = component.attributes;
+      if (typeof attrs['data-dc-id'] === 'string') attrs['data-dc-id'] = stableIds[attrs['data-dc-id']] ??= crypto.randomUUID();
+      if (typeof attrs.id === 'string') attrs.id = ids[attrs.id] ??= `dc-${crypto.randomUUID()}`;
+      if (typeof attrs.class === 'string') attrs.class = attrs.class.split(/\s+/).filter(Boolean).map(renameClass).join(' ');
+    }
+    if (Array.isArray(component.classes)) component.classes = component.classes.map(value => typeof value === 'string' ? renameClass(value) : record(value) && typeof value.name === 'string' ? { ...value, name: renameClass(value.name) } : value);
+  });
+  for (const root of components) visit(root, component => {
+    for (const values of [component.attributes, component.style]) if (record(values)) for (const [key, value] of Object.entries(values)) if (typeof value === 'string') {
+      values[key] = value.replace(/url\(#([^)]*)\)/g, (match, id: string) => ids[id] ? `url(#${ids[id]})` : match);
+      if ((key === 'href' && value.startsWith('#')) || key === 'for') { const old = key === 'href' ? value.slice(1) : value; if (ids[old]) values[key] = `${key === 'href' ? '#' : ''}${ids[old]}`; }
+    }
+  });
+  const nodes = Object.entries(stableIds).map(([previous, id]) => ({ ...(clipboard.nodes.find(node => node.id === previous) ?? { hidden: false, locked: false }), id, ...(!preserveLocks ? { locked: false } : {}) }));
+  const interactions = (clipboard.interactions ?? []).filter(link => stableIds[link.triggerNodeId]).map(link => ({ ...structuredClone(link), triggerNodeId: stableIds[link.triggerNodeId]! }));
+  const roots = components.flatMap(component => record(component.attributes) && typeof component.attributes['data-dc-id'] === 'string' ? [component.attributes['data-dc-id']] : []);
+  return { components, nodes, interactions, css: remapDesignCss(clipboard.css ?? '', ids, classes, stableIds, scoped, roots) };
+}
+export function duplicateArtboard(document: ArtboardDocumentV1): ArtboardDocumentV1 {
+  const next = structuredClone(document); const copied = cloneContent({ ...copyLayers(document, []), components: [rootComponent(document)] }, true, false);
+  next.id = crypto.randomUUID(); next.name += ' copy'; next.nodes = copied.nodes; next.interactions = copied.interactions.map(link => ({ ...link, action: { ...link.action, targetArtboardId: link.action.targetArtboardId === document.id ? next.id : link.action.targetArtboardId } }));
+  next.projectData.pages = [{ component: copied.components[0]! }]; next.projectData.styles = copied.css; delete next.projectData.dcCanvas; return next;
 }
 export function pasteLayers(document: ArtboardDocumentV1, clipboard: LayerClipboard, parentId?: string): ArtboardDocumentV1 {
   const next = structuredClone(document); if (parentId) assertEditable(next, [parentId]);
   const target = parentId ? layers(next).find(layer => layer.id === parentId)?.component : rootComponent(next);
   if (!target) throw new Error('PARENT_REQUIRED');
-  const components = structuredClone(clipboard.components);
-  function identify(component: Component) {
-    if (record(component.attributes) && typeof component.attributes['data-dc-id'] === 'string') {
-      const previous = component.attributes['data-dc-id']; const id = crypto.randomUUID(); component.attributes['data-dc-id'] = id; delete component.attributes.id;
-      next.nodes.push({ ...(clipboard.nodes.find(node => node.id === previous) ?? { hidden: false }), id, locked: false });
-    }
-    if (Array.isArray(component.components)) for (const child of component.components) if (record(child)) identify(child);
-  }
-  components.forEach(identify); children(target).push(...components);
+  const copied = cloneContent(clipboard); next.nodes.push(...copied.nodes); next.interactions.push(...copied.interactions); children(target).push(...copied.components);
+  next.projectData.styles = stylesheetFromProject(next.projectData.styles) + copied.css;
   if (next.nodes.length > 3000) throw new Error('LAYER_LIMIT'); return next;
 }
 export function moveArtboard(document: ArtboardDocumentV1, x: number, y: number): ArtboardDocumentV1 {

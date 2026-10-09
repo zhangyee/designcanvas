@@ -68,6 +68,30 @@ function findNodes(value: JsonValue, nodeId: string, found: Record<string, JsonV
   }
   return found;
 }
+function sourceSurvives(root: JsonValue, targetId: string): boolean {
+  const marked = structuredClone(root); let sourcePath: string[] = [];
+  const markers = new Set<string>();
+  const mark = (value: JsonValue, path: string[]) => {
+    if (!object(value) || value.type === 'textnode') return;
+    const attributes = object(value.attributes) ? value.attributes : {};
+    const marker = randomUUID(); markers.add(marker); const next = [...path, marker];
+    if (attributes['data-dc-id'] === targetId) sourcePath = next;
+    value.attributes = { ...attributes, 'data-dc-id': marker };
+    if (Array.isArray(value.components)) for (const child of value.components) mark(child, next);
+  };
+  mark(marked, []);
+  const rendered = sanitizeDesignHtml(componentHtml(marked)); let proven = false;
+  const visit = (value: JsonValue, path: string[]) => {
+    if (Array.isArray(value)) { for (const child of value) visit(child, path); return; }
+    if (!object(value)) return;
+    const id = object(value.attributes) ? value.attributes['data-dc-id'] : undefined;
+    const next = typeof id === 'string' && markers.has(id) ? [...path, id] : path;
+    if (id === sourcePath.at(-1) && JSON.stringify(next) === JSON.stringify(sourcePath)) proven = true;
+    if (Array.isArray(value.components)) visit(value.components, next);
+  };
+  visit((rendered.wrapper ?? rendered.components) as JsonValue, []);
+  return proven;
+}
 function patchNode(document: ArtboardDocumentV1, operation: Extract<Operation, { type: 'node.patch' }>, current: TaskManifestV1): void {
   // Structural edits and identity changes cannot masquerade as replayable property patches.
   if (!['style', 'attributes', 'content', 'locked', 'hidden', 'semanticRole'].includes(operation.path[0]!) || operation.path.some(part => ['__proto__', 'prototype', 'constructor', 'id', 'data-dc-id', 'components'].includes(part))) throw new DesignCanvasError('INVALID_PATCH_PATH', 'Only nonstructural node properties can be patched');
@@ -83,7 +107,7 @@ function patchNode(document: ArtboardDocumentV1, operation: Extract<Operation, {
   // present in the rendered tree may be patched, including metadata-only patches.
   const rendered = sanitizeDesignHtml(componentHtml(root));
   const renderedMatches = findNodes((rendered.wrapper ?? rendered.components) as JsonValue, operation.nodeId);
-  if (matches.length !== 1 || renderedMatches.length !== 1) conflict(current, [operation]);
+  if (matches.length !== 1 || renderedMatches.length !== 1 || !sourceSurvives(root, operation.nodeId)) conflict(current, [operation]);
   let target: Record<string, JsonValue>;
   if (['locked', 'hidden', 'semanticRole'].includes(operation.path[0]!)) {
     if (operation.path.length !== 1) throw new DesignCanvasError('INVALID_PATCH_PATH', 'Metadata fields are scalar');
@@ -128,6 +152,13 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
     const changed = new Set<string>();
     const structural = new Set<string>();
     const refs = () => next.variants.flatMap(variant => variant.artboards);
+    const numberArtboards = () => {
+      next.artboardNumbers ??= {};
+      let maximum = Math.max(0, ...Object.values(next.artboardNumbers));
+      for (const ref of refs()) if (next.artboardNumbers[ref.id] === undefined) next.artboardNumbers[ref.id] = ++maximum;
+    };
+    // Backfill legacy manifests only inside this locked canonical transaction.
+    numberArtboards();
     const load = async (id: string): Promise<ArtboardDocumentV1> => {
       const cached = documents.get(id);
       if (cached) return cached;
@@ -143,6 +174,7 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
       if (!variant) throw new DesignCanvasError('VARIANT_NOT_FOUND', 'Variant does not exist');
       if (refs().some(reference => reference.id === document.id)) throw new DesignCanvasError('DUPLICATE_ARTBOARD', 'Artboard already exists');
       variant.artboards.push({ id: document.id, name: document.name, semanticSlot: document.semanticSlot, object: '0'.repeat(64) });
+      numberArtboards();
       documents.set(document.id, { ...structuredClone(document), artboardRevision: 0 });
       changed.add(document.id); structural.add(document.id);
     };
@@ -199,7 +231,8 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
           const restored = parseWritableManifest(JSON.parse(Buffer.from(await getObject(task, target.manifestObject)).toString()));
           if (restored.taskId !== current.taskId) throw new DesignCanvasError('INVALID_SNAPSHOT', 'Snapshot belongs to a different task');
           for (const reference of refs()) changed.add(reference.id);
-          next = { ...restored, nextVariantNumber: Math.max(current.nextVariantNumber, restored.nextVariantNumber), snapshots: next.snapshots };
+          next = { ...restored, artboardNumbers: { ...restored.artboardNumbers, ...next.artboardNumbers }, nextVariantNumber: Math.max(current.nextVariantNumber, restored.nextVariantNumber), snapshots: next.snapshots };
+          numberArtboards();
           for (const reference of refs()) {
             const restoredDocument = await load(reference.id);
             const oldRef = current.variants.flatMap(variant => variant.artboards).find(candidate => candidate.id === reference.id);

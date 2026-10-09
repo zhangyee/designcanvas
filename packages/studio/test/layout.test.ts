@@ -1,7 +1,16 @@
 import { expect, it } from 'vitest';
 import { endDrag, setLayout, alignLayers } from '../src/editor/layout.js';
-import { layerCommand, layers, patchProperties, copyLayers, pasteLayers, moveArtboard, replaceText, replaceImage } from '../src/editor/commands.js';
+import { layerCommand, layers, patchProperties, copyLayers, pasteLayers, moveArtboard, replaceText, replaceImage, duplicateArtboard } from '../src/editor/commands.js';
 import { board, ids } from './editing-fixture.js';
+it('deep copies board identities, metadata, self-navigation and CSS references consistently', () => {
+  const doc = board(); const layer = layers(doc)[0]!; layer.component.attributes = { 'data-dc-id': layer.id, id: 'hero' };
+  doc.projectData.styles = '#hero:hover{color:red}'; doc.interactions = [{ triggerNodeId: layer.id, event: 'click', action: { type: 'navigate', targetArtboardId: doc.id } }];
+  const copy = duplicateArtboard(doc); const node = layers(copy)[0]!;
+  expect(copy.nodes.map(item => item.id)).not.toContain(layer.id);
+  expect(copy.interactions[0]).toMatchObject({ triggerNodeId: node.id, action: { targetArtboardId: copy.id } });
+  expect(copy.projectData.styles).toContain(`#${(node.component.attributes as Record<string, string>).id}:hover`);
+  expect(doc.interactions[0]!.triggerNodeId).toBe(layer.id);
+});
 it('moves pixels in Free but reorders children in Row and Column without absolute positioning', () => {
   const doc = board();
   expect(endDrag(doc, ids[0]!, { x: 40, y: 12 })).toEqual([

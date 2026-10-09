@@ -5,14 +5,17 @@ import type { LayerClipboard } from '../editor/commands.js';
 import { alignLayers } from '../editor/layout.js';
 import type { Operation, LayerCommand } from '../editor/commands.js';
 import { groupAvailability } from '../canvas/selection.js';
-export function LayersPanel({ document, selected, select, execute, fail, disabled }: { document: ArtboardDocumentV1; selected: string[]; select: (ids: string[]) => void; execute: (ops: Operation[]) => void; fail: (error: unknown) => void; disabled: boolean }) {
+import { measureUngroup } from '../canvas/geometry.js';
+export function LayersPanel({ document, selected, select, execute, fail, disabled, clipboard, setClipboard }: { document: ArtboardDocumentV1; selected: string[]; select: (ids: string[]) => void; execute: (ops: Operation[]) => void; fail: (error: unknown) => void; disabled: boolean; clipboard: LayerClipboard | undefined; setClipboard: (value: LayerClipboard) => void }) {
   const all = layers(document); const available = groupAvailability(all.filter(layer => selected.includes(layer.id)));
-  const [clipboard, setClipboard] = useState<LayerClipboard>();
   const [entered, setEntered] = useState<string>();
   const parentId = all.some(layer => layer.id === entered) ? entered : undefined;
   const selectedLayer = all.find(layer => layer.id === selected[0]);
   const canEnter = selected.length === 1 && selectedLayer && !['img', 'input', 'br', 'hr', 'wbr', 'col'].includes(String(selectedLayer.component.tagName));
-  const command = (input: LayerCommand) => { try { execute([{ type: 'artboard.replace', artboard: layerCommand(document, input) }]); } catch (error) { fail(error); } };
+  const command = (input: LayerCommand) => { try {
+    if (input.type === 'ungroup') { const frame = globalThis.document.querySelector<HTMLIFrameElement>('.gjs-frame'); if (!frame?.contentDocument) throw new Error('UNGROUP_GEOMETRY_UNAVAILABLE'); input = { ...input, geometry: measureUngroup(frame.contentDocument, input.ids) }; }
+    execute([{ type: 'artboard.replace', artboard: layerCommand(document, input) }]);
+  } catch (error) { fail(error); } };
   const flag = (field: 'locked' | 'hidden') => { try { execute(selected.flatMap(id => patchProperties(document, [id], [field], !document.nodes.find(node => node.id === id)?.[field]))); } catch (error) { fail(error); } };
   return <section aria-label="Layers"><h2>Layers</h2><fieldset disabled={disabled}>
     <div className="toolbar"><button disabled={!canEnter} onClick={() => setEntered(selected[0])}>Enter container</button><button disabled={!parentId} onClick={() => setEntered(undefined)}>Exit container</button></div>
