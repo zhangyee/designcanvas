@@ -1,6 +1,6 @@
 import { parse } from 'parse5';
 import type { DefaultTreeAdapterMap } from 'parse5';
-import { generate, ident, parse as parseCss, walk } from 'css-tree';
+import { clone as cloneCss, generate, ident, parse as parseCss, walk } from 'css-tree';
 import type { CssNode, List, ListItem } from 'css-tree';
 import type { JsonValue } from './schema.js';
 
@@ -60,30 +60,59 @@ export function sanitizeDesignCss(input: string, context: 'stylesheet' | 'declar
 }
 /** Copy a stylesheet without retaining selector identities or leaking rules to
  * unrelated destination nodes. Media/state rules and font dependencies survive. */
-export function remapDesignCss(input: string, ids: Record<string, string>, classes: Record<string, string>, stableIds: Record<string, string>, scoped = true, roots = Object.values(stableIds)): string {
+export interface CopiedSelectorIdentity { before: { id?: string; class?: string }; after: { id?: string; class?: string }; stableId?: string }
+export function remapDesignCss(input: string, ids: Record<string, string>, classes: Record<string, string>, stableIds: Record<string, string>, scoped = true, roots = Object.values(stableIds), identities: CopiedSelectorIdentity[] = []): string {
   const ast = parseCss(sanitizeDesignCss(input));
-  walk(ast, node => {
+  walk(ast, (node, item, list) => {
     if (node.type === 'IdSelector' && ids[ident.decode(node.name)]) node.name = ident.encode(ids[ident.decode(node.name)]!);
     if (node.type === 'ClassSelector' && classes[ident.decode(node.name)]) node.name = ident.encode(classes[ident.decode(node.name)]!);
     if (node.type === 'AttributeSelector' && node.value && (node.value.type === 'String' || node.value.type === 'Identifier')) {
       const previous = node.value.type === 'String' ? node.value.value : ident.decode(node.value.name);
+      const attribute = ident.decode(node.name.name).toLowerCase();
+      if ((attribute === 'class' || attribute === 'id') && identities.length && item && list) {
+        const fold = (value: string) => node.flags?.toLowerCase() === 'i' ? value.replace(/[A-Z]/g, letter => letter.toLowerCase()) : value;
+        const matches = (value: string | undefined) => {
+          if (value === undefined) return false; const actual = fold(value); const wanted = fold(previous);
+          switch (node.matcher) {
+            case '=': return actual === wanted;
+            case '~=': return !!wanted && !/[\t\n\f\r ]/.test(wanted) && actual.split(/[\t\n\f\r ]+/).includes(wanted);
+            case '|=': return actual === wanted || actual.startsWith(`${wanted}-`);
+            case '^=': return !!wanted && actual.startsWith(wanted);
+            case '$=': return !!wanted && actual.endsWith(wanted);
+            case '*=': return !!wanted && actual.includes(wanted);
+            default: return false;
+          }
+        };
+        const selectors = identities.filter(identity => matches(identity.before[attribute])).map(identity => identity.stableId ? `[data-dc-id="${identity.stableId}"]` : identity.after.id ? `[id=${JSON.stringify(identity.after.id)}]` : `[class=${JSON.stringify(identity.after.class ?? '')}]`);
+        const replacement = parseCss(selectors.length ? `:is(${[...new Set(selectors)].join(',')})` : ':not(*)', { context: 'selector' });
+        if (replacement.type === 'Selector' && replacement.children.first) list.replace(item, { prev: null, next: null, data: replacement.children.first });
+        return;
+      }
       const mapped = node.name.name === 'data-dc-id' ? stableIds[previous] : node.name.name === 'id' ? ids[previous] : undefined;
       if (mapped) node.value = { type: 'String', value: mapped };
     }
     if (node.type === 'Url' && node.value.startsWith('#') && ids[node.value.slice(1)]) node.value = `#${ids[node.value.slice(1)]}`;
   });
   const scope = Object.values(stableIds).map(id => `[data-dc-id="${id}"]`).join(',');
-  if (scoped && scope) walk(ast, node => {
+  const inheritedProperties = new Set('color cursor direction visibility quotes font font-family font-size font-size-adjust font-stretch font-style font-variant font-weight font-feature-settings font-kerning font-language-override font-optical-sizing font-synthesis font-variation-settings line-height letter-spacing word-spacing text-align text-indent text-transform text-shadow text-rendering white-space white-space-collapse word-break overflow-wrap word-wrap hyphens tab-size list-style list-style-type list-style-position list-style-image fill fill-opacity fill-rule stroke stroke-width stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset stroke-opacity'.split(' '));
+  if (scoped && scope) walk(ast, (node, item, list) => {
     if (node.type !== 'Rule' || node.prelude.type !== 'SelectorList') return;
+    const isRoot = (selector: CssNode) => [':root', 'html', 'body', 'html body'].includes(generate(selector));
+    if (node.prelude.children.some(isRoot) && item && list) {
+      // Split mixed `body,.card` lists so filtering document defaults never
+      // discards an explicit .card layout rule or copies body layout onto it.
+      const inherited = cloneCss(node);
+      if (inherited.type !== 'Rule') return;
+      inherited.block.children = inherited.block.children.filter(declaration => declaration.type === 'Declaration' && (declaration.property.startsWith('--') || inheritedProperties.has(declaration.property.toLowerCase())));
+      const inheritedSelector = parseCss(`:where(${roots.map(id => `[data-dc-id="${id}"]`).join(',')})`, { context: 'selectorList' });
+      if (inheritedSelector.type !== 'SelectorList') return;
+      inherited.prelude = inheritedSelector;
+      if (roots.length && !inherited.block.children.isEmpty) list.insertData(inherited, item);
+      node.prelude.children = node.prelude.children.filter(selector => !isRoot(selector));
+      if (node.prelude.children.isEmpty) { list.remove(item); return walk.skip; }
+    }
     node.prelude.children.forEach(selector => {
       if (selector.type !== 'Selector') return;
-      // Document-level inherited defaults/custom properties become defaults on
-      // the pasted roots, never global declarations in the destination board.
-      if ([':root', 'html', 'body', 'html body'].includes(generate(selector))) {
-        const inherited = parseCss(`:where(${roots.map(id => `[data-dc-id="${id}"]`).join(',')})`, { context: 'selector' });
-        if (inherited.type === 'Selector') selector.children = inherited.children;
-        return;
-      }
       const parsed = parseCss(`:where(${scope})`, { context: 'selector' });
       if (parsed.type !== 'Selector' || !parsed.children.first) return;
       let before: ListItem<CssNode> | undefined;

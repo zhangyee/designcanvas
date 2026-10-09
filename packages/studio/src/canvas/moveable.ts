@@ -108,6 +108,11 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
         const ready = moveable.waitToChangeTarget();
         store.select([target.dataset.dcId!]); setSelection([target.dataset.dcId!]);
         event.stopPropagation(); void ready.then(() => moveable.dragStart(event));
+      } else {
+        // A panel selection updates targets before Croact moves native listeners.
+        // The public wrapper flushes its queued target update before starting;
+        // an already-started native gesture is ignored by Moveable's own guard.
+        moveable.dragStart(event);
       }
     };
     body.addEventListener('mousedown', down);

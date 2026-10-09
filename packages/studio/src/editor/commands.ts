@@ -1,6 +1,7 @@
 import type { ArtboardDocumentV1, JsonValue, TransactionV1 } from '@designcanvas/core';
 import { groupAvailability } from '../canvas/selection.js';
 import { isSafeResourceUrl, stylesheetFromProject, remapDesignCss, sanitizeDesignHtml } from '@designcanvas/core/design-content';
+import type { CopiedSelectorIdentity } from '@designcanvas/core/design-content';
 export type Operation = TransactionV1['operations'][number];
 export type Component = Record<string, JsonValue>;
 export interface Layer { id: string; parentId?: string; depth: number; component: Component; parent: Component; }
@@ -63,8 +64,6 @@ export function layerCommand(document: ArtboardDocumentV1, command: LayerCommand
         for (const child of children(layer.component)) if (record(child) && record(child.attributes)) {
           const id = String(child.attributes['data-dc-id']); const geometry = command.geometry?.[id];
           if (geometry) {
-            const parentStyle = record(layer.parent.style) ? layer.parent.style : {}; layer.parent.style = parentStyle;
-            if (!parentStyle.position || parentStyle.position === 'static') parentStyle.position = 'relative';
             child.style = { ...(record(child.style) ? child.style : {}), position: 'absolute', left: `${geometry.x}px`, top: `${geometry.y}px`, width: `${geometry.width}px`, height: `${geometry.height}px`, margin: '0', 'box-sizing': 'border-box', 'transform-origin': '0 0', transform: `scale(${geometry.scaleX},${geometry.scaleY})` };
           }
         }
@@ -95,10 +94,14 @@ export function copyLayers(document: ArtboardDocumentV1, ids: string[]): LayerCl
 }
 function cloneContent(clipboard: LayerClipboard, preserveLocks = false, scoped = true) {
   const components = structuredClone(clipboard.components); const stableIds: Record<string, string> = {}; const ids: Record<string, string> = {}; const classes: Record<string, string> = {};
+  const identities: CopiedSelectorIdentity[] = [];
   const visit = (component: Component, fn: (component: Component) => void) => { fn(component); if (Array.isArray(component.components)) for (const child of component.components) if (record(child)) visit(child, fn); };
   const renameClass = (name: string) => classes[name] ??= `dc-${crypto.randomUUID()}`;
   for (const root of components) visit(root, component => {
     if (component.type === 'textnode') return;
+    const before: CopiedSelectorIdentity['before'] = {};
+    if (record(component.attributes)) { if (typeof component.attributes.id === 'string') before.id = component.attributes.id; if (typeof component.attributes.class === 'string') before.class = component.attributes.class; }
+    if (Array.isArray(component.classes)) before.class = component.classes.map(value => typeof value === 'string' ? value : record(value) ? String(value.name ?? '') : '').join(' ');
     if (typeof component.content === 'string' && component.content) { component.components = [...sanitizeDesignHtml(component.content).components as unknown as Component[], ...children(component)]; delete component.content; }
     if (record(component.attributes)) {
       const attrs = component.attributes;
@@ -107,6 +110,11 @@ function cloneContent(clipboard: LayerClipboard, preserveLocks = false, scoped =
       if (typeof attrs.class === 'string') attrs.class = attrs.class.split(/\s+/).filter(Boolean).map(renameClass).join(' ');
     }
     if (Array.isArray(component.classes)) component.classes = component.classes.map(value => typeof value === 'string' ? renameClass(value) : record(value) && typeof value.name === 'string' ? { ...value, name: renameClass(value.name) } : value);
+    const after: CopiedSelectorIdentity['after'] = {};
+    if (before.id) after.id = ids[before.id]!;
+    if (before.class !== undefined) after.class = before.class.split(/\s+/).filter(Boolean).map(renameClass).join(' ');
+    const stableId = record(component.attributes) ? component.attributes['data-dc-id'] : undefined;
+    identities.push({ before, after, ...(typeof stableId === 'string' ? { stableId } : {}) });
   });
   for (const root of components) visit(root, component => {
     for (const values of [component.attributes, component.style]) if (record(values)) for (const [key, value] of Object.entries(values)) if (typeof value === 'string') {
@@ -117,7 +125,7 @@ function cloneContent(clipboard: LayerClipboard, preserveLocks = false, scoped =
   const nodes = Object.entries(stableIds).map(([previous, id]) => ({ ...(clipboard.nodes.find(node => node.id === previous) ?? { hidden: false, locked: false }), id, ...(!preserveLocks ? { locked: false } : {}) }));
   const interactions = (clipboard.interactions ?? []).filter(link => stableIds[link.triggerNodeId]).map(link => ({ ...structuredClone(link), triggerNodeId: stableIds[link.triggerNodeId]! }));
   const roots = components.flatMap(component => record(component.attributes) && typeof component.attributes['data-dc-id'] === 'string' ? [component.attributes['data-dc-id']] : []);
-  return { components, nodes, interactions, css: remapDesignCss(clipboard.css ?? '', ids, classes, stableIds, scoped, roots) };
+  return { components, nodes, interactions, css: remapDesignCss(clipboard.css ?? '', ids, classes, stableIds, scoped, roots, identities) };
 }
 export function duplicateArtboard(document: ArtboardDocumentV1): ArtboardDocumentV1 {
   const next = structuredClone(document); const copied = cloneContent({ ...copyLayers(document, []), components: [rootComponent(document)] }, true, false);

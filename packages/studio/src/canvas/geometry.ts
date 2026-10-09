@@ -20,14 +20,22 @@ export function measureUngroup(document: Document, ids: string[]): Record<string
     if (!group || !parent) throw new Error('UNGROUP_GEOMETRY_UNAVAILABLE');
     const computed = document.defaultView!.getComputedStyle(parent);
     if (computed.display.includes('flex') || computed.display.includes('grid')) continue;
-    const rect = parent.getBoundingClientRect();
-    const scaleX = parent.offsetWidth ? rect.width / parent.offsetWidth : 1; const scaleY = parent.offsetHeight ? rect.height / parent.offsetHeight : 1;
+    // Keep the unselected parent untouched. The new absolute child uses the
+    // nearest existing computed containing block, not necessarily its DOM parent.
+    let container = parent;
+    while (container !== document.body) {
+      const style = document.defaultView!.getComputedStyle(container);
+      if (style.position !== 'static' || style.transform !== 'none' || style.perspective !== 'none' || style.filter !== 'none' || /layout|paint|strict|content/.test(style.contain)) break;
+      container = container.parentElement ?? document.body;
+    }
+    const rect = container.getBoundingClientRect();
+    const scaleX = container.offsetWidth ? rect.width / container.offsetWidth : 1; const scaleY = container.offsetHeight ? rect.height / container.offsetHeight : 1;
     // Grapes adopts elements created in its host realm into the iframe, so
     // instanceof the iframe's HTMLElement incorrectly rejects real HTML nodes.
     for (const element of Array.from(group.children)) if (element.namespaceURI === 'http://www.w3.org/1999/xhtml' && element.hasAttribute('data-dc-id')) {
       const child = element as HTMLElement;
       const box = child.getBoundingClientRect();
-      result[child.dataset.dcId!] = { x: (box.x - rect.x) / scaleX - parent.clientLeft + parent.scrollLeft, y: (box.y - rect.y) / scaleY - parent.clientTop + parent.scrollTop, width: child.offsetWidth, height: child.offsetHeight, scaleX: child.offsetWidth ? box.width / scaleX / child.offsetWidth : 1, scaleY: child.offsetHeight ? box.height / scaleY / child.offsetHeight : 1 };
+      result[child.dataset.dcId!] = { x: (box.x - rect.x) / scaleX - container.clientLeft + container.scrollLeft, y: (box.y - rect.y) / scaleY - container.clientTop + container.scrollTop, width: child.offsetWidth, height: child.offsetHeight, scaleX: child.offsetWidth ? box.width / scaleX / child.offsetWidth : 1, scaleY: child.offsetHeight ? box.height / scaleY / child.offsetHeight : 1 };
     }
   }
   return result;
