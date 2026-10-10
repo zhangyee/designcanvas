@@ -131,3 +131,104 @@ test('annotations exclude the active editor resize handle from design pixels', a
   }, bounds);
   expect(result).toEqual({ point: undefined, region: undefined });
 });
+
+for (const mode of ['normal', 'zoom', 'transformed'] as const) for (const size of [2, 3, 14]) {
+  test(`annotations return only owned pixels at a ${size}px circular handle corner (${mode})`, async ({ page, design }) => {
+    await installShim(page); await design.open();
+    await page.getByRole('button', { name: 'Layer 1', exact: true }).click();
+    if (mode === 'zoom') await page.getByRole('button', { name: 'Zoom out', exact: true }).click();
+    const handle = page.frameLocator('.gjs-frame').locator('.moveable-control[data-direction="se"]');
+    await expect(handle).toBeVisible();
+    if (mode === 'transformed') await handle.evaluate(element => Object.assign((element as HTMLElement).style, { left: '180px', top: '120px', transform: 'rotate(30deg) scale(1.2, 0.8)' }));
+    const bounds = (await handle.boundingBox())!;
+    const result = await page.evaluate(({ bounds, size }) => {
+      const surface = (window as unknown as { annotationSurface: AnnotationSurface }).annotationSurface;
+      const frame = document.querySelector<HTMLIFrameElement>('.gjs-frame')!; const box = frame.getBoundingClientRect();
+      const inner = frame.contentDocument!; const root = inner.querySelector('.moveable-control-box')!;
+      const scale = box.width / 800;
+      const requested = { x: bounds.x, y: bounds.y, width: size * scale, height: size * scale };
+      const owned = (x: number, y: number) => document.elementFromPoint(x, y) === frame && !root.contains(inner.elementFromPoint((x - box.x) / scale, (y - box.y) / scale));
+      // The corner has a real visible design patch, so a conservative resolver must not lose it.
+      const cornerVisible = owned(requested.x + 0.125, requested.y + 0.125);
+      const hit = surface.resolveRegion(requested); const repeated = surface.resolveRegion(requested);
+      let invalid: { x: number; y: number } | undefined;
+      if (hit?.region) {
+        const rect = { x: box.x + hit.region.x * scale, y: box.y + hit.region.y * scale, width: hit.region.width * scale, height: hit.region.height * scale };
+        // Independent, denser-than-contract probe of the entire returned rectangle, including edges.
+        const nx = Math.ceil(rect.width / 0.1); const ny = Math.ceil(rect.height / 0.1);
+        for (let iy = 0; iy <= ny && !invalid; iy++) for (let ix = 0; ix <= nx; ix++) {
+          const x = rect.x + rect.width * ix / nx; const y = rect.y + rect.height * iy / ny;
+          if (!owned(x, y)) { invalid = { x, y }; break; }
+        }
+      }
+      return { cornerVisible, hit, repeated, invalid };
+    }, { bounds, size });
+    expect(result.cornerVisible).toBe(true);
+    expect(result.hit?.metadata.artboard).toBe(design.artboard.id);
+    expect(result.hit?.region?.width).toBeGreaterThan(0);
+    expect(result.hit?.region?.height).toBeGreaterThan(0);
+    expect(result.invalid).toBeUndefined();
+    expect(result.repeated).toEqual(result.hit);
+  });
+}
+
+test('annotations bound real hit-test work and fail closed when a chrome region exceeds the budget', async ({ page, design }) => {
+  await installShim(page); await design.open();
+  await page.getByRole('button', { name: 'Layer 1', exact: true }).click();
+  const handle = page.frameLocator('.gjs-frame').locator('.moveable-control[data-direction="se"]');
+  await expect(handle).toBeVisible();
+  // A large real circular tool stresses fine ownership work; no mocked rectangles or hit results.
+  await handle.evaluate(element => Object.assign((element as HTMLElement).style, { width: '280px', height: '280px', left: '200px', top: '200px', transform: 'none' }));
+  const bounds = (await handle.boundingBox())!;
+  const result = await page.evaluate(bounds => {
+    const surface = (window as unknown as { annotationSurface: AnnotationSurface }).annotationSurface;
+    const documents = [document, ...Array.from(document.querySelectorAll('iframe')).flatMap(frame => frame.contentDocument ? [frame.contentDocument] : [])];
+    let queries = 0; const restore = documents.map(doc => {
+      const original = doc.elementFromPoint;
+      doc.elementFromPoint = function (x, y) { queries++; return original.call(this, x, y); };
+      return () => { doc.elementFromPoint = original; };
+    });
+    try { return { hit: surface.resolveRegion(bounds), queries }; }
+    finally { restore.forEach(fn => fn()); }
+  }, bounds);
+  expect(result.hit).toBeUndefined();
+  expect(result.queries).toBeLessThanOrEqual(32000);
+});
+
+test('annotations do not rasterize an entire artboard to avoid its small tool controls', async ({ page, design }) => {
+  await installShim(page); await design.open();
+  await page.getByRole('button', { name: 'Layer 1', exact: true }).click();
+  await expect(page.frameLocator('.gjs-frame').locator('.moveable-control[data-direction="se"]')).toBeVisible();
+  const result = await page.evaluate(() => {
+    const surface = (window as unknown as { annotationSurface: AnnotationSurface }).annotationSurface;
+    const frame = document.querySelector<HTMLIFrameElement>('.gjs-frame')!;
+    const documents = [document, ...Array.from(document.querySelectorAll('iframe')).flatMap(item => item.contentDocument ? [item.contentDocument] : [])];
+    let queries = 0; const restore = documents.map(doc => {
+      const original = doc.elementFromPoint;
+      doc.elementFromPoint = function (x, y) { queries++; return original.call(this, x, y); };
+      return () => { doc.elementFromPoint = original; };
+    });
+    try { return { hit: surface.resolveRegion(frame.getBoundingClientRect()), queries }; }
+    finally { restore.forEach(fn => fn()); }
+  });
+  expect(result.hit?.metadata.artboard).toBe(design.artboard.id);
+  expect(result.hit!.region!.width * result.hit!.region!.height).toBeGreaterThan(100000);
+  expect(result.queries).toBeLessThan(2000);
+});
+
+test('annotations break equal-area artboard ties by position rather than DOM order', async ({ page, design }) => {
+  await installShim(page);
+  const manifest = await core.readTask(design.project, design.taskId); const ref = manifest.variants[0]!.artboards[1]!;
+  const second = core.ArtboardDocumentV1Schema.parse(JSON.parse(Buffer.from(await core.getObject(core.openTask(design.project, design.taskId), ref.object)).toString()));
+  const first = structuredClone(design.artboard);
+  first.width = second.width = 120; first.height = second.height = 120;
+  first.projectData.dcCanvas = { x: 200, y: 100 }; second.projectData.dcCanvas = { x: 0, y: 100 };
+  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard: first }, { type: 'artboard.replace', artboard: second }] });
+  await design.open();
+  const secondFrame = page.locator('iframe[title="Preview: Second"]');
+  await expect(secondFrame.contentFrame().locator('body')).toHaveAttribute('data-dc-task-revision', '2');
+  const left = (await secondFrame.boundingBox())!; const right = (await page.locator('.gjs-frame').boundingBox())!;
+  const hit = await page.evaluate(({ left, right }) => (window as unknown as { annotationSurface: AnnotationSurface }).annotationSurface.resolveRegion({ x: left.x, y: left.y + 80, width: right.x + right.width - left.x, height: 10 }), { left, right });
+  expect(hit?.metadata.artboard).toBe(second.id);
+  expect(hit?.region).toEqual({ x: 0, y: 80, width: 120, height: 10 });
+});

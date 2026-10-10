@@ -1,5 +1,5 @@
 import type { StudioState } from '../state/studio-store.js';
-import { isDesignPixel, logicalRegion, nearestStableNode, pointInFrame, visibleRegion } from './hit-test.js';
+import { createRegionBudget, isDesignPixel, logicalRegion, nearestStableNode, pointInFrame, preferredRegion, visibleRegion } from './hit-test.js';
 import type { Region } from './hit-test.js';
 import { renderedFrame } from './rendered-frame.js';
 export interface AnnotationMetadata { project: string; task: string; variant: string; artboard: string; node?: string; revision: number; label: string }
@@ -47,12 +47,13 @@ export function registerAnnotationSurface(shell: HTMLElement, state: () => Studi
     },
     resolveRegion(region) {
       if (![region.x, region.y, region.width, region.height].every(Number.isFinite) || region.width <= 0 || region.height <= 0) return;
-      let best: { frame: HTMLIFrameElement; id: string; area: number; region: Region } | undefined;
+      let best: { frame: HTMLIFrameElement; id: string; region: Region } | undefined;
+      const budget = createRegionBudget();
       for (const frame of shell.querySelectorAll('iframe')) {
         const id = frame.closest('[data-dc-artboard]')?.getAttribute('data-dc-artboard'); if (!id) continue;
-        const visible = visibleRegion(frame, region); if (!visible) continue;
-        const area = visible.width * visible.height;
-        if (area && (!best || area > best.area)) best = { frame, id, area, region: visible };
+        const visible = visibleRegion(frame, region, budget); if (budget.exhausted) return;
+        if (!visible) continue;
+        if (!best || preferredRegion(best.region, visible) === visible) best = { frame, id, region: visible };
       }
       if (!best) return;
       const hit = target(best.id, best.frame); const document = state().artboards[best.id];
