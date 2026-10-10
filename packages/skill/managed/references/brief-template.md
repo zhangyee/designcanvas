@@ -1,0 +1,28 @@
+# One-page brief
+
+Prepare the following JSON as `brief` in `brief set`; all fields are required except `target.device`. Use concrete project findings and keep the displayed summary to one page.
+
+```json
+{
+  "schemaVersion": 1,
+  "goal": "Make the existing checkout order summary easier to scan",
+  "audience": "Returning customers",
+  "designType": "Web checkout refinement",
+  "target": { "width": 1440, "height": 900, "device": "Desktop" },
+  "artboards": [{ "name": "Checkout", "semanticSlot": "checkout", "width": 1440, "height": 900 }],
+  "designSystem": ["Existing project tokens, components and exact spacing"],
+  "assets": ["Existing local logo"],
+  "preserve": ["Navigation, checkout behavior, copy and all unrequested regions"],
+  "mayChange": ["Order summary hierarchy"],
+  "contentAssumptions": ["One representative order using project copy"],
+  "navigation": [],
+  "missingAssets": [],
+  "confirmed": false
+}
+```
+
+`navigation` contains `{ "from": "semantic-slot", "to": "semantic-slot" }` simple page links. Describe complex behavior using static state artboards. Include every required page/state and its actual target dimensions (maximum 30 artboards).
+
+`missingAssets` contains `{ "purpose": "Hero image", "handling": "pending" }` until the user chooses exactly one of `network-search`, `imagegen`, or `placeholder`. A placeholder must describe its intended content/purpose in the design. Existing local assets need no network permission. Import acquired assets into the local task using CLI operations; do not embed remote URLs.
+
+Call `brief set` with `confirmed: false`, then `brief show`, and present the returned brief. Record its task ID and revision, then wait for the user's explicit confirmation. If the brief changes, repeat write/show/confirmation. `confirmed` is a persisted statement of the user's decision, never permission to infer that decision. Core intentionally permits low-level CLI calls; this skill owns the confirmation gate.

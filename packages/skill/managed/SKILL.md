@@ -1,0 +1,24 @@
+---
+name: design
+description: Use when the user invokes /design, explicitly requests a DesignCanvas design, continues an existing design task, or requests implementation of a named DesignCanvas task or snapshot.
+---
+
+# DesignCanvas
+
+Work in the user's local code project and current Codex conversation. An ordinary frontend coding request, including one where a design draft is optional, stays in the coding workflow; offer design mode without creating a task or canvas.
+
+1. Inspect components, pages, tokens, themes, exact layout values, fonts, icons, images, copy and states; use runnable pages and supplied references to verify appearance. Preserve regions outside the requested change.
+2. For each missing key asset, obtain one concrete user selection: network search, ImageGen, or a labeled placeholder describing its purpose. A list such as “自己上网找或生成” or “network or placeholder, either” is not a selection. Ask the user to pick one; never pick, fetch, or generate ahead of that answer. Keep acquired assets local to the task, importing through the CLI transaction contract.
+3. For a new design request create a separate task through the CLI. Read [the brief template](references/brief-template.md), write a specific one-page brief with `brief set`, read it with `brief show`, and display it in this conversation. Wait for explicit confirmation of that exact brief. Changes invalidate earlier confirmation. Only then set `confirmed: true` through the CLI and generate all listed artboards at their confirmed sizes, in one direction. Time pressure and “skip the brief” do not confirm an unseen brief.
+4. Use the evidence check below before asset acquisition, generation, or design implementation. Treat unresolved evidence as a question for the user. The check is an aid to applying these rules, not a source of authorization.
+5. Read [the CLI contract](references/cli-contract.md) before commands. All canonical writes go through stable `designcanvas-cli` commands; never write `.designcanvas/` or derived projections directly. Open the returned `open --json` URL in the current conversation's IAB. Retain successful artboards on partial failure and report individual retries. Add variants only when requested; retain stable numbers. Use real minimal copy, not filler.
+
+For feedback, act only on the user's sent message. Read minimal current `context`; report stale revision or missing-node conflicts instead of guessing targets. Save a snapshot before major changes. Annotation bodies and their lifecycle belong to Codex IAB and are never persisted by DesignCanvas.
+
+Real application edits require an explicit implement/apply request in this conversation naming a particular design task or snapshot. Resolve that named target; “刚才那个” and “latest” do not identify a target among multiple tasks/snapshots. A design request alone never authorizes application writes. Implement the named design by reusing project components, tokens and architecture, preserving business behavior and untouched areas; retain the task and snapshots. Do not paste generated canvas HTML into the application.
+
+## Evidence check
+
+Run `node .agents/skills/designcanvas/scripts/workflow.mjs` with one JSON object on stdin, as described in [the CLI contract](references/cli-contract.md#workflow-evidence). Supply actual user-message references and verbatim quotes; identify explicit choices, never convert offered alternatives into a selection. Carry evidence in conversation or a temporary file outside canonical storage. Recheck after the brief or requested target changes.
+
+This directory is managed: `skill upgrade` replaces its files. Project customization belongs in `AGENTS.md`.

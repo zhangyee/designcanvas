@@ -9,6 +9,7 @@ import { snapshotCommands } from './snapshot.js';
 import { contextCommands } from './context.js';
 import { serverCommands } from './server.js';
 import { exportCommands } from './export.js';
+import { skillCommands } from './skill.js';
 
 export interface Command { execute(project: ProjectContext, input: unknown): Promise<unknown> }
-export const commands: Record<string, Command> = { ...projectCommands, ...taskCommands, ...briefCommands, ...variantCommands, ...artboardCommands, ...transactionCommands, ...snapshotCommands, ...contextCommands, ...serverCommands, ...exportCommands };
+export const commands: Record<string, Command> = { ...projectCommands, ...taskCommands, ...briefCommands, ...variantCommands, ...artboardCommands, ...transactionCommands, ...snapshotCommands, ...contextCommands, ...serverCommands, ...exportCommands, ...skillCommands };

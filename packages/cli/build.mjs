@@ -1,5 +1,5 @@
 import { builtinModules } from 'node:module';
-import { chmod } from 'node:fs/promises';
+import { chmod, cp } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 
@@ -14,3 +14,4 @@ await build({
   },
 });
 await chmod(`${root}dist/bin.js`, 0o755);
+await cp(`${root}../skill/managed`, `${root}dist/managed`, { recursive: true, errorOnExist: true });
