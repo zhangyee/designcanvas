@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { StudioState, StudioStore } from '../state/studio-store.js';
 import { navigationTarget } from './interactions.js';
+import { recordProjectionFrame } from '../annotations/rendered-frame.js';
 export function Preview({ store, state, start, close }: { store: StudioStore; state: StudioState; start: string; close: () => void }) {
   const [history, setHistory] = useState([start]); const [error, setError] = useState('');
   const frame = useRef<HTMLIFrameElement>(null); const cleanup = useRef<(() => void) | undefined>(undefined);
@@ -8,6 +9,7 @@ export function Preview({ store, state, start, close }: { store: StudioStore; st
   useEffect(() => () => cleanup.current?.(), []);
   const connect = () => {
     cleanup.current?.(); const doc = frame.current?.contentDocument; if (!doc || !active) return;
+    recordProjectionFrame(frame.current!, active);
     const click = (event: MouseEvent) => {
       event.preventDefault(); event.stopPropagation();
       const target = navigationTarget(active, event.target instanceof doc.defaultView!.Element ? event.target as Element : null);

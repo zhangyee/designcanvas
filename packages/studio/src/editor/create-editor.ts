@@ -2,6 +2,7 @@ import grapesjs from 'grapesjs';
 import type { Editor, Component, CssRule } from 'grapesjs';
 import type { ArtboardDocumentV1 } from '@designcanvas/core';
 import { canonicalToGrapes, grapesToCanonical, captureAdapterMetadata, sessionRuleIdentity } from './adapter.js';
+import { recordRenderedFrame } from '../annotations/rendered-frame.js';
 export function createEditor(container: HTMLElement, document: ArtboardDocumentV1) {
   const editor: Editor = grapesjs.init({
     container, height: `${document.height}px`, width: `${document.width}px`,
@@ -11,6 +12,7 @@ export function createEditor(container: HTMLElement, document: ArtboardDocumentV
     parser: { optionsHtml: { allowScripts: false, allowUnsafeAttr: false, allowUnsafeAttrValue: false } },
     canvas: { scripts: [], styles: [] },
   });
+  editor.on('canvas:frame:load:body', ({ el }: { el: HTMLIFrameElement }) => recordRenderedFrame(el, document));
   const project = canonicalToGrapes(document);
   const rawCss = typeof project.styles === 'string' ? project.styles : undefined;
   if (rawCss !== undefined) project.styles = [];

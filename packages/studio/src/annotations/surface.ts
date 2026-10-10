@@ -1,6 +1,7 @@
 import type { StudioState } from '../state/studio-store.js';
-import { logicalRegion, nearestStableNode, pointInFrame } from './hit-test.js';
+import { logicalRegion, nearestStableNode, pointInFrame, visibleRegion } from './hit-test.js';
 import type { Region } from './hit-test.js';
+import { renderedFrame } from './rendered-frame.js';
 export interface AnnotationMetadata { project: string; task: string; variant: string; artboard: string; node?: string; revision: number; label: string }
 export interface AnnotationTarget { metadata: AnnotationMetadata; region?: Region }
 export interface AnnotationSurface {
@@ -22,36 +23,39 @@ export function annotationMetadata(hit: AnnotationMetadata): AnnotationMetadata 
 const registrations = new WeakMap<HTMLElement, () => void>();
 export function registerAnnotationSurface(shell: HTMLElement, state: () => StudioState, adapter: AnnotationAdapter): () => void {
   registrations.get(shell)?.();
-  const target = (id: string, element?: Element): AnnotationTarget | undefined => {
+  const findFrame = (id: string) => [...shell.querySelectorAll('iframe')].find(frame => frame.closest('[data-dc-artboard]')?.getAttribute('data-dc-artboard') === id);
+  const target = (id: string, frame: HTMLIFrameElement | undefined, element?: Element): AnnotationTarget | undefined => {
     const current = state(); const document = current.artboards[id];
     const variant = current.manifest?.variants.find(item => item.artboards.some(board => board.id === id));
     if (!document || !variant || !current.manifest || !current.projectHash) return;
+    if (!frame) return;
+    const displayed = renderedFrame(frame, document); if (!displayed) return;
     const node = element ? nearestStableNode(element, new Set(document.nodes.map(item => item.id))) : undefined;
-    return { metadata: annotationMetadata({ project: current.projectHash, task: current.manifest.taskId, variant: variant.id, artboard: id, ...(node ? { node: node.getAttribute('data-dc-id')! } : {}), revision: current.manifest.taskRevision, label: node?.getAttribute('aria-label') || node?.textContent || document.name }) };
+    return { metadata: annotationMetadata({ project: current.projectHash, task: current.manifest.taskId, variant: variant.id, artboard: id, ...(node ? { node: node.getAttribute('data-dc-id')! } : {}), revision: displayed.taskRevision, label: node?.getAttribute('aria-label') || node?.textContent || document.name }) };
   };
   const surface: AnnotationSurface = {
     element: shell,
-    resolveArtboard: id => target(id),
+    resolveArtboard: id => target(id, findFrame(id)),
     resolvePoint(x, y) {
       const element = shell.ownerDocument.elementFromPoint(x, y);
       if (!element || !shell.contains(element)) return;
       const board = element.closest('[data-dc-artboard]'); const id = board?.getAttribute('data-dc-artboard');
       if (!id || !board) return;
       const frame = board.tagName === 'IFRAME' ? board as HTMLIFrameElement : board.querySelector('iframe');
-      return target(id, frame ? pointInFrame(frame, x, y) ?? undefined : element);
+      return target(id, frame ?? undefined, frame ? pointInFrame(frame, x, y) ?? undefined : element);
     },
     resolveRegion(region) {
       if (![region.x, region.y, region.width, region.height].every(Number.isFinite) || region.width <= 0 || region.height <= 0) return;
-      let best: { frame: HTMLIFrameElement; id: string; area: number } | undefined;
+      let best: { frame: HTMLIFrameElement; id: string; area: number; region: Region } | undefined;
       for (const frame of shell.querySelectorAll('iframe')) {
         const id = frame.closest('[data-dc-artboard]')?.getAttribute('data-dc-artboard'); if (!id) continue;
-        const rect = frame.getBoundingClientRect();
-        const area = Math.max(0, Math.min(rect.right, region.x + region.width) - Math.max(rect.x, region.x)) * Math.max(0, Math.min(rect.bottom, region.y + region.height) - Math.max(rect.y, region.y));
-        if (area && (!best || area > best.area)) best = { frame, id, area };
+        const visible = visibleRegion(frame, region); if (!visible) continue;
+        const area = visible.width * visible.height;
+        if (area && (!best || area > best.area)) best = { frame, id, area, region: visible };
       }
       if (!best) return;
-      const hit = target(best.id); const document = state().artboards[best.id];
-      if (hit && document) return { ...hit, region: logicalRegion(region, best.frame.getBoundingClientRect(), document) };
+      const hit = target(best.id, best.frame); const document = state().artboards[best.id];
+      if (hit && document) return { ...hit, region: logicalRegion(best.region, best.frame.getBoundingClientRect(), document) };
       return;
     },
   };

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-export function VirtualArtboard({ name, url, activate, width = 800, height = 600 }: { name: string; url: string; activate: () => void; width?: number | undefined; height?: number | undefined }) {
+import type { ArtboardDocumentV1 } from '@designcanvas/core';
+import { recordProjectionFrame } from '../annotations/rendered-frame.js';
+export function VirtualArtboard({ name, url, activate, width = 800, height = 600, document }: { name: string; url: string; activate: () => void; width?: number | undefined; height?: number | undefined; document?: ArtboardDocumentV1 | undefined }) {
   const host = useRef<HTMLDivElement>(null); const [visible, setVisible] = useState(false);
   useEffect(() => {
     if (!host.current || typeof IntersectionObserver === 'undefined') return;
@@ -7,7 +9,7 @@ export function VirtualArtboard({ name, url, activate, width = 800, height = 600
     observer.observe(host.current); return () => observer.disconnect();
   }, []);
   return <div ref={host} className="virtual-artboard" style={{ width, height }} onDoubleClick={activate}>
-    {visible && <iframe title={`Preview: ${name}`} src={url} sandbox="allow-same-origin" tabIndex={-1} />}
+    {visible && <iframe title={`Preview: ${name}`} src={url} sandbox="allow-same-origin" tabIndex={-1} onLoad={event => { if (document) recordProjectionFrame(event.currentTarget, document); }} />}
     <button onClick={activate}>Edit {name}</button>
   </div>;
 }

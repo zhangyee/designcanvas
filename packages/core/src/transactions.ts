@@ -68,28 +68,33 @@ function findNodes(value: JsonValue, nodeId: string, found: Record<string, JsonV
   }
   return found;
 }
-function sourceSurvives(root: JsonValue, targetId: string): boolean {
-  const marked = structuredClone(root); let sourcePath: string[] = [];
-  const markers = new Set<string>();
-  const mark = (value: JsonValue, path: string[]) => {
+/** Prove source identity and ancestry once, rather than reprojecting for every link.
+ * Random markers cannot be impersonated by raw HTML carrying a public stable ID. */
+function survivingSources(root: JsonValue): Set<string> {
+  const marked = structuredClone(root);
+  const sources = new Map<string, { id: JsonValue | undefined; parent: string | undefined }>();
+  const counts = new Map<string, number>();
+  const mark = (value: JsonValue, parent: string | undefined) => {
     if (!object(value) || value.type === 'textnode') return;
     const attributes = object(value.attributes) ? value.attributes : {};
-    const marker = randomUUID(); markers.add(marker); const next = [...path, marker];
-    if (attributes['data-dc-id'] === targetId) sourcePath = next;
+    const id = attributes['data-dc-id']; const marker = randomUUID();
+    sources.set(marker, { id, parent });
+    if (typeof id === 'string') counts.set(id, (counts.get(id) ?? 0) + 1);
     value.attributes = { ...attributes, 'data-dc-id': marker };
-    if (Array.isArray(value.components)) for (const child of value.components) mark(child, next);
+    if (Array.isArray(value.components)) for (const child of value.components) mark(child, marker);
   };
-  mark(marked, []);
-  const rendered = sanitizeDesignHtml(componentHtml(marked)); let proven = false;
-  const visit = (value: JsonValue, path: string[]) => {
-    if (Array.isArray(value)) { for (const child of value) visit(child, path); return; }
+  mark(marked, undefined);
+  const rendered = sanitizeDesignHtml(componentHtml(marked)); const proven = new Set<string>();
+  const visit = (value: JsonValue, parent: string | undefined, ancestorsSurvive: boolean) => {
+    if (Array.isArray(value)) { for (const child of value) visit(child, parent, ancestorsSurvive); return; }
     if (!object(value)) return;
-    const id = object(value.attributes) ? value.attributes['data-dc-id'] : undefined;
-    const next = typeof id === 'string' && markers.has(id) ? [...path, id] : path;
-    if (id === sourcePath.at(-1) && JSON.stringify(next) === JSON.stringify(sourcePath)) proven = true;
-    if (Array.isArray(value.components)) visit(value.components, next);
+    const marker = object(value.attributes) ? value.attributes['data-dc-id'] : undefined;
+    const source = typeof marker === 'string' ? sources.get(marker) : undefined;
+    const survives = ancestorsSurvive && (!source || source.parent === parent);
+    if (source && survives && typeof source.id === 'string' && counts.get(source.id) === 1) proven.add(source.id);
+    if (Array.isArray(value.components)) visit(value.components, source ? marker as string : parent, survives);
   };
-  visit((rendered.wrapper ?? rendered.components) as JsonValue, []);
+  visit((rendered.wrapper ?? rendered.components) as JsonValue, undefined, true);
   return proven;
 }
 function patchNode(document: ArtboardDocumentV1, operation: Extract<Operation, { type: 'node.patch' }>, current: TaskManifestV1): void {
@@ -107,7 +112,7 @@ function patchNode(document: ArtboardDocumentV1, operation: Extract<Operation, {
   // present in the rendered tree may be patched, including metadata-only patches.
   const rendered = sanitizeDesignHtml(componentHtml(root));
   const renderedMatches = findNodes((rendered.wrapper ?? rendered.components) as JsonValue, operation.nodeId);
-  if (matches.length !== 1 || renderedMatches.length !== 1 || !sourceSurvives(root, operation.nodeId)) conflict(current, [operation]);
+  if (matches.length !== 1 || renderedMatches.length !== 1 || !survivingSources(root).has(operation.nodeId)) conflict(current, [operation]);
   let target: Record<string, JsonValue>;
   if (['locked', 'hidden', 'semanticRole'].includes(operation.path[0]!)) {
     if (operation.path.length !== 1) throw new DesignCanvasError('INVALID_PATCH_PATH', 'Metadata fields are scalar');
@@ -271,11 +276,13 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
     for (const ref of refs()) {
       const document = await load(ref.id);
       const triggers = new Set<string>();
+      const metadataIds = new Set(document.nodes.map(node => node.id));
+      const pages = document.projectData.pages;
+      const page = Array.isArray(pages) && pages.length === 1 ? pages[0] : undefined;
+      const root = object(page) ? page.component : undefined;
+      const surviving = document.interactions.length && root ? survivingSources(root) : new Set<string>();
       for (const interaction of document.interactions) {
-        const pages = document.projectData.pages;
-        const page = Array.isArray(pages) && pages.length === 1 ? pages[0] : undefined;
-        const root = object(page) ? page.component : undefined;
-        if (!document.nodes.some(node => node.id === interaction.triggerNodeId) || !root || !sourceSurvives(root, interaction.triggerNodeId)) throw new DesignCanvasError('INVALID_INTERACTION_TRIGGER', 'Navigation trigger does not exist in the rendered artboard', { details: { artboardId: document.id, triggerNodeId: interaction.triggerNodeId } });
+        if (!metadataIds.has(interaction.triggerNodeId) || !surviving.has(interaction.triggerNodeId)) throw new DesignCanvasError('INVALID_INTERACTION_TRIGGER', 'Navigation trigger does not exist in the rendered artboard', { details: { artboardId: document.id, triggerNodeId: interaction.triggerNodeId } });
         if (triggers.has(interaction.triggerNodeId)) throw new DesignCanvasError('DUPLICATE_INTERACTION', 'A node can have only one click action');
         triggers.add(interaction.triggerNodeId);
       }
