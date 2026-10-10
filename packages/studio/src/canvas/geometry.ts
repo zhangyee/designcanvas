@@ -17,7 +17,7 @@ export function measureAlignment(document: Document, ids: string[]): AlignmentCo
     const box = element!.getBoundingClientRect(); const style = document.defaultView!.getComputedStyle(element!);
     geometry[ids[index]!] = { x: (box.x - rect.x) / scaleX - parent.clientLeft + parent.scrollLeft, y: (box.y - rect.y) / scaleY - parent.clientTop + parent.scrollTop, width: box.width / scaleX, height: box.height / scaleY, left: parseFloat(style.left) || 0, top: parseFloat(style.top) || 0, position: style.position };
   });
-  return { mode, reverse: computed.flexDirection.endsWith('reverse') !== (!column && computed.direction === 'rtl'), geometry };
+  return { mode, reverse: computed.flexDirection.endsWith('reverse') !== (!column && computed.direction === 'rtl'), crossReverse: column && computed.direction === 'rtl', geometry };
 }
 export function snapArtboard(moving: BoardRect, others: BoardRect[], tolerance: number) {
   const result = { x: moving.x, y: moving.y, guides: [] as SnapGuide[] };

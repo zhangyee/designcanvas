@@ -173,18 +173,24 @@ export type PrototypeInteractionV1 = z.infer<typeof PrototypeInteractionV1Schema
 /** A presentation DTO, never accepted by the transaction engine. Newer bytes
  * are read through a separate common-field schema, not the writable V1 parser. */
 export type TaskReadView = Omit<TaskManifestV1, 'schemaVersion'> & { schemaVersion: number; readOnly?: true; upgradeNotice?: string };
+// Presentation-only nested records tolerate future metadata. The writable V1
+// schemas stay strict; these parsers never normalize or write canonical bytes.
+const AssetCommonReadSchema = z.object({ object: Sha256Schema, mediaType: AssetMediaTypeV1Schema, byteLength: z.number().int().positive().max(500_000_000) });
+const SnapshotCommonReadSchema = z.object({ schemaVersion: version, id: UuidSchema, taskRevision: revision, manifestObject: Sha256Schema, kind: z.enum(['automatic', 'manual']), name: text.optional(), pinned: z.boolean(), createdAt: timestamp });
 const TaskCommonReadSchema = z.object({
   schemaVersion: z.number().int().min(2), taskId: UuidSchema, taskRevision: revision, name: text,
   briefObject: Sha256Schema.nullable().optional().default(null),
   nextVariantNumber: z.number().int().positive().optional().default(1),
   variants: z.array(VariantV1Schema.strip().extend({ artboards: z.array(ArtboardReferenceV1Schema.strip()) })).max(30),
-  updatedAt: timestamp, snapshots: z.array(SnapshotV1Schema).optional().catch([]).default([]),
+  updatedAt: timestamp, snapshots: z.array(SnapshotCommonReadSchema).optional().catch([]).default([]),
   artboardNumbers: z.record(UuidSchema, z.number().int().positive()).optional(),
-  assets: z.array(AssetReferenceV1Schema).optional(),
+  assets: z.array(AssetCommonReadSchema).optional(),
 });
 export function parseTaskReadView(input: unknown): TaskReadView {
   if (typeof input === 'object' && input !== null && 'schemaVersion' in input && typeof input.schemaVersion === 'number' && input.schemaVersion > 1) {
-    return { ...TaskCommonReadSchema.parse(input), readOnly: true, upgradeNotice: 'This task uses a newer schema. Upgrade DesignCanvas to edit it; this view is read-only.' };
+    const parsed = TaskCommonReadSchema.safeParse(input);
+    if (!parsed.success) throw new DesignCanvasError('SCHEMA_TOO_NEW', 'This newer task has unsupported common fields. Upgrade DesignCanvas to view it safely.');
+    return { ...parsed.data, readOnly: true, upgradeNotice: 'This task uses a newer schema. Upgrade DesignCanvas to edit it; this view is read-only.' };
   }
   return parseWritableManifest(input);
 }

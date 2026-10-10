@@ -13,10 +13,10 @@ export function LayersPanel({ document, selected, select, execute, fail, disable
   const parentId = all.some(layer => layer.id === entered) ? entered : undefined;
   const selectedLayer = all.find(layer => layer.id === selected[0]);
   const canEnter = selected.length === 1 && selectedLayer && !['img', 'input', 'br', 'hr', 'wbr', 'col'].includes(String(selectedLayer.component.tagName));
-  const copy = () => { const dom = globalThis.document.querySelector<HTMLIFrameElement>('.gjs-frame')?.contentDocument; if (!dom) throw new Error('COPY_CONTEXT_UNAVAILABLE'); return captureCopyContext(document, selected, dom); };
+  const copy = (boundary: 'detached' | 'same-parent' = 'detached') => { const dom = globalThis.document.querySelector<HTMLIFrameElement>('.gjs-frame')?.contentDocument; if (!dom) throw new Error('COPY_CONTEXT_UNAVAILABLE'); return captureCopyContext(document, selected, dom, boundary); };
   const command = (input: LayerCommand) => { try {
     if (input.type === 'ungroup') { const frame = globalThis.document.querySelector<HTMLIFrameElement>('.gjs-frame'); if (!frame?.contentDocument) throw new Error('UNGROUP_GEOMETRY_UNAVAILABLE'); input = { ...input, geometry: measureUngroup(frame.contentDocument, input.ids) }; }
-    execute([{ type: 'artboard.replace', artboard: layerCommand(document, input, input.type === 'duplicate' ? copy() : undefined) }]);
+    execute([{ type: 'artboard.replace', artboard: layerCommand(document, input, input.type === 'duplicate' ? copy('same-parent') : undefined) }]);
   } catch (error) { fail(error); } };
   const flag = (field: 'locked' | 'hidden') => { try { execute(selected.flatMap(id => patchProperties(document, [id], [field], !document.nodes.find(node => node.id === id)?.[field]))); } catch (error) { fail(error); } };
   return <section aria-label="Layers"><h2>Layers</h2><fieldset disabled={disabled}>
