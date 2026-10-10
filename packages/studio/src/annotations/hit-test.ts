@@ -11,6 +11,11 @@ function elementAt(document: Document, x: number, y: number, budget?: RegionBudg
   }
   return document.elementFromPoint(x, y);
 }
+function elementsAt(document: Document, x: number, y: number, budget: RegionBudget): Element[] {
+  if (budget.remaining <= 0) { budget.exhausted = true; return []; }
+  budget.remaining--;
+  return document.elementsFromPoint(x, y);
+}
 /** Passive previews ignore pointer events, so only their exact host counts as pixels.
  * An arbitrary same-board descendant (Edit button, toolbar, etc.) is Studio chrome. */
 export function isDesignPixel(frame: HTMLIFrameElement, x: number, y: number, budget?: RegionBudget): boolean {
@@ -44,8 +49,8 @@ export function preferredRegion(a: Region | undefined, b: Region | undefined): R
   const order = b.width * b.height - a.width * a.height || a.y - b.y || a.x - b.x || a.width - b.width || a.height - b.height;
   return order > 0 ? b : a;
 }
-function largestRectangle(x: number[], y: number[], owned: (row: number, col: number) => boolean, guard = 0): Region | undefined {
-  const heights = new Array<number>(x.length - 1).fill(0); let best: Region | undefined;
+function largestRectangle(x: number[], y: number[], owned: (row: number, col: number) => boolean, project: (region: Region) => Region | undefined): Region | undefined {
+  const heights = new Array<number>(x.length - 1).fill(0); let best: Region | undefined; let raw: Region | undefined;
   for (let row = 0; row < y.length - 1; row++) {
     for (let col = 0; col < heights.length; col++) heights[col] = owned(row, col) ? heights[col]! + y[row + 1]! - y[row]! : 0;
     const stack: number[] = [];
@@ -53,100 +58,193 @@ function largestRectangle(x: number[], y: number[], owned: (row: number, col: nu
       const height = heights[col] ?? 0;
       while (stack.length && heights[stack.at(-1)!]! > height) {
         const h = heights[stack.pop()!]!; const left = stack.length ? stack.at(-1)! + 1 : 0;
-        const candidate = { x: x[left]! + guard, y: y[row + 1]! - h + guard, width: x[col]! - x[left]! - guard * 2, height: h - guard * 2 };
-        if (candidate.width > 0 && candidate.height > 0) best = preferredRegion(best, candidate);
+        const rectangle = { x: x[left]!, y: y[row + 1]! - h, width: x[col]! - x[left]!, height: h };
+        const candidate = project(rectangle);
+        if (candidate && preferredRegion(best, candidate) === candidate) { best = candidate; raw = rectangle; }
       }
       stack.push(col);
     }
   }
-  return best;
+  return raw;
 }
-/** Only overlay intersections get the fine lattice. Every accepted cell has nine
- * real ownership probes (corners/edge midpoints/center), and candidates are inset
- * by one full precision step on all four sides. Shared vertices are queried once. */
-function refineRegion(frame: HTMLIFrameElement, region: Region, budget: RegionBudget): Region | undefined {
-  const nx = Math.ceil(region.width / OWNERSHIP_STEP); const ny = Math.ceil(region.height / OWNERSHIP_STEP);
-  const stride = nx * 2 + 1; const samples = stride * (ny * 2 + 1);
-  // Two native queries per probe at most. Bound allocation and work before scanning.
-  if (samples * 2 > budget.remaining) { budget.exhausted = true; return; }
-  const cache = new Int8Array(samples);
-  const probe = (ix: number, iy: number) => {
-    const key = iy * stride + ix;
-    if (!cache[key]) cache[key] = isDesignPixel(frame, region.x + region.width * ix / (nx * 2), region.y + region.height * iy / (ny * 2), budget) ? 1 : -1;
-    return cache[key] === 1;
+/** Compress only known rejected lattice cells. Unknown space remains optimistic:
+ * it cannot be discarded merely because another local patch has a larger result. */
+function nextCandidate(domain: Region, blocked: Region[], project: (region: Region) => Region | undefined, budget: RegionBudget): Region | undefined {
+  const x = [...new Set([domain.x, domain.x + domain.width, ...blocked.flatMap(rect => [rect.x, rect.x + rect.width])])].sort((a, b) => a - b);
+  const y = [...new Set([domain.y, domain.y + domain.height, ...blocked.flatMap(rect => [rect.y, rect.y + rect.height])])].sort((a, b) => a - b);
+  const stride = x.length; const cells = stride * y.length;
+  // The proof budget also bounds compressed-grid allocation; no pixel-area array.
+  if (cells > 32000) { budget.exhausted = true; return; }
+  const coverage = new Int32Array(cells);
+  const columns = new Map(x.map((value, index) => [value, index])); const rows = new Map(y.map((value, index) => [value, index]));
+  for (const rect of blocked) {
+    const left = columns.get(rect.x)!; const right = columns.get(rect.x + rect.width)!;
+    const top = rows.get(rect.y)!; const bottom = rows.get(rect.y + rect.height)!;
+    coverage[top * stride + left]!++; coverage[top * stride + right]!--;
+    coverage[bottom * stride + left]!--; coverage[bottom * stride + right]!++;
+  }
+  for (let row = 0; row < y.length; row++) for (let col = 0; col < stride; col++) {
+    const key = row * stride + col;
+    coverage[key] = coverage[key]! + (col ? coverage[key - 1]! : 0) + (row ? coverage[key - stride]! : 0) - (row && col ? coverage[key - stride - 1]! : 0);
+  }
+  return largestRectangle(x, y, (row, col) => coverage[row * stride + col] === 0, project);
+}
+interface OwnershipLayer { bounds: Region[]; cache: Map<string, boolean>; masked?: boolean; hit: (x: number, y: number) => boolean }
+/** The portion of a candidate nearest a layout box: intersection, edge, or corner.
+ * Outside a box, probe the actual ownership frontier, not an assumed bbox cutoff.
+ * A clear frontier certifies the farther coarse strip; no fixed bbox padding or
+ * circle/transform-specific approximation is used. */
+function frontier(candidate: Region, bounds: Region): Region {
+  const axis = (start: number, length: number, boxStart: number, boxLength: number): [number, number] => {
+    if (start + length < boxStart) return [start + length, 0];
+    if (start > boxStart + boxLength) return [start, 0];
+    const left = Math.max(start, boxStart); return [left, Math.min(start + length, boxStart + boxLength) - left];
   };
-  const x = Array.from({ length: nx + 1 }, (_, i) => region.x + region.width * i / nx);
-  const y = Array.from({ length: ny + 1 }, (_, i) => region.y + region.height * i / ny);
-  return largestRectangle(x, y, (row, col) => {
-    for (let iy = row * 2; iy <= row * 2 + 2; iy++) for (let ix = col * 2; ix <= col * 2 + 2; ix++) if (!probe(ix, iy)) return false;
-    return true;
-  }, OWNERSHIP_STEP);
+  const [x, width] = axis(candidate.x, candidate.width, bounds.x, bounds.width);
+  const [y, height] = axis(candidate.y, candidate.height, bounds.y, bounds.height);
+  return { x, y, width, height };
 }
-/** Large bbox-free rectangles stay coarse; curved/transformed chrome is resolved
- * locally. Return the largest verified candidate, ties by top/left/width/height.
- * Budget exhaustion invalidates the entire resolution, never a partial proof. */
+/** One global optimistic maximum is proved at a time. A failing native hit rejects
+ * its shared 0.25px lattice cell and the global search runs again; it never chooses
+ * separate coarse/fine winners. A verified winner is therefore at least as large
+ * (with the same deterministic ties) as every remaining possible candidate. */
 export function visibleRegion(frame: HTMLIFrameElement, requested: Region, budget = createRegionBudget()): Region | undefined {
   const clip = visibleFrameRect(frame); if (!clip) return;
   const region = intersectRegions(clip, requested); if (!region) return;
   const document = frame.ownerDocument;
-  const board = frame.closest('[data-dc-artboard]');
-  const chrome: Region[] = [];
-  const xs = new Set([region.x, region.x + region.width]); const ys = new Set([region.y, region.y + region.height]);
-  const addEdges = (bounds: Region) => {
-    const rect = intersectRegions(bounds, region); if (!rect) return;
-    xs.add(rect.x); xs.add(rect.x + rect.width); ys.add(rect.y); ys.add(rect.y + rect.height);
+  // A real-hit halo can prove that a requested edge needs no artificial inset.
+  // Known viewport/overflow clipping edges are geometric limits, not chrome.
+  const domain = intersectRegions(clip, { x: region.x - OWNERSHIP_STEP, y: region.y - OWNERSHIP_STEP, width: region.width + OWNERSHIP_STEP * 2, height: region.height + OWNERSHIP_STEP * 2 })!;
+  const cellAxis = (value: number, start: number, length: number): [number, number] => {
+    const index = (value - start) / OWNERSHIP_STEP;
+    // A failed shared vertex/edge invalidates both incident cells.
+    const first = Math.max(0, Math.ceil(index - 1 - 1e-8)); const last = Math.min(Math.ceil(length / OWNERSHIP_STEP), Math.floor(index + 1e-8) + 1);
+    const left = start + first * OWNERSHIP_STEP; return [left, Math.min(start + length, start + last * OWNERSHIP_STEP) - left];
   };
+  const blocked: Region[] = [];
+  const frameBounds = frame.getBoundingClientRect();
+  const center = { x: frameBounds.x + frameBounds.width / 2, y: frameBounds.y + frameBounds.height / 2 };
+  if (!frame.contentDocument?.documentElement || !pointInFrame(frame, center.x, center.y, budget)) return;
+  // With a root element, CSSOM elementFromPoint returns null only outside the
+  // native document viewport (or without a viewport). Discover its actual axis
+  // limits with real hits: Chromium's rounded limit can precede the layout edge.
+  // Reject whole viewport bands, not thousands of identical per-pixel failures.
+  // https://drafts.csswg.org/cssom-view/#dom-document-elementfrompoint
+  for (const vertical of [false, true]) {
+    const start = vertical ? domain.y : domain.x; const length = vertical ? domain.height : domain.width;
+    for (const direction of [1, -1]) {
+      for (let value = direction === 1 ? start : start + length; value >= start && value <= start + length; value += direction * OWNERSHIP_STEP) {
+        if (pointInFrame(frame, vertical ? center.x : value, vertical ? value : center.y, budget)) break;
+        if (budget.exhausted) return;
+        const [edge, extent] = cellAxis(value, start, length);
+        blocked.push(vertical ? { x: domain.x, y: edge, width: domain.width, height: extent } : { x: edge, y: domain.y, width: extent, height: domain.height });
+      }
+    }
+  }
+  const project = (raw: Region): Region | undefined => {
+    const left = raw.x === clip.x ? raw.x : raw.x + OWNERSHIP_STEP;
+    const top = raw.y === clip.y ? raw.y : raw.y + OWNERSHIP_STEP;
+    const right = raw.x + raw.width === clip.x + clip.width ? raw.x + raw.width : raw.x + raw.width - OWNERSHIP_STEP;
+    const bottom = raw.y + raw.height === clip.y + clip.height ? raw.y + raw.height : raw.y + raw.height - OWNERSHIP_STEP;
+    const result = intersectRegions(region, { x: left, y: top, width: right - left, height: bottom - top });
+    return result && result.width >= OWNERSHIP_STEP - 1e-8 && result.height >= OWNERSHIP_STEP - 1e-8 ? result : undefined;
+  };
+  const layers: OwnershipLayer[] = [{ bounds: [], cache: new Map(), hit: (x, y) => {
+    const top = elementAt(document, x, y, budget);
+    return top === frame || (top === frame.parentElement && top?.classList.contains('virtual-artboard') === true && document.defaultView!.getComputedStyle(frame).pointerEvents === 'none');
+  } }];
   for (const element of document.body.querySelectorAll('*')) {
     if (element === frame || element.contains(frame)) continue;
-    const bounds = intersectRegions(element.getBoundingClientRect(), region); if (!bounds) continue;
-    addEdges(bounds);
-    const owner = element.closest('[data-dc-artboard]');
     const style = document.defaultView!.getComputedStyle(element);
-    if ((!owner || owner === board) && style.pointerEvents !== 'none' && style.visibility !== 'hidden') {
-      chrome.push(bounds);
-    }
+    const bounds = element.getBoundingClientRect();
+    if (bounds.width && bounds.height && style.pointerEvents !== 'none' && style.visibility !== 'hidden') layers[0]!.bounds.push(bounds);
   }
   if (frame.contentDocument) {
     const bounds = frame.getBoundingClientRect(); const sx = bounds.width / frame.clientWidth; const sy = bounds.height / frame.clientHeight;
+    const innerDocument = frame.contentDocument;
+    const layer: OwnershipLayer = { bounds: [], cache: new Map(), hit: (x, y) => {
+      const inner = pointInFrame(frame, x, y, budget);
+      if (!inner || isEditorChrome(inner)) return false;
+      // A design can cover the nearer part of a tool while leaving its native
+      // outside-bbox edge exposed. In that case a clear frontier is insufficient:
+      // discover the hidden hit support, then prove the whole candidate instead.
+      if (!layer.masked && inner !== innerDocument.body && inner !== innerDocument.documentElement && elementsAt(innerDocument, (x - bounds.x) / sx, (y - bounds.y) / sy, budget).some(isEditorChrome)) layer.masked = true;
+      return true;
+    } };
     for (const element of editorChromeElements(frame.contentDocument)) {
+      const style = frame.contentWindow!.getComputedStyle(element);
+      if (style.pointerEvents === 'none' || style.visibility === 'hidden') continue;
       const rect = element.getBoundingClientRect();
-      const projected = { x: bounds.x + rect.x * sx, y: bounds.y + rect.y * sy, width: rect.width * sx, height: rect.height * sy };
-      addEdges(projected);
-      const overlap = intersectRegions(projected, region); if (overlap) chrome.push(overlap);
+      if (rect.width && rect.height) layer.bounds.push({ x: bounds.x + rect.x * sx, y: bounds.y + rect.y * sy, width: rect.width * sx, height: rect.height * sy });
     }
-  }
-  const x = [...xs].sort((a, b) => a - b); const y = [...ys].sort((a, b) => a - b);
-  if ((x.length - 1) * (y.length - 1) > budget.remaining) { budget.exhausted = true; return; }
-  const columns = x.length - 1; const rows = y.length - 1;
-  const uncertain = new Uint8Array(columns * rows);
-  let best = largestRectangle(x, y, (row, col) => {
-    const cell = { x: x[col]!, y: y[row]!, width: x[col + 1]! - x[col]!, height: y[row + 1]! - y[row]! };
-    if (chrome.some(rect => intersectRegions(rect, cell))) { uncertain[row * columns + col] = 1; return false; }
-    return isDesignPixel(frame, cell.x + cell.width / 2, cell.y + cell.height / 2, budget);
-  });
-  // Rejoin adjacent overlay cells before refining: unrelated bbox edges must not
-  // split a valid fine-grid rectangle or add guard bands through its interior.
-  const patches: Region[] = [];
-  for (let key = 0; key < uncertain.length; key++) {
-    if (uncertain[key] !== 1) continue;
-    const stack = [key]; uncertain[key] = 2;
-    let left = columns; let right = 0; let top = rows; let bottom = 0;
-    while (stack.length) {
-      const next = stack.pop()!; const row = Math.floor(next / columns); const col = next % columns;
-      left = Math.min(left, col); right = Math.max(right, col); top = Math.min(top, row); bottom = Math.max(bottom, row);
-      const neighbors = [col > 0 ? next - 1 : -1, col < columns - 1 ? next + 1 : -1, next - columns, next + columns];
-      for (const neighbor of neighbors) if (neighbor >= 0 && neighbor < uncertain.length && uncertain[neighbor] === 1) { uncertain[neighbor] = 2; stack.push(neighbor); }
+    layers.push(layer);
+  } else return;
+  const reject = (x: number, y: number) => {
+    const [left, width] = cellAxis(x, domain.x, domain.width); const [top, height] = cellAxis(y, domain.y, domain.height);
+    if (width > 0 && height > 0) blocked.push({ x: left, y: top, width, height });
+  };
+  const probe = (layer: OwnershipLayer, x: number, y: number): boolean => {
+    // Rectangles are half-open at physical clipping limits, as DOM layout is.
+    const px = Math.min(x, clip.x + clip.width - 1e-6); const py = Math.min(y, clip.y + clip.height - 1e-6);
+    const key = `${px},${py}`;
+    let owned = layer.cache.get(key);
+    if (owned === undefined) { owned = layer.hit(px, py); layer.cache.set(key, owned); }
+    if (!owned) reject(x, y);
+    return owned;
+  };
+  const quickCheck = (layer: OwnershipLayer, rect: Region): boolean => {
+    // Find cheap counterexamples before allocating/scanning any fine frontier.
+    for (const [dx, dy] of [[0.5, 0.5], [0, 0], [1, 1], [1, 0], [0, 1], [0.5, 0], [0.5, 1], [0, 0.5], [1, 0.5]]) {
+      if (!probe(layer, rect.x + rect.width * dx!, rect.y + rect.height * dy!)) return false;
     }
-    patches.push({ x: x[left]!, y: y[top]!, width: x[right + 1]! - x[left]!, height: y[bottom + 1]! - y[top]! });
-  }
-  patches.sort((a, b) => b.width * b.height - a.width * a.height || a.y - b.y || a.x - b.x);
-  for (const cell of patches) {
-    if (cell.width <= OWNERSHIP_STEP * 2 || cell.height <= OWNERSHIP_STEP * 2) continue;
-    if (best && (cell.width - OWNERSHIP_STEP * 2) * (cell.height - OWNERSHIP_STEP * 2) < best.width * best.height) continue;
-    best = preferredRegion(best, refineRegion(frame, cell, budget));
+    return true;
+  };
+  const samples = (start: number, length: number, origin: number) => {
+    const step = OWNERSHIP_STEP / 2;
+    const first = Math.floor((start - origin) / step) + 1;
+    const last = Math.ceil((start + length - origin) / step) - 1;
+    const inside = Math.max(0, last - first + 1);
+    return { count: length ? inside + 2 : 1, at: (index: number) => index === 0 ? start : index <= inside ? origin + (first + index - 1) * step : start + length };
+  };
+  const verify = (layer: OwnershipLayer, rect: Region): boolean => {
+    const x = samples(rect.x, rect.width, domain.x); const y = samples(rect.y, rect.height, domain.y);
+    // Shared half-step vertices supply all nine probes for every precision cell.
+    // Count distinct points before scanning, without allocating an area bitmap.
+    if (x.count * y.count > budget.remaining + layer.cache.size) { budget.exhausted = true; return false; }
+    for (let row = 0; row < y.count; row++) for (let col = 0; col < x.count; col++) {
+      if (!probe(layer, x.at(col), y.at(row))) return false;
+    }
+    return true;
+  };
+  while (!budget.exhausted) {
+    const candidate = nextCandidate(domain, blocked, project, budget); if (!candidate) return;
+    let valid = true;
+    // Reject an entirely covered frame before spending work on its inner tools.
+    if (!probe(layers[0]!, candidate.x + candidate.width / 2, candidate.y + candidate.height / 2)) continue;
+    // Inner tools are local; discover their counterexamples before revisiting
+    // the many outer shell frontiers after every precision-cell refinement.
+    const work = [...layers].reverse().map(layer => ({ layer, frontiers: layer.bounds.map(bounds => frontier(candidate, bounds)).sort((a, b) => b.width * b.height - a.width * a.height || a.width + a.height - b.width - b.height) }));
+    // Counterexamples in either document precede expensive proof of either one.
+    // Otherwise each small inner-tool refinement would rescan the shell frontier.
+    for (const { layer, frontiers } of work) {
+      // Bounds are a work-discovery index only. Even disjoint layout boxes have
+      // their nearest *actual hit* frontier checked, including outside-bbox hits.
+      if (!quickCheck(layer, candidate)) { valid = false; break; }
+      for (const edge of frontiers) if (!quickCheck(layer, edge)) { valid = false; break; }
+      if (!valid || budget.exhausted) break;
+    }
+    if (valid) for (const { layer, frontiers } of work) {
+      if (layer.masked) valid = verify(layer, candidate);
+      else {
+        for (const edge of frontiers) if (!verify(layer, edge)) { valid = false; break; }
+        // Fine probes can discover masking that the cheap counterexamples missed.
+        if (valid && layer.masked) valid = verify(layer, candidate);
+      }
+      if (!valid || budget.exhausted) break;
+    }
     if (budget.exhausted) return;
+    if (valid) return project(candidate);
   }
-  return budget.exhausted ? undefined : best;
 }
 export function logicalRegion(region: Region, frame: Region, size: { width: number; height: number }): Region {
   const x = Math.max(0, Math.min(frame.width, region.x - frame.x));
