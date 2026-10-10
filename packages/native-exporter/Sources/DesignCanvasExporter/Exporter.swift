@@ -1,0 +1,161 @@
+import AppKit
+import WebKit
+import Darwin
+
+struct ExportSize: Codable, Equatable { var width: Double; var height: Double }
+struct ExportBoard: Codable { var artboardId: String; var artboardRevision: Int; var projection: String; var width: Double; var height: Double }
+struct ExportAsset: Codable { var file: String; var mimeType: String }
+struct ExportRequest: Codable {
+    var schemaVersion: Int; var taskId: String; var taskRevision: Int
+    var inputRoot: String; var outputDirectory: String; var format: String; var scale: Int
+    var timeoutMs: Int; var artboards: [ExportBoard]; var assets: [String: ExportAsset]
+}
+struct ExportFailure: Error, Codable { var code: String; var message: String; init(_ code: String, _ message: String) { self.code = code; self.message = message } }
+struct ExportResult: Codable {
+    var artboardId: String; var taskRevision: Int; var artboardRevision: Int; var destination: String
+    var logicalSize: ExportSize; var pixelSize: ExportSize; var ok: Bool; var error: ExportFailure?
+}
+struct ExportResponse: Codable { var schemaVersion = 1; var results: [ExportResult]; var error: ExportFailure? }
+
+func safeURL(_ path: String) throws -> URL {
+    guard path.hasPrefix("/"), !path.contains("\0") else { throw ExportFailure("UNSAFE_PATH", "Absolute local paths required") }
+    guard !path.split(separator: "/").contains("..") else { throw ExportFailure("UNSAFE_PATH", "Path traversal is forbidden") }
+    // Foundation may shorten /private/var to /var even after resolving symlinks.
+    let localPath = path.hasPrefix("/var/") || path.hasPrefix("/tmp/") ? "/private" + path : path
+    let url = URL(fileURLWithPath: localPath)
+    var current = URL(fileURLWithPath: "/")
+    for component in url.pathComponents.dropFirst() {
+        current.appendPathComponent(component)
+        let values = try current.resourceValues(forKeys: [.isSymbolicLinkKey])
+        guard values.isSymbolicLink != true else { throw ExportFailure("UNSAFE_PATH", "Symbolic links are forbidden: \(current.path)") }
+    }
+    return url
+}
+func inputFile(_ root: URL, _ name: String) throws -> URL {
+    guard !name.isEmpty, !name.contains("/"), !name.contains("\\"), name != ".", name != ".." else { throw ExportFailure("UNSAFE_PATH", "Input must be a direct bundle child") }
+    let url = try safeURL(root.appendingPathComponent(name).path)
+    guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { throw ExportFailure("UNSAFE_PATH", "Input must be a regular file") }
+    return url
+}
+func publish(_ data: Data, _ destination: URL) throws {
+    let parent = try safeURL(destination.deletingLastPathComponent().path)
+    let temporary = parent.appendingPathComponent(".export-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: temporary) }
+    try data.write(to: temporary, options: .withoutOverwriting)
+    let handle = try FileHandle(forWritingTo: temporary); try handle.synchronize(); try handle.close()
+    guard Darwin.link(temporary.path, destination.path) == 0 else { throw ExportFailure(errno == EEXIST ? "DESTINATION_EXISTS" : "WRITE_FAILED", "Cannot publish output without overwriting") }
+}
+
+@MainActor final class Exporter {
+    func export(_ request: ExportRequest) async -> ExportResponse {
+        var response = ExportResponse(results: [])
+        do {
+            guard request.schemaVersion == 1, UUID(uuidString: request.taskId) != nil, (0...9_007_199_254_740_991).contains(request.taskRevision),
+                  [1, 2, 3].contains(request.scale), ["png", "pdf"].contains(request.format),
+                  (1...30).contains(request.artboards.count), (100...60000).contains(request.timeoutMs),
+                  Set(request.artboards.map(\.artboardId)).count == request.artboards.count,
+                  request.artboards.allSatisfy({ $0.width.isFinite && $0.height.isFinite && $0.width > 0 && $0.height > 0 && $0.width <= Double.greatestFiniteMagnitude / 3 && $0.height <= Double.greatestFiniteMagnitude / 3 && (0...9_007_199_254_740_991).contains($0.artboardRevision) }) else { throw ExportFailure("INVALID_INPUT", "Invalid schema, scale, batch, dimensions, or timeout") }
+            let root = try safeURL(request.inputRoot), output = try safeURL(request.outputDirectory)
+            var pages: [(CGImage, ExportSize)] = []
+            for board in request.artboards {
+                let scale = request.format == "pdf" ? 2 : request.scale
+                var result = ExportResult(artboardId: board.artboardId, taskRevision: request.taskRevision, artboardRevision: board.artboardRevision, destination: output.appendingPathComponent(request.format == "pdf" ? "export.pdf" : "\(board.artboardId).png").path, logicalSize: ExportSize(width: board.width, height: board.height), pixelSize: ExportSize(width: (board.width * Double(scale)).rounded(.up), height: (board.height * Double(scale)).rounded(.up)), ok: false)
+                do {
+                    guard UUID(uuidString: board.artboardId) != nil, board.artboardRevision >= 0, board.width.isFinite, board.height.isFinite, board.width > 0, board.height > 0,
+                          result.pixelSize.width <= 32768, result.pixelSize.height <= 32768, result.pixelSize.width * result.pixelSize.height <= 100_000_000 else { throw ExportFailure("INVALID_INPUT", "Invalid artboard dimensions or identity") }
+                    guard board.projection == "\(board.artboardId).dc.html" else { throw ExportFailure("UNSAFE_PATH", "Projection identity mismatch") }
+                    let html = try Data(contentsOf: inputFile(root, board.projection))
+                    var resources: [String: (Data, String)] = ["/index.html": (html, "text/html")]
+                    for (sha, asset) in request.assets {
+                        guard sha.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+                              ["image/png", "image/jpeg", "image/gif", "image/webp", "font/woff", "font/woff2"].contains(asset.mimeType) else { throw ExportFailure("INVALID_ASSET", "Only authorized passive assets are supported") }
+                        resources["/assets/\(sha)"] = (try Data(contentsOf: inputFile(root, asset.file)), asset.mimeType)
+                    }
+                    let image = try await Renderer().render(board, scale: scale, timeoutMs: request.timeoutMs, resources: resources)
+                    guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { throw ExportFailure("PNG_FAILED", "Cannot encode PNG") }
+                    if request.format == "png" {
+                        try publish(png, URL(fileURLWithPath: result.destination))
+                    } else {
+                        guard let raster = NSBitmapImageRep(data: png)?.cgImage else { throw ExportFailure("PNG_FAILED", "Cannot decode PDF page raster") }
+                        pages.append((raster, result.logicalSize))
+                    }
+                    result.ok = true
+                } catch { result.error = error as? ExportFailure ?? ExportFailure("RENDER_FAILED", error.localizedDescription) }
+                response.results.append(result)
+            }
+            if request.format == "pdf", !pages.isEmpty {
+                do { try publish(assemblePDF(pages), output.appendingPathComponent("export.pdf")) }
+                catch { for index in response.results.indices where response.results[index].ok { response.results[index].ok = false; response.results[index].error = error as? ExportFailure ?? ExportFailure("WRITE_FAILED", error.localizedDescription) } }
+            }
+        } catch { response.error = error as? ExportFailure ?? ExportFailure("INVALID_INPUT", error.localizedDescription) }
+        return response
+    }
+}
+
+@MainActor private final class ResourceHandler: NSObject, WKURLSchemeHandler {
+    let resources: [String: (Data, String)]
+    init(_ resources: [String: (Data, String)]) { self.resources = resources }
+    func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
+        guard let url = task.request.url, url.scheme == "dc-export", url.host == "bundle", url.query == nil,
+              let (data, mime) = resources[url.path] else { task.didFailWithError(ExportFailure("BLOCKED_RESOURCE", "Resource is not authorized")); return }
+        task.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: mime == "text/html" ? "utf-8" : nil))
+        task.didReceive(data); task.didFinish()
+    }
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+}
+
+@MainActor private final class Renderer: NSObject, WKNavigationDelegate {
+    var webView: WKWebView?
+    var pending: CheckedContinuation<CGImage, Error>?
+    var timer: DispatchWorkItem?
+    var board: ExportBoard?
+    var scale = 1
+    func finish(_ result: Result<CGImage, Error>) {
+        guard let continuation = pending else { return }
+        pending = nil; timer?.cancel(); webView?.stopLoading(); webView?.navigationDelegate = nil; webView = nil
+        continuation.resume(with: result)
+    }
+    func render(_ board: ExportBoard, scale: Int, timeoutMs: Int, resources: [String: (Data, String)]) async throws -> CGImage {
+        self.board = board; self.scale = scale
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        configuration.setURLSchemeHandler(ResourceHandler(resources), forURLScheme: "dc-export")
+        let blocker = try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "DesignCanvasLocalOnly", encodedContentRuleList: "[{\"trigger\":{\"url-filter\":\".*\"},\"action\":{\"type\":\"block\"}},{\"trigger\":{\"url-filter\":\"^dc-export://bundle/\"},\"action\":{\"type\":\"ignore-previous-rules\"}},{\"trigger\":{\"url-filter\":\"^data:\"},\"action\":{\"type\":\"ignore-previous-rules\"}}]")
+        if let blocker { configuration.userContentController.add(blocker) }
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: board.width, height: board.height), configuration: configuration)
+        webView = view; view.navigationDelegate = self
+        return try await withCheckedThrowingContinuation { continuation in
+            pending = continuation
+            let timeout = DispatchWorkItem { [weak self] in self?.finish(.failure(ExportFailure("RENDER_TIMEOUT", "Artboard did not become render-ready"))) }
+            timer = timeout; DispatchQueue.main.asyncAfter(deadline: .now() + Double(timeoutMs) / 1000, execute: timeout)
+            view.load(URLRequest(url: URL(string: "dc-export://bundle/index.html")!))
+        }
+    }
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        decisionHandler(action.request.url?.absoluteString == "dc-export://bundle/index.html" && action.targetFrame?.isMainFrame == true ? .allow : .cancel)
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { finish(.failure(error)) }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { finish(.failure(error)) }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { finish(.failure(ExportFailure("WEBKIT_TERMINATED", "WebKit process terminated"))) }
+    func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
+        // App-owned isolated-world code is the only executable script. Page scripts stay disabled.
+        view.callAsyncJavaScript("await document.fonts.ready; await Promise.all(Array.from(document.images, image => image.decode())); document.documentElement.dataset.dcRenderReady = 'true'; return document.documentElement.dataset.dcRenderReady;", arguments: [:], in: nil, in: .defaultClient) { [weak self] result in
+            guard let self, self.pending != nil, let board = self.board else { return }
+            switch result {
+            case .failure(let error): self.finish(.failure(error))
+            case .success(let signal):
+                guard signal as? String == "true" else { self.finish(.failure(ExportFailure("NOT_READY", "Missing render-ready signal"))); return }
+                let config = WKSnapshotConfiguration(); config.rect = CGRect(x: 0, y: 0, width: board.width, height: board.height); config.snapshotWidth = NSNumber(value: board.width * Double(self.scale)); config.afterScreenUpdates = true
+                view.takeSnapshot(with: config) { [weak self] image, error in
+                    guard let self, self.pending != nil else { return }
+                    guard let image, let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                          let context = CGContext(data: nil, width: Int((board.width * Double(self.scale)).rounded(.up)), height: Int((board.height * Double(self.scale)).rounded(.up)), bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { self.finish(.failure(error ?? ExportFailure("SNAPSHOT_FAILED", "Cannot capture artboard"))); return }
+                    context.draw(cg, in: CGRect(x: 0, y: 0, width: context.width, height: context.height))
+                    guard let output = context.makeImage() else { self.finish(.failure(ExportFailure("SNAPSHOT_FAILED", "Cannot size snapshot"))); return }
+                    self.finish(.success(output))
+                }
+            }
+        }
+    }
+}

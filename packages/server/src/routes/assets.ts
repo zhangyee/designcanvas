@@ -3,7 +3,7 @@ import type { ProjectContext } from '@designcanvas/core';
 import { parse } from 'parse5';
 import type { DefaultTreeAdapterMap } from 'parse5';
 import { parse as parseCss, walk } from 'css-tree';
-function references(projection: string, sha: string): boolean {
+export function projectionReferencesAsset(projection: string, sha: string): boolean {
   let found = false; const url = `/assets/${sha}`;
   const css = (value: string, context: 'stylesheet' | 'declarationList') => { walk(parseCss(value, { context, parseCustomProperty: true }), node => { if (node.type === 'Url' && node.value === url) found = true; }); };
   const visit = (node: DefaultTreeAdapterMap['node']) => {
@@ -23,7 +23,7 @@ export async function authorizedAsset(project: ProjectContext, taskId: string, s
   const task = await readTask(project, taskId);
   for (const artboard of task.variants.flatMap(variant => variant.artboards)) {
     const projection = await ensureArtboardProjection(project, taskId, artboard.id);
-    if (references(projection, sha)) return getObject(openTask(project, taskId), sha);
+    if (projectionReferencesAsset(projection, sha)) return getObject(openTask(project, taskId), sha);
   }
   throw new DesignCanvasError('ASSET_NOT_FOUND', 'Asset is not referenced by the authorized task');
 }
