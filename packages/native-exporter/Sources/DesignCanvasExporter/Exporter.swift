@@ -83,11 +83,11 @@ func inputFile(_ root: URL, _ name: String) throws -> URL {
                     result.pixelSize = ExportSize(width: pixelWidth, height: pixelHeight)
                     guard board.projection == "\(board.artboardId).dc.html" else { throw ExportFailure("UNSAFE_PATH", "Projection identity mismatch") }
                     let html = try Data(contentsOf: inputFile(root, board.projection))
-                    var resources: [String: (Data, String)] = ["/index.html": (html, "text/html")]
+                    var resources: [String: ExportResource] = ["/index.html": .data(html, "text/html")]
                     for (sha, asset) in request.assets {
                         guard sha.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
                               ["image/png", "image/jpeg", "image/gif", "image/webp", "font/woff", "font/woff2"].contains(asset.mimeType) else { throw ExportFailure("INVALID_ASSET", "Only authorized passive assets are supported") }
-                        resources["/assets/\(sha)"] = (try Data(contentsOf: inputFile(root, asset.file)), asset.mimeType)
+                        resources["/assets/\(sha)"] = .file(try inputFile(root, asset.file), asset.mimeType)
                     }
                     _ = try output.validatedPath()
                     let image = try await Renderer().render(board, scale: scale, timeoutMs: request.timeoutMs, resources: resources)
@@ -150,14 +150,30 @@ func inputFile(_ root: URL, _ name: String) throws -> URL {
     }
 }
 
-@MainActor private final class ResourceHandler: NSObject, WKURLSchemeHandler {
-    let resources: [String: (Data, String)]
-    init(_ resources: [String: (Data, String)]) { self.resources = resources }
+enum ExportResource { case data(Data, String); case file(URL, String) }
+@MainActor final class ResourceHandler: NSObject, WKURLSchemeHandler {
+    let resources: [String: ExportResource]
+    init(_ resources: [String: ExportResource]) { self.resources = resources }
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
         guard let url = task.request.url, url.scheme == "dc-export", url.host == "bundle", url.query == nil,
-              let (data, mime) = resources[url.path] else { task.didFailWithError(ExportFailure("BLOCKED_RESOURCE", "Resource is not authorized")); return }
-        task.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: mime == "text/html" ? "utf-8" : nil))
-        task.didReceive(data); task.didFinish()
+              let resource = resources[url.path] else { task.didFailWithError(ExportFailure("BLOCKED_RESOURCE", "Resource is not authorized")); return }
+        do {
+            switch resource {
+            case let .data(data, mime):
+                task.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: mime == "text/html" ? "utf-8" : nil))
+                task.didReceive(data)
+            case let .file(file, mime):
+                let descriptor = Darwin.open(file.path, O_RDONLY | O_NOFOLLOW)
+                guard descriptor >= 0 else { throw ExportFailure("UNSAFE_PATH", "Cannot open authorized resource") }
+                let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+                defer { try? handle.close() }
+                var info = stat()
+                guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_uid == getuid() else { throw ExportFailure("UNSAFE_PATH", "Resource must be a regular owned file") }
+                task.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: Int(info.st_size), textEncodingName: nil))
+                while let chunk = try handle.read(upToCount: 1024 * 1024), !chunk.isEmpty { task.didReceive(chunk) }
+            }
+            task.didFinish()
+        } catch { task.didFailWithError(error) }
     }
     func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
 }
@@ -173,7 +189,7 @@ func inputFile(_ root: URL, _ name: String) throws -> URL {
         pending = nil; timer?.cancel(); webView?.stopLoading(); webView?.navigationDelegate = nil; webView = nil
         continuation.resume(with: result)
     }
-    func render(_ board: ExportBoard, scale: Int, timeoutMs: Int, resources: [String: (Data, String)]) async throws -> CGImage {
+    func render(_ board: ExportBoard, scale: Int, timeoutMs: Int, resources: [String: ExportResource]) async throws -> CGImage {
         self.board = board; self.scale = scale
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()

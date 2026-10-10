@@ -1,0 +1,97 @@
+import { chmod, mkdir, readFile, rename, symlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { expect, it } from 'vitest';
+import { openProject } from '@designcanvas/core';
+import { brief, fixture } from './cli-fixture.js';
+import { startServer, stopServer } from '../../server/src/index.js';
+
+it('returns a redacted offline diagnosis with skipped health checks and an executable helper check', async () => {
+  const f = await fixture(); await f.cli(['init']); const result = await f.cli(['doctor']);
+  expect(result.envelope, result.stdout).toMatchObject({ schemaVersion: 1, ok: true, data: { healthy: true, checks: expect.arrayContaining([{ id: 'server-health', status: 'skip', code: 'SERVER_OFFLINE', action: 'Run open to start Studio' }, expect.objectContaining({ id: 'storage', status: 'pass' }), expect.objectContaining({ id: 'exporter', status: 'pass' })]) } });
+  expect(result.exitCode).toBe(0); expect(result.stdout.trim().split('\n')).toHaveLength(1); expect(result.stderr).toBe('');
+  expect(result.stdout).not.toContain(f.project); expect(result.stdout).not.toMatch(/[a-f0-9]{64}/);
+});
+
+it('diagnoses healthy localhost runtime without exposing runtime credentials or project/design bytes', async () => {
+  const f = await fixture(); await f.cli(['init']); await f.cli(['task', 'create'], { schemaVersion: 1, name: 'private-copy-do-not-share' });
+  const project = openProject(f.project, { runtimeRoot: f.runtime }); await startServer(project);
+  try { const token = await readFile(join(f.runtime, project.projectHash, 'cli-token'), 'utf8'); const result = await f.cli(['doctor']);
+    expect(result.envelope).toMatchObject({ ok: true, data: { healthy: true, checks: expect.arrayContaining([expect.objectContaining({ id: 'server-health', status: 'pass' }), expect.objectContaining({ id: 'runtime-token', status: 'pass' }), expect.objectContaining({ id: 'runtime-descriptor', status: 'pass' })]) } });
+    for (const forbidden of [project.root, project.projectHash, token, 'private-copy-do-not-share']) expect(result.stdout + result.stderr).not.toContain(forbidden);
+  } finally { await stopServer(project); }
+});
+
+it('reports unsafe token permissions without fixing or printing the file', async () => {
+  const f = await fixture(); await f.cli(['init']); const project = openProject(f.project, { runtimeRoot: f.runtime });
+  const directory = join(f.runtime, project.projectHash); await mkdir(directory, { mode: 0o700, recursive: true });
+  await writeFile(join(directory, 'cli-token'), 'secret-token-do-not-share', { mode: 0o644 });
+  const result = await f.cli(['doctor']);
+  expect(result.envelope, result.stdout).toMatchObject({ ok: false, error: { code: 'DOCTOR_FAILED', details: { healthy: false, checks: expect.arrayContaining([expect.objectContaining({ id: 'runtime-token', status: 'fail', code: 'UNSAFE_RUNTIME_PERMISSIONS' })]) } } });
+  expect(result.stdout + result.stderr).not.toContain('secret-token-do-not-share');
+  await chmod(join(directory, 'cli-token'), 0o600);
+});
+
+it.each([{}, { schemaVersion: 1, host: '0.0.0.0', port: 1234, pid: 1234, startedAt: '2026-01-01T00:00:00Z', instanceId: 'secret-browser-token' }])('keeps malformed runtime evidence intact and redacts unsafe descriptor fields', async descriptor => {
+  const f = await fixture(); await f.cli(['init']); const project = openProject(f.project, { runtimeRoot: f.runtime });
+  const directory = join(f.runtime, project.projectHash); await mkdir(directory, { mode: 0o700, recursive: true });
+  const path = join(directory, 'server.json'); await writeFile(path, JSON.stringify({ ...descriptor, projectHash: project.projectHash, hiddenPath: f.project, privateText: 'private-copy' }), { mode: 0o600 });
+  const before = await readFile(path); const result = await f.cli(['doctor']);
+  expect(result.envelope).toMatchObject({ ok: false, error: { code: 'DOCTOR_FAILED' } }); expect(await readFile(path)).toEqual(before);
+  for (const forbidden of [f.project, project.projectHash, 'secret-browser-token', 'private-copy']) expect(result.stdout + result.stderr).not.toContain(forbidden);
+});
+
+it('reads a newer canonical schema as an upgrade-required read-only check', async () => {
+  const f = await fixture(); await f.cli(['init']); const task = await f.cli(['task', 'create'], { schemaVersion: 1, name: 'private' });
+  const path = join(f.project, '.designcanvas/tasks', task.envelope.data.taskId, 'task.json'); const value = JSON.parse(await readFile(path, 'utf8')); value.schemaVersion = 2;
+  await writeFile(path, JSON.stringify(value)); const before = await readFile(path); const result = await f.cli(['doctor']);
+  expect(result.envelope, result.stdout).toMatchObject({ ok: true, data: { checks: expect.arrayContaining([expect.objectContaining({ id: 'canonical-schema', status: 'warn', code: 'SCHEMA_TOO_NEW', readOnly: true })]) } });
+  expect(await readFile(path)).toEqual(before);
+});
+
+it('uses the strict doctor input schema', async () => {
+  const f = await fixture(); await f.cli(['init']); expect((await f.cli(['doctor'], { schemaVersion: 1, repair: true })).envelope).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+});
+it('does not echo secret or path-shaped input keys in validation diagnostics', async () => {
+  const f = await fixture(); await f.cli(['init']); const privateKey = '/private/redaction-token-do-not-share';
+  const result = await f.cli(['doctor'], { schemaVersion: 1, [privateKey]: true });
+  expect(result.envelope).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } }); expect(result.stdout + result.stderr).not.toContain(privateKey);
+});
+
+it('detects a reused or stale PID from authenticated health identity without signalling or deleting evidence', async () => {
+  const f = await fixture(); await f.cli(['init']); const project = openProject(f.project, { runtimeRoot: f.runtime }); await startServer(project);
+  const path = join(f.runtime, project.projectHash, 'server.json'); const original = await readFile(path);
+  try { const descriptor = JSON.parse(original.toString()); descriptor.pid = process.pid; descriptor.startedAt = '2000-01-01T00:00:00.000Z'; await writeFile(path, JSON.stringify(descriptor), { mode: 0o600 }); const before = await readFile(path);
+    const result = await f.cli(['doctor']); expect(result.envelope, result.stdout).toMatchObject({ ok: false, error: { code: 'DOCTOR_FAILED', details: { checks: expect.arrayContaining([expect.objectContaining({ id: 'server-health', status: 'fail', code: 'RUNTIME_IDENTITY_MISMATCH' })]) } } });
+    expect(await readFile(path)).toEqual(before); expect(process.kill(process.pid, 0)).toBe(true);
+  } finally { await writeFile(path, original, { mode: 0o600 }); await stopServer(project); }
+});
+
+it('diagnoses an uninitialized project and unsafe canonical symlinks without leaking their targets', async () => {
+  const f = await fixture(); const uninitialized = await f.cli(['doctor']); expect(uninitialized.envelope).toMatchObject({ ok: false, error: { code: 'DOCTOR_FAILED' } });
+  await f.cli(['init']); const { rename, symlink } = await import('node:fs/promises'); const moved = join(f.root, 'private-canonical'); await rename(join(f.project, '.designcanvas'), moved); await symlink(moved, join(f.project, '.designcanvas'));
+  const result = await f.cli(['doctor']); expect(result.envelope).toMatchObject({ ok: false, error: { code: 'DOCTOR_FAILED', details: { checks: expect.arrayContaining([expect.objectContaining({ id: 'storage', status: 'fail', code: 'UNSAFE_STORAGE' })]) } } }); expect(result.stdout + result.stderr).not.toContain(moved);
+});
+it('does not echo a credential-shaped unknown option in doctor diagnostics', async () => {
+  const f = await fixture(); const token = '--private-bearer-token-do-not-share';
+  const result = await f.cli(['doctor', token]);
+  expect(result.envelope).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENTS' } }); expect(result.stdout + result.stderr).not.toContain(token);
+});
+it.each(['briefObject', 'historyObject', 'snapshot'] as const)('checks retained canonical %s objects, not only active artboards', async kind => {
+  const f = await fixture(); await f.cli(['init']); const created = await f.cli(['task', 'create'], { schemaVersion: 1, name: 'Private' }); const taskId = created.envelope.data.taskId;
+  await f.cli(['brief', 'set'], { schemaVersion: 1, taskId, baseTaskRevision: 0, brief });
+  await f.cli(['snapshot', 'create'], { schemaVersion: 1, taskId, baseTaskRevision: 1, name: 'Saved' });
+  const task = join(f.project, '.designcanvas/tasks', taskId); const manifest = JSON.parse(await readFile(join(task, 'task.json'), 'utf8'));
+  const object = kind === 'snapshot' ? manifest.snapshots[0].manifestObject : manifest[kind]; const path = join(task, 'objects', object);
+  const bytes = Buffer.from('private-corrupted-design-do-not-share'); await writeFile(path, bytes);
+  const result = await f.cli(['doctor']);
+  expect(result.envelope, result.stdout).toMatchObject({ ok: false, error: { code: 'DOCTOR_FAILED', details: { checks: expect.arrayContaining([expect.objectContaining({ id: 'canonical-schema', status: 'fail', code: 'CANONICAL_SCHEMA_INVALID' })]) } } });
+  expect(await readFile(path)).toEqual(bytes); for (const forbidden of [f.project, object, bytes.toString()]) expect(result.stdout + result.stderr).not.toContain(forbidden);
+});
+it('rejects a symlinked runtime root instead of accepting private files reached through it', async () => {
+  const f = await fixture(); await f.cli(['init']); const project = openProject(f.project, { runtimeRoot: f.runtime }); const directory = join(f.runtime, project.projectHash);
+  await mkdir(directory, { mode: 0o700, recursive: true }); await writeFile(join(directory, 'cli-token'), 'a'.repeat(43), { mode: 0o600 });
+  const target = join(f.root, 'private-runtime-target'); await rename(f.runtime, target); await symlink(target, f.runtime);
+  const result = await f.cli(['doctor']);
+  expect(result.envelope).toMatchObject({ ok: false, error: { code: 'DOCTOR_FAILED', details: { checks: expect.arrayContaining([expect.objectContaining({ id: 'runtime-directory', status: 'fail', code: 'UNSAFE_RUNTIME_PERMISSIONS' }), expect.objectContaining({ id: 'runtime-token', status: 'skip' })]) } } });
+  expect(result.stdout + result.stderr).not.toContain(target);
+});

@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
-import { DesignCanvasError, openProject } from '@designcanvas/core';
+import { Readable } from 'node:stream';
+import { DesignCanvasError, encodeJsonStream, openProject } from '@designcanvas/core';
 import type { ProjectContext } from '@designcanvas/core';
 import { getRuntime, runtimeToken } from '../../server/src/index.js';
 import type { RuntimeDescriptor } from '../../server/src/index.js';
@@ -9,7 +10,8 @@ export async function internalRequest(project: ProjectContext, path: string, bod
   const descriptor = runtime ?? await getRuntime(project);
   if (!descriptor) throw new DesignCanvasError('SERVER_OFFLINE', 'Local service is not running', { retryable: true });
   try {
-    return await fetch(`http://127.0.0.1:${descriptor.port}${path}`, { method: 'POST', headers: { authorization: `Bearer ${await runtimeToken(project)}`, 'content-type': 'application/json' }, body: JSON.stringify(body), redirect: 'error' });
+    const options = { method: 'POST', headers: { authorization: `Bearer ${await runtimeToken(project)}`, 'content-type': 'application/json' }, body: Readable.toWeb(Readable.from(encodeJsonStream(body, project))) as ReadableStream<Uint8Array>, redirect: 'error', duplex: 'half' } as RequestInit & { duplex: 'half' };
+    return await fetch(`http://127.0.0.1:${descriptor.port}${path}`, options);
   } catch { throw new DesignCanvasError('SERVER_CONNECTION_LOST', 'Local service disconnected; inspect current state before retrying', { retryable: false }); }
 }
 export async function executeOnline(project: ProjectContext, command: string, input: unknown, runtime?: RuntimeDescriptor): Promise<unknown> {
@@ -20,7 +22,7 @@ export async function executeOnline(project: ProjectContext, command: string, in
   return envelope.data;
 }
 export async function execute(command: string, input: unknown, root: string): Promise<unknown> {
-  if (['init', 'open', 'status', 'stop'].includes(command) || command.startsWith('skill ')) return executeOffline(command, input, root);
+  if (['init', 'open', 'status', 'stop', 'doctor'].includes(command) || command.startsWith('skill ')) return executeOffline(command, input, root);
   let project: ProjectContext;
   try { project = openProject(root); } catch { return executeOffline(command, input, root); }
   const runtime = await getRuntime(project);

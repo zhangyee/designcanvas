@@ -1,0 +1,48 @@
+name: Alpha verification
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: alpha-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+        node: ['22.12.0', '24']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - run: npm install --global npm@11.9.0
+      - run: npm ci
+      - run: npx playwright install chromium
+      - run: npm run build:native
+      - run: npm run test:native
+      - run: npm run typecheck
+      # Global setup assembles Studio then CLI sequentially. Full tests include
+      # real security/fault/parity/performance and installed-package gates.
+      - run: npm test
+      - run: npm run e2e
+      - run: npm run check:licenses
+      - run: npm run build
+      - run: npm pack --workspace packages/cli --dry-run
+      - run: npm run verify:pack
+      # Synthetic fixture screenshots only; never traces, logs or canonical data.
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: synthetic-browser-failure-${{ matrix.os }}-${{ matrix.node }}
+          path: test-results/**/test-failed-*.png
+          if-no-files-found: ignore
+          retention-days: 7

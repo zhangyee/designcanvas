@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { readFile } from 'node:fs/promises';
 import { bodyLimit } from 'hono/body-limit';
-import { ensureArtboardProjection, projectionCsp, readTask, DesignCanvasError } from '@designcanvas/core';
+import { disposePreparedAssets, ensureArtboardProjection, MAX_JSON_INPUT_BYTES, parseJsonStream, projectionCsp, readTask, DesignCanvasError } from '@designcanvas/core';
 import type { ProjectContext } from '@designcanvas/core';
 import { successEnvelope, toEnvelope } from '../../cli/src/envelope.js';
 import { Auth, equalSecret } from './auth.js';
@@ -9,10 +9,14 @@ import type { Session } from './auth.js';
 import { Events } from './events.js';
 import { executeCommand } from './routes/tasks.js';
 import { issueOpen } from './routes/open.js';
-import { authorizedAsset, assetType } from './routes/assets.js';
+import { authorizedAsset } from './routes/assets.js';
+import { Readable } from 'node:stream';
 import { eventStream } from './routes/events.js';
 import { commands } from '../../cli/src/commands/index.js';
-export interface AppOptions { token: string; origin: () => string; stop: () => void; activity: () => void; busy: (delta: number) => void; log: (event: { command: string; durationMs: number; code: string; revision?: number }) => Promise<void>; browserTokenMs?: number; sessionMs?: number }
+import { studioAssets } from '../../cli/src/packaged-assets.js';
+import { dirname } from 'node:path';
+import { pathToFileURL } from 'node:url';
+export interface AppOptions { token: string; origin: () => string; stop: () => void; activity: () => void; busy: (delta: number) => void; log: (event: { command: string; durationMs: number; code: string; revision?: number }) => Promise<void>; healthIdentity?: () => Record<string, unknown>; browserTokenMs?: number; sessionMs?: number }
 export function createApp(project: ProjectContext, options: AppOptions) {
   const auth = new Auth(options.browserTokenMs, options.sessionMs, `dc-session-${project.projectHash}`); const events = new Events(project);
   events.subscribe(event => { void options.log({ command: 'commit', durationMs: 0, code: 'OK', revision: event.revision }); });
@@ -34,9 +38,16 @@ export function createApp(project: ProjectContext, options: AppOptions) {
     options.activity(); options.busy(1);
     try { await next(); } finally { options.busy(-1); options.activity(); }
   });
-  app.use('*', bodyLimit({ maxSize: 32 * 1024 * 1024, onError: c => c.json(toEnvelope(new DesignCanvasError('INPUT_TOO_LARGE', 'Request body exceeds limit')), 413) }));
+  const ordinaryBodyLimit = bodyLimit({ maxSize: 32 * 1024 * 1024, onError: c => c.json(toEnvelope(new DesignCanvasError('INPUT_TOO_LARGE', 'Request body exceeds limit')), 413) });
+  app.use('*', async (c, next) => {
+    if (!['/internal/command', '/commands'].includes(c.req.path)) return ordinaryBodyLimit(c, next);
+    // Hono's generic bodyLimit gathers chunked bodies. Commands use our shared
+    // bounded parser directly, so a full-quota asset is never gathered as text.
+    const length = c.req.header('content-length'); if (length && Number(length) > MAX_JSON_INPUT_BYTES) return c.json(toEnvelope(new DesignCanvasError('INPUT_TOO_LARGE', 'Request body exceeds limit')), 413);
+    return next();
+  });
   app.onError((error, c) => c.json(toEnvelope(error), error instanceof DesignCanvasError && error.code === 'FORBIDDEN' ? 403 : 400));
-  app.get('/health', c => c.json({ projectHash: project.projectHash }));
+  app.get('/health', c => c.json({ projectHash: project.projectHash, ...options.healthIdentity?.() }));
   app.post('/internal/open', async c => c.json(await issueOpen(project, auth, await c.req.json(), options.origin())));
   app.post('/internal/stop', c => { setTimeout(options.stop, 10); return c.json({ stopped: true }); });
   app.get('/open', c => {
@@ -45,16 +56,16 @@ export function createApp(project: ProjectContext, options: AppOptions) {
     return c.redirect(`/studio?taskId=${redeemed.session.taskId}`, 303);
   });
   app.get('/session', c => c.json({ csrf: c.get('session').csrf, taskId: c.get('session').taskId, projectHash: project.projectHash }));
-  const studioRoot = new URL(/* @vite-ignore */ '../../studio/dist/', import.meta.url);
+  const studioRoot = async () => pathToFileURL(dirname((await studioAssets()).path) + '/');
   app.get('/studio', async c => {
     c.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'");
-    return c.html(await readFile(new URL('index.html', studioRoot), 'utf8'));
+    return c.html(await readFile(new URL('index.html', await studioRoot()), 'utf8'));
   });
   app.get('/studio-assets/*', async c => {
     const match = /^\/studio-assets\/(assets\/[A-Za-z0-9_-]+\.(js|css|woff2|svg))$/.exec(c.req.path);
     if (!match) return c.notFound();
     try {
-      const bytes = await readFile(new URL(match[1]!, studioRoot));
+      const bytes = await readFile(new URL(match[1]!, await studioRoot()));
       const mime: Record<string, string> = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', woff2: 'font/woff2', svg: 'image/svg+xml' };
       c.header('Content-Type', mime[match[2]!]!);
       return c.body(new Uint8Array(bytes));
@@ -62,12 +73,14 @@ export function createApp(project: ProjectContext, options: AppOptions) {
   });
   for (const path of ['/internal/command', '/commands']) app.post(path, async c => {
     const start = Date.now(); let code = 'OK'; let command = 'invalid';
+    let body: unknown;
     try {
-      const body: unknown = await c.req.json();
+      async function* chunks() { const reader = c.req.raw.body?.getReader(); if (!reader) return; try { while (true) { const part = await reader.read(); if (part.done) break; yield part.value; } } finally { reader.releaseLock(); } }
+      body = await parseJsonStream(chunks(), project);
       if (body && typeof body === 'object' && 'command' in body && typeof body.command === 'string' && Object.hasOwn(commands, body.command)) command = body.command;
       return c.json(successEnvelope(await executeCommand(project, body, path === '/commands' ? c.get('session').taskId : undefined)));
     } catch (error) { const envelope = toEnvelope(error); code = envelope.error.code; return c.json(envelope, code === 'FORBIDDEN' ? 403 : 400); }
-    finally { await options.log({ command, durationMs: Date.now() - start, code }); }
+    finally { await disposePreparedAssets(body); await options.log({ command, durationMs: Date.now() - start, code }); }
   });
   app.get('/tasks/:taskId/manifest', async c => {
     if (c.req.param('taskId') !== c.get('session').taskId) return c.json({ error: 'Forbidden' }, 403);
@@ -79,9 +92,9 @@ export function createApp(project: ProjectContext, options: AppOptions) {
     return c.html(await ensureArtboardProjection(project, c.req.param('taskId'), c.req.param('artboardId')));
   });
   app.get('/assets/:sha', async c => {
-    const bytes = await authorizedAsset(project, c.get('session').taskId, c.req.param('sha'));
-    c.header('Content-Type', assetType(bytes)); c.header('Content-Security-Policy', "default-src 'none'; sandbox"); c.header('Cross-Origin-Resource-Policy', 'same-origin');
-    return c.body(new Uint8Array(bytes));
+    const asset = await authorizedAsset(project, c.get('session').taskId, c.req.param('sha'));
+    c.header('Content-Type', asset.mediaType); c.header('Content-Length', String(asset.byteLength)); c.header('Content-Security-Policy', "default-src 'none'; sandbox"); c.header('Cross-Origin-Resource-Policy', 'same-origin');
+    return c.body(Readable.toWeb(Readable.from(asset.chunks)) as ReadableStream<Uint8Array>);
   });
   app.get('/events', c => {
     if (c.req.query('taskId') !== c.get('session').taskId) return c.json({ error: 'Forbidden' }, 403);

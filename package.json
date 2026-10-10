@@ -13,6 +13,13 @@
   ],
   "scripts": {
     "build": "npm run build --workspace @designcanvas/studio && npm run build --workspace designcanvas-cli",
+    "build:native": "bash scripts/build-native-universal.sh",
+    "test:native": "swift test --package-path packages/native-exporter",
+    "check:licenses": "node scripts/check-licenses.mjs --json",
+    "verify:pack": "node scripts/verify-pack.mjs",
+    "verify:release-human": "node scripts/check-release-gates.mjs",
+    "test:security": "vitest run --project core --project server --project cli --project release",
+    "test:performance": "vitest run --project studio test/performance.test.ts --reporter=verbose",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p packages/core/tsconfig.json && tsc --noEmit -p packages/cli/tsconfig.json && tsc --noEmit -p packages/server/tsconfig.json && tsc --noEmit -p packages/studio/tsconfig.json",
     "e2e": "playwright test"

@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process';
+import { mkdtemp, open, realpath, rm, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { access, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { nativeHelper } from '../packaged-assets.js';
 import { z } from 'zod';
-import { ArtboardDocumentV1Schema, DesignCanvasError, ensureArtboardProjection, getObject, openTask, projectArtboard, readTask, UuidSchema } from '@designcanvas/core';
+import { ArtboardDocumentV1Schema, DesignCanvasError, ensureArtboardProjection, getObject, inspectObject, openTask, projectArtboard, readTask, streamObject, UuidSchema } from '@designcanvas/core';
 import type { ArtboardDocumentV1, JsonValue, ProjectContext } from '@designcanvas/core';
 import { assetType, projectionReferencesAsset } from '../../../server/src/routes/assets.js';
 import { parseInput } from '../io.js';
@@ -22,18 +22,8 @@ const Result = z.object({ artboardId: UuidSchema, taskRevision: z.number().int()
 const Response = z.object({ schemaVersion: z.literal(1), results: z.array(Result), error: Failure.optional(), manifest: z.string().optional(), manifestError: Failure.optional(), rolledBack: z.boolean() });
 type ItemResult = Omit<z.infer<typeof Result>, 'artboardRevision' | 'logicalSize' | 'pixelSize'> & { artboardRevision: number | null; logicalSize: z.infer<typeof Size> | null; pixelSize: z.infer<typeof Size> | null };
 
-async function nativeHelper(): Promise<string> {
-  if (process.platform !== 'darwin') throw new DesignCanvasError('UNSUPPORTED_PLATFORM', 'Native export requires macOS');
-  const candidates = ['../native/designcanvas-exporter', ...['../../native-exporter', '../../../native-exporter'].flatMap(root => ['release', 'debug', 'out/Products/Release', 'out/Products/Debug'].map(configuration => `${root}/.build/${configuration}/designcanvas-exporter`))];
-  for (const candidate of candidates) {
-    const path = fileURLToPath(new URL(candidate, import.meta.url));
-    try { await access(path, constants.X_OK); return path; } catch { /* Try the next packaged/development location. */ }
-  }
-  throw new DesignCanvasError('EXPORTER_UNAVAILABLE', 'Build the native exporter before exporting');
-}
-
 async function runHelper(request: unknown, count: number): Promise<z.infer<typeof Response>> {
-  const helper = await nativeHelper();
+  const helper = (await nativeHelper()).path;
   return new Promise((resolveResult, reject) => {
     const child = spawn(helper, [], { stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = ''; let stderr = ''; let settled = false;
@@ -77,10 +67,10 @@ async function exportDesign(project: ProjectContext, input: unknown, format: 'pn
         await writeFile(join(staging, `${id}.dc.html`), html, { mode: 0o600, flag: 'wx' });
         for (const match of html.matchAll(/\/assets\/([a-f0-9]{64})/g)) {
           const sha = match[1]!; if (assets[sha] || !projectionReferencesAsset(html, sha)) continue;
-          const bytes = await getObject(openTask(project, value.taskId), sha);
-          const mimeType = assetType(bytes);
+          const task = openTask(project, value.taskId); const mimeType = assetType((await inspectObject(task, sha)).head);
           if (mimeType === 'application/octet-stream') throw new DesignCanvasError('INVALID_ASSET', 'Export supports passive local images and WOFF fonts');
-          await writeFile(join(staging, sha), bytes, { mode: 0o600, flag: 'wx' });
+          const file = await open(join(staging, sha), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+          try { for await (const chunk of streamObject(task, sha)) await file.writeFile(chunk); await file.sync(); } finally { await file.close(); }
           assets[sha] = { file: sha, mimeType };
         }
         artboards.push({ artboardId: id, artboardRevision: document.artboardRevision, width: document.width, height: document.height, projection: `${id}.dc.html` });

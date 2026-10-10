@@ -1,5 +1,5 @@
 import { DesignCanvasError } from './errors.js';
-import { getObject } from './object-store.js';
+import { getObjectSize } from './object-store.js';
 import type { TaskContext } from './paths.js';
 import type { TaskManifestV1 } from './schema.js';
 
@@ -18,7 +18,7 @@ export function checkArtboardQuota(manifest: TaskManifestV1, additionalArtboards
 /** Asset references are supplied separately: arbitrary JSON/history objects are not assets. */
 export async function countAssetBytes(task: TaskContext, assetObjects: Iterable<string>): Promise<number> {
   let total = 0;
-  for (const sha of new Set(assetObjects)) total += (await getObject(task, sha)).byteLength;
+  for (const sha of new Set(assetObjects)) total += await getObjectSize(task, sha);
   count(total);
   return total;
 }

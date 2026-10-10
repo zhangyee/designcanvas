@@ -1,5 +1,6 @@
-import { readFile } from 'node:fs/promises';
-import { DesignCanvasError } from '@designcanvas/core';
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { DesignCanvasError, MAX_JSON_INPUT_BYTES, openProject, parseJsonStream } from '@designcanvas/core';
 import { z } from 'zod';
 import { successEnvelope, toEnvelope } from './envelope.js';
 
@@ -17,25 +18,18 @@ export function parseArguments(args: string[]): Arguments {
         const value = args[++index];
         if (!value || value.startsWith('--')) throw new DesignCanvasError('INVALID_ARGUMENTS', `${arg} requires a value`);
         if (arg === '--input') input = value; else projectRoot = value;
-      } else throw new DesignCanvasError('INVALID_ARGUMENTS', `Unknown option: ${arg}`);
-    } else if (arg.startsWith('-')) throw new DesignCanvasError('INVALID_ARGUMENTS', `Unknown option: ${arg}`);
+      } else throw new DesignCanvasError('INVALID_ARGUMENTS', 'Unknown option; use the documented CLI flags');
+    } else if (arg.startsWith('-')) throw new DesignCanvasError('INVALID_ARGUMENTS', 'Unknown option; use the documented CLI flags');
     else words.push(arg);
   }
   return { command: words.join(' '), json, projectRoot, ...(input === undefined ? {} : { input }) };
 }
 
-export async function readInput(path?: string): Promise<unknown> {
+export async function readInput(path?: string, options: { projectRoot?: string; command?: string } = {}): Promise<unknown> {
   if (path === undefined) return { schemaVersion: 1 };
-  let contents: string;
-  if (path === '-') {
-    const chunks: Buffer[] = []; for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
-    contents = Buffer.concat(chunks).toString('utf8');
-  } else {
-    try { contents = await readFile(path, 'utf8'); }
-    catch { throw new DesignCanvasError('INPUT_NOT_FOUND', 'Input file could not be read'); }
-  }
-  try { return JSON.parse(contents); }
-  catch { throw new DesignCanvasError('INVALID_JSON', 'Input must contain one valid JSON value'); }
+  if (path !== '-') { let size: number; try { size = (await stat(path)).size; } catch { throw new DesignCanvasError('INPUT_NOT_FOUND', 'Input file could not be read'); } if (size > MAX_JSON_INPUT_BYTES) throw new DesignCanvasError('INPUT_TOO_LARGE', 'JSON input exceeds the bounded transaction transport size'); }
+  const project = options.command === 'transaction apply' && options.projectRoot ? openProject(options.projectRoot) : undefined;
+  return parseJsonStream(path === '-' ? process.stdin : createReadStream(path, { highWaterMark: 64 * 1024 }), project);
 }
 
 export function parseInput<S extends z.ZodTypeAny>(schema: S, input: unknown): z.output<S> {

@@ -9,7 +9,7 @@ export async function executeOffline(command: string, input: unknown, projectRoo
   let project;
   try { project = openProject(projectRoot, options); }
   catch { throw new DesignCanvasError('INVALID_PROJECT', 'Project root must be an existing directory'); }
-  if (command !== 'init' && !command.startsWith('skill ')) {
+  if (!['init', 'doctor'].includes(command) && !command.startsWith('skill ')) {
     let metadata: unknown;
     try { metadata = JSON.parse((await readPrivateFile(project, join(project.dataRoot, 'project.json'))).toString()); }
     catch (error) {

@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import { DesignCanvasError } from './errors.js';
+import { isPreparedAsset } from './asset-input.js';
+import type { PreparedAsset } from './asset-input.js';
+import { MAX_BASE64_CHUNK_BYTES } from './input-limits.js';
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 export const JsonValueSchema: z.ZodType<JsonValue> = z.lazy(() => z.union([
@@ -68,6 +71,8 @@ export const VariantV1Schema = z.object({
   name: text,
   artboards: z.array(ArtboardReferenceV1Schema),
 }).strict();
+export const AssetMediaTypeV1Schema = z.enum(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'font/woff', 'font/woff2']);
+export const AssetReferenceV1Schema = z.object({ object: Sha256Schema, mediaType: AssetMediaTypeV1Schema, byteLength: z.number().int().positive().max(500_000_000) }).strict();
 export const TaskManifestV1Schema = z.object({
   schemaVersion: version,
   taskId: UuidSchema,
@@ -75,6 +80,7 @@ export const TaskManifestV1Schema = z.object({
   name: text,
   briefObject: Sha256Schema.nullable(),
   historyObject: Sha256Schema.optional(),
+  assets: z.array(AssetReferenceV1Schema).optional(),
   nextVariantNumber: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   artboardNumbers: z.record(UuidSchema, z.number().int().positive().max(Number.MAX_SAFE_INTEGER)).optional(),
   variants: z.array(VariantV1Schema),
@@ -95,6 +101,7 @@ export const TaskManifestV1Schema = z.object({
     if (artboards.some(artboard => manifest.artboardNumbers![artboard.id] === undefined)) context.addIssue({ code: z.ZodIssueCode.custom, path: ['artboardNumbers'], message: 'Every active artboard requires a stable number' });
   }
   unique(manifest.snapshots.map(snapshot => snapshot.id), ['snapshots']);
+  unique((manifest.assets ?? []).map(asset => asset.object), ['assets']);
   if (manifest.variants.some(variant => variant.number >= manifest.nextVariantNumber)) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['nextVariantNumber'], message: 'Next variant number must exceed existing numbers' });
   }
@@ -130,6 +137,8 @@ export const TransactionOperationV1Schema = z.union([z.object({
   path: z.array(text).min(1),
   value: JsonValueSchema,
 }).strict(),
+  z.object({ type: z.literal('asset.import'), encoding: z.literal('base64'), mediaType: AssetMediaTypeV1Schema, data: z.union([z.custom<PreparedAsset>(isPreparedAsset), z.string().min(1).max(MAX_BASE64_CHUNK_BYTES), z.array(z.string().min(1).max(MAX_BASE64_CHUNK_BYTES)).min(1).max(500_000_000)]) }).strict(),
+  z.object({ type: z.literal('asset.release'), object: Sha256Schema }).strict(),
   z.object({ type: z.literal('task.rename'), name: text }).strict(),
   z.object({ type: z.literal('brief.set'), brief: BriefV1Schema }).strict(),
   z.object({ type: z.literal('variant.create'), variantId: UuidSchema, name: text.optional(), artboards: z.array(ArtboardDocumentV1Schema) }).strict(),

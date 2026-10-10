@@ -3,11 +3,14 @@ import { join } from 'node:path';
 import { DesignCanvasError } from './errors.js';
 import { atomicWrite, jsonBytes } from './fsync.js';
 import { withTaskLock } from './lock.js';
-import { getObject, putObject } from './object-store.js';
+import { getObject, putObject, putPreparedObject } from './object-store.js';
 import { openTask, privateDirectory } from './paths.js';
 import type { TaskContext } from './paths.js';
 import type { ProjectContext } from './project.js';
-import { checkArtboardQuota } from './quotas.js';
+import { checkArtboardQuota, checkAssetQuota } from './quotas.js';
+import { reachableAssetBytes, validateAssetFile } from './assets.js';
+import { assetSinkFactory, disposePreparedAssets, isPreparedAsset, preparedAssetInfo } from './asset-input.js';
+import { ASSET_QUOTA_BYTES, MAX_BASE64_CHUNK_BYTES } from './input-limits.js';
 import { ArtboardDocumentV1Schema, RevisionHistoryV1Schema, TransactionV1Schema, parseWritableManifest } from './schema.js';
 import type { ArtboardDocumentV1, JsonValue, SnapshotV1, TaskManifestV1, TransactionV1 } from './schema.js';
 import { readTask } from './tasks.js';
@@ -21,6 +24,7 @@ export interface CommitResult {
   changedArtboards: string[];
   /** Detached creation results captured from the committed manifest while holding the task lock. */
   createdVariants?: TaskManifestV1['variants'];
+  importedAssets?: NonNullable<TaskManifestV1['assets']>;
 }
 export type CommitFault = 'after-object-write' | 'before-manifest-rename' | 'after-manifest-rename';
 export interface TransactionOptions {
@@ -144,8 +148,21 @@ async function snapshot(task: TaskContext, current: TaskManifestV1, kind: 'autom
   return { schemaVersion: 1, id, taskRevision: current.taskRevision, manifestObject, kind, pinned: false, createdAt: new Date().toISOString(), ...(name === undefined ? {} : { name }) };
 }
 export async function applyTransaction(project: ProjectContext, input: TransactionV1, options: TransactionOptions = {}): Promise<CommitResult> {
-  const transaction = TransactionV1Schema.parse(input);
-  return withTaskLock(project, transaction.taskId, async () => {
+  let transaction: TransactionV1;
+  try { transaction = TransactionV1Schema.parse(input); } catch (error) { await disposePreparedAssets(input); throw error; }
+  try {
+  // Direct TypeScript callers bypass the streaming parser. Preflight aggregate
+  // lengths before creating any sink or decoding a raw chunk.
+  let inputBytes = 0;
+  for (const operation of transaction.operations) if (operation.type === 'asset.import') {
+    if (isPreparedAsset(operation.data)) inputBytes += preparedAssetInfo(operation.data, project).byteLength;
+    else for (const chunk of typeof operation.data === 'string' ? [operation.data] : operation.data) {
+      if (!chunk.length || chunk.length % 4 || chunk.length > MAX_BASE64_CHUNK_BYTES) throw new DesignCanvasError('INVALID_ASSET_ENCODING', 'Use bounded canonical base64 chunks');
+      inputBytes += chunk.length / 4 * 3 - (chunk.endsWith('==') ? 2 : chunk.endsWith('=') ? 1 : 0);
+    }
+    if (inputBytes > ASSET_QUOTA_BYTES) throw new DesignCanvasError('ASSET_QUOTA_EXCEEDED', 'One transaction can decode at most 500 MB');
+  }
+  return await withTaskLock(project, transaction.taskId, async () => {
     const task = openTask(project, transaction.taskId);
     const current = await readTask(project, transaction.taskId);
     const history = await loadHistory(task, current);
@@ -156,6 +173,8 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
     const documents = new Map<string, ArtboardDocumentV1>();
     const changed = new Set<string>();
     const structural = new Set<string>();
+    const importedAssets: NonNullable<TaskManifestV1['assets']> = [];
+    let factory: Awaited<ReturnType<typeof assetSinkFactory>> | undefined;
     const refs = () => next.variants.flatMap(variant => variant.artboards);
     const numberArtboards = () => {
       next.artboardNumbers ??= {};
@@ -196,6 +215,20 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
     if (transaction.operations.some(operation => operation.type === 'snapshot.restore') && transaction.operations.length !== 1) throw new DesignCanvasError('INVALID_TRANSACTION', 'Snapshot restore must be a standalone transaction');
     for (const operation of transaction.operations) {
       switch (operation.type) {
+        case 'asset.import': {
+          if (!isPreparedAsset(operation.data)) {
+            factory ??= await assetSinkFactory(project); const sink = factory();
+            try { for (const data of typeof operation.data === 'string' ? [operation.data] : operation.data) sink.append(data); operation.data = sink.finish(); } catch (error) { await sink.dispose(); throw error; }
+          }
+          const info = preparedAssetInfo(operation.data, project);
+          await validateAssetFile(info.file, operation.mediaType);
+          const object = await putPreparedObject(task, operation.data);
+          const reference = { object, mediaType: operation.mediaType, byteLength: info.byteLength };
+          next.assets ??= []; if (!next.assets.some(asset => asset.object === object)) next.assets.push(reference);
+          importedAssets.push(reference); break;
+        }
+        case 'asset.release':
+          next.assets = (next.assets ?? []).filter(asset => asset.object !== operation.object); break;
         case 'task.rename':
           if (!operation.name.trim()) throw new DesignCanvasError('INVALID_TASK_NAME', 'Task name must not be empty');
           next.name = operation.name; break;
@@ -291,6 +324,7 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
     }
     if (automatic) next.snapshots.push(await snapshot(task, current, 'automatic'));
     next.snapshots = trimSnapshots(next.snapshots);
+    checkAssetQuota(await reachableAssetBytes(task, next, documents), 0);
     for (const id of changed) {
       const ref = refs().find(reference => reference.id === id);
       if (!ref) continue;
@@ -311,6 +345,7 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
     const result: CommitResult = {
       taskId: transaction.taskId, revision, changedArtboards: [...changed],
       ...(createdIds.size === 0 ? {} : { createdVariants: structuredClone(next.variants.filter(variant => createdIds.has(variant.id))) }),
+      ...(importedAssets.length ? { importedAssets: structuredClone(importedAssets) } : {}),
     };
     const fail = async (point: CommitFault) => {
       await options.onCommitPhase?.(point);
@@ -321,5 +356,5 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
     publishCommit(project, { taskId: result.taskId, revision, changedArtboards: result.changedArtboards });
     await fail('after-manifest-rename');
     return result;
-  });
+  }); } finally { await disposePreparedAssets(transaction); }
 }

@@ -1,6 +1,7 @@
 export default [
-  { test: { name: 'studio', include: ['packages/studio/test/**/*.test.{ts,tsx}'], environment: 'jsdom', setupFiles: ['packages/studio/test/setup.ts'] } },
-  { test: { name: 'server', include: ['packages/server/test/**/*.test.ts'], environment: 'node', globalSetup: ['packages/studio/test/build.ts'] } },
+  { test: { name: 'studio', include: ['packages/studio/test/**/*.test.{ts,tsx}', 'test/performance.test.ts'], environment: 'jsdom', setupFiles: ['packages/studio/test/setup.ts'] } },
+  { test: { name: 'server', include: ['packages/server/test/**/*.test.ts'], environment: 'node' } },
   { test: { name: 'core', include: ['packages/core/test/**/*.test.ts'], environment: 'node' } },
-  { test: { name: 'cli', include: ['packages/cli/test/**/*.test.ts', 'packages/skill/test/**/*.test.ts'], environment: 'node', globalSetup: ['packages/cli/test/build.ts'] } },
+  { test: { name: 'cli', include: ['packages/cli/test/**/*.test.ts', 'packages/skill/test/**/*.test.ts'], environment: 'node' } },
+  { test: { name: 'release', include: ['test/package-smoke.test.ts', 'test/security.test.ts', 'test/native.test.ts', 'test/licenses.test.ts', 'test/release-human.test.ts'], environment: 'node' } },
 ];

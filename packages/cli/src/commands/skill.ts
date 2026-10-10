@@ -9,6 +9,7 @@ import type { ProjectContext } from '@designcanvas/core';
 import { parseInput } from '../io.js';
 import { CommandInput } from './schema.js';
 import type { Command } from './index.js';
+import { managedSkill } from '../packaged-assets.js';
 
 const files = ['SKILL.md', 'references/brief-template.md', 'references/cli-contract.md', 'scripts/workflow.mjs'];
 const marker = '.designcanvas-managed.json';
@@ -122,8 +123,7 @@ async function recover(parent: string) {
 }
 
 async function bundledSource(): Promise<string> {
-  const bundled = fileURLToPath(new URL('./managed', import.meta.url));
-  return await exists(bundled) ? bundled : fileURLToPath(new URL('../../../skill/managed', import.meta.url));
+  return (await managedSkill()).path;
 }
 async function workspaceSource(): Promise<string> {
   // The bundled CLI's sibling workspace; deliberately unavailable in a normal npm install.

@@ -4,7 +4,7 @@ Use `designcanvas-cli <command> --project <project-root> --json --input <file|->
 
 | Command | Input beyond schemaVersion |
 | --- | --- |
-| `init`, `task list`, `status`, `stop` | none |
+| `init`, `task list`, `status`, `stop`, `doctor` | none |
 | `task create` | `name` |
 | `task show`, `brief show`, `variant list`, `artboard list`, `snapshot list` | `taskId` |
 | `brief set` | `taskId`, `baseTaskRevision`, `brief` (see brief template) |
@@ -22,7 +22,9 @@ Use `designcanvas-cli <command> --project <project-root> --json --input <file|->
 
 An HTML artboard contains `name`, `semanticSlot`, `width`, `height`, `html`, and optional `id`. Provide static local content and exact dimensions from the confirmed brief. `task create` returns `data.taskId` and `data.taskRevision`; `variant create` returns `data.id`; transaction commits and `artboard create` return `data.revision`. Read `task show` when a command does not return a revision. Never assume revision increments across mixed operations.
 
-`transaction apply` uses versioned operations, for example `{ "type": "node.patch", "artboardId": "UUID", "nodeId": "UUID", "path": ["style", "color"], "value": "#333333" }`. Read the published versioned schema before constructing other operations. This CLI currently has no standalone binary-asset import operation: use existing task-local asset references, and report the limitation if the task needs a new binary import. Never invent a command or substitute direct file writes for an unsupported operation. On `REVISION_CONFLICT` or `STALE_TARGET`, read current minimal context and resolve the conflict; never silently force or retarget a write. On `PARTIAL_FAILURE`, inspect `error.details.results`; successes persist, retry only failures using the current revision.
+`transaction apply` uses versioned operations, for example `{ "type": "node.patch", "artboardId": "UUID", "nodeId": "UUID", "path": ["style", "color"], "value": "#333333" }`. Binary import is an operation in that same transaction: `{ "type": "asset.import", "encoding": "base64", "mediaType": "image/png", "data": "CANONICAL_PADDED_BASE64" }`. Accepted declared types are PNG, JPEG, GIF, WebP, WOFF and WOFF2; the CLI validates actual passive container bytes. `data` may instead be a flat array of independent canonical base64 chunks, each at most 32 MiB encoded, so a full-size asset never requires one large string. Stream large JSON inputs from a file or stdin; do not assemble a huge string in an agent tool. One transaction's decoded input is bounded by the 500,000,000-byte total task quota; this is not a smaller per-file or online quota. No file paths, internal prepared handles, SVG/HTML, remote URLs or executables are accepted. The committed result contains `data.importedAssets:[{object,mediaType,byteLength}]`. Reference that returned ID as `/assets/<object>` in an artboard's passive image/CSS/font URL. Ownership retains unused imports until `{ "type": "asset.release", "object": "SHA256" }`; current artboard or retained snapshot references still retain and count the unique binary bytes after release. Restore restores ownership; deduplication counts the bytes once. Never write the object store directly or invent an `asset import` top-level command.
+
+Read the published versioned schema before constructing other operations. On `REVISION_CONFLICT` or `STALE_TARGET`, read current minimal context and resolve the conflict; never silently force or retarget a write. On `PARTIAL_FAILURE`, inspect `error.details.results`; successes persist, retry only failures using the current revision. `doctor` is read-only and returns redacted checks: `skip` is not `pass`.
 
 `open` returns an IAB URL: open it in the current Codex conversation. It does not launch an external browser. Do not persist browser tokens or annotation bodies. Exports support PNG 1×/2×/3× and PDF, using the current task/artboard revisions.
 

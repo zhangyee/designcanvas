@@ -3,11 +3,12 @@ import { chmod, lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createAdaptorServer } from '@hono/node-server';
 import type { Server } from 'node:http';
-import { DesignCanvasError, isFsError, withTaskLock } from '@designcanvas/core';
+import { DesignCanvasError, isFsError, readProcessIdentities, withTaskLock } from '@designcanvas/core';
+import type { ProcessIdentity } from '@designcanvas/core';
 import type { ProjectContext } from '@designcanvas/core';
 import { secret } from './auth.js';
 import { createApp } from './app.js';
-export interface RuntimeDescriptor { schemaVersion: 1; host: '127.0.0.1'; port: number; pid: number; startedAt: string; projectHash: string; instanceId: string }
+export interface RuntimeDescriptor { schemaVersion: 1; host: '127.0.0.1'; port: number; pid: number; startedAt: string; projectHash: string; instanceId: string; processIdentity?: ProcessIdentity }
 export interface ServerOptions { idleMs?: number; browserTokenMs?: number; sessionMs?: number; logMaxBytes?: number }
 // Lock identity is reserved for runtime lifecycle, never a canonical task.
 const runtimeLock = '00000000-0000-4000-8000-000000000000';
@@ -33,8 +34,8 @@ async function inspect(project: ProjectContext): Promise<RuntimeDescriptor | nul
     const value = JSON.parse(await privateRead(join(runtimeDirectory(project), 'server.json'))) as RuntimeDescriptor;
     if (value.schemaVersion !== 1 || value.host !== '127.0.0.1' || !Number.isInteger(value.port) || value.port <= 0 || value.port > 65535 || value.projectHash !== project.projectHash || typeof value.instanceId !== 'string') throw new Error('Invalid runtime');
     const response = await fetch(`http://127.0.0.1:${value.port}/health`, { headers: { authorization: `Bearer ${await runtimeToken(project)}` }, signal: AbortSignal.timeout(750), redirect: 'error' });
-    const health = await response.json() as { projectHash?: string };
-    if (!response.ok || health.projectHash !== project.projectHash) throw new Error('Unhealthy');
+    const health = await response.json() as { projectHash?: string; pid?: number; instanceId?: string; startedAt?: string };
+    if (!response.ok || health.projectHash !== project.projectHash || health.pid !== value.pid || health.instanceId !== value.instanceId || health.startedAt !== value.startedAt) throw new Error('Unhealthy');
     return value;
   } catch (error) {
     if (error instanceof DesignCanvasError) throw error;
@@ -66,12 +67,14 @@ export async function startServer(project: ProjectContext, options: ServerOption
       }).catch(() => { /* Logging must never change the outcome of a committed command. */ });
       return logQueue;
     };
-    const { app, dispose } = createApp(project, { ...options, token, origin: () => origin, stop: () => { void close(); }, activity: () => { active = Date.now(); }, busy: delta => { requests += delta; }, log });
+    const instanceId = secret(); const startedAt = new Date().toISOString(); const processIdentity = (await readProcessIdentities([process.pid])).get(process.pid);
+    if (!processIdentity) throw new DesignCanvasError('RUNTIME_IDENTITY_UNAVAILABLE', 'Cannot establish the local server process identity');
+    const { app, dispose } = createApp(project, { ...options, token, origin: () => origin, stop: () => { void close(); }, activity: () => { active = Date.now(); }, busy: delta => { requests += delta; }, log, healthIdentity: () => ({ pid: process.pid, instanceId, startedAt, processIdentity }) });
     const server = createAdaptorServer({ fetch: app.fetch }) as Server;
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
     const address = server.address(); if (!address || typeof address === 'string') throw new Error('Invalid server address');
     origin = `http://127.0.0.1:${address.port}`;
-    const descriptor: RuntimeDescriptor = { schemaVersion: 1, host: '127.0.0.1', port: address.port, pid: process.pid, startedAt: new Date().toISOString(), projectHash: project.projectHash, instanceId: secret() };
+    const descriptor: RuntimeDescriptor = { schemaVersion: 1, host: '127.0.0.1', port: address.port, pid: process.pid, startedAt, projectHash: project.projectHash, instanceId, processIdentity };
     const idleMs = options.idleMs ?? 30 * 60_000;
     const timer = setInterval(() => { if (requests === 0 && Date.now() - active >= idleMs) void close(); }, Math.min(idleMs, 30_000)); timer.unref();
     const close = (): Promise<void> => closing ??= (async () => {

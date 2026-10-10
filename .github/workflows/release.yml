@@ -1,0 +1,111 @@
+name: Audited Alpha publish
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: alpha-release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build-audit:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      DESIGNCANVAS_TEST_PREBUILT: '1'
+      RELEASE_TAG: ${{ github.ref_name }}
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
+      filename: ${{ steps.pack.outputs.filename }}
+      sha256: ${{ steps.audit.outputs.sha256 }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm install --global npm@11.9.0
+      - run: npm ci
+      - run: npx playwright install chromium
+      - run: npm run test:native
+      - run: npm run build:native
+      - run: npm run typecheck
+      - run: npm run check:licenses
+      # Build exactly once. Test setups require prebuilt artifacts thereafter.
+      - run: npm run build
+      - run: npm pack --workspace packages/cli --dry-run
+      - name: Create the single release tarball
+        id: pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p 'JSON.parse(require("fs").readFileSync("packages/cli/package.json")).version')"
+          test "$RELEASE_TAG" = "v$version"
+          artifact_dir="$(mktemp -d "$RUNNER_TEMP/designcanvas-release.XXXXXX")"
+          npm pack --workspace packages/cli --ignore-scripts --json --pack-destination "$artifact_dir" > "$artifact_dir/pack.json"
+          filename="$(node -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1])); if(p.length!==1)process.exit(1); process.stdout.write(p[0].filename)' "$artifact_dir/pack.json")"
+          printf 'DESIGNCANVAS_PACK_TARBALL=%s/%s\nALPHA_ARTIFACT_DIR=%s\n' "$artifact_dir" "$filename" "$artifact_dir" >> "$GITHUB_ENV"
+          printf 'filename=%s\nversion=%s\n' "$filename" "$version" >> "$GITHUB_OUTPUT"
+      # Full-suite package smoke uses the exact tarball above, not another pack.
+      - run: npm test
+      - run: npm run e2e
+      - name: Audit and smoke the identical artifact
+        id: audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/verify-pack.mjs --tarball "$DESIGNCANVAS_PACK_TARBALL" > "$ALPHA_ARTIFACT_DIR/audit.json"
+          sha256="$(node -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1])); if(!p.ok)process.exit(1); process.stdout.write(p.tarballSha256)' "$ALPHA_ARTIFACT_DIR/audit.json")"
+          printf 'sha256=%s\n' "$sha256" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        id: upload
+        with:
+          name: audited-alpha-${{ github.ref_name }}
+          path: |
+            ${{ env.DESIGNCANVAS_PACK_TARBALL }}
+            ${{ env.ALPHA_ARTIFACT_DIR }}/audit.json
+          if-no-files-found: error
+          retention-days: 30
+  publish:
+    needs: build-audit
+    runs-on: macos-15
+    timeout-minutes: 10
+    # Required human reviewers + v* tag-only rules MUST be configured. Reviewer
+    # downloads the audited tarball, compares its SHA and confirms real IAB and
+    # physical Intel evidence. The UNRUN receipt also blocks an unprotected job.
+    environment: alpha-release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      RELEASE_VERSION: ${{ needs.build-audit.outputs.version }}
+      RELEASE_FILENAME: ${{ needs.build-audit.outputs.filename }}
+      RELEASE_SHA256: ${{ needs.build-audit.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - run: npm install --global npm@11.9.0
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.build-audit.outputs.artifact-id }}
+          path: ${{ runner.temp }}/designcanvas-publish
+      - name: Enforce human gates and artifact identity without rebuilding
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/check-release-gates.mjs --version "$RELEASE_VERSION"
+          node --input-type=module -e 'import{readFileSync}from"node:fs";import{createHash}from"node:crypto";import{join}from"node:path";const p=JSON.parse(readFileSync(join(process.env.RUNNER_TEMP,"designcanvas-publish/audit.json")));const b=readFileSync(join(process.env.RUNNER_TEMP,"designcanvas-publish",process.env.RELEASE_FILENAME));const h=createHash("sha256").update(b).digest("hex");if(!p.ok||h!==process.env.RELEASE_SHA256||h!==p.tarballSha256)process.exit(1)'
+      - name: OIDC Trusted Publishing with provenance — the same tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          env -u NODE_AUTH_TOKEN -u NPM_TOKEN npm publish "$RUNNER_TEMP/designcanvas-publish/$RELEASE_FILENAME" --ignore-scripts --provenance --access public --tag alpha

@@ -1,0 +1,100 @@
+import { createHash } from 'node:crypto';
+import { readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { resolve } from 'node:path';
+import { expect, it } from 'vitest';
+import { collectGarbage, getObject, openProject, openTask } from '@designcanvas/core';
+import { startServer, stopServer } from '../../server/src/index.js';
+import { fixture } from './cli-fixture.js';
+import { assetOperation, paddedPng, png, woffFont } from '../../../test/fixtures/assets.js';
+
+it('imports real PNG and font bytes through the offline/online CLI and serves only artboard-referenced assets', async () => {
+  const f = await fixture(); await f.cli(['init']);
+  const created = await f.cli(['task', 'create'], { schemaVersion: 1, name: 'Assets' });
+  const taskId = created.envelope.data.taskId;
+  const imported = await f.cli(['transaction', 'apply'], { schemaVersion: 1, taskId, baseTaskRevision: 0, operations: [assetOperation()] });
+  const image = createHash('sha256').update(png).digest('hex');
+  expect(imported.envelope, imported.stdout).toMatchObject({ ok: true, data: { revision: 1, importedAssets: [{ object: image, mediaType: 'image/png', byteLength: png.length }] } });
+  const project = openProject(f.project, { runtimeRoot: f.runtime });
+  expect((await collectGarbage(project, taskId)).removedObjects).not.toContain(image);
+  expect(await getObject(openTask(project, taskId), image)).toEqual(png);
+  await startServer(project);
+  try {
+    const fontBytes = await woffFont(); const font = createHash('sha256').update(fontBytes).digest('hex');
+    const importedFont = await f.cli(['transaction', 'apply'], { schemaVersion: 1, taskId, baseTaskRevision: 1, operations: [assetOperation(fontBytes, 'font/woff')] });
+    expect(importedFont.envelope, importedFont.stdout).toMatchObject({ ok: true, data: { revision: 2, importedAssets: [{ object: font, mediaType: 'font/woff', byteLength: fontBytes.length }] } });
+    const open = await f.cli(['open'], { schemaVersion: 1, taskId }); const url = new URL(open.envelope.data.url);
+    const response = await fetch(url, { redirect: 'manual' }); const cookie = response.headers.get('set-cookie')!.split(';')[0]!;
+    expect((await fetch(url.origin + '/assets/' + image, { headers: { cookie } })).status).toBe(400);
+    const variant = await f.cli(['variant', 'create'], { schemaVersion: 1, taskId, baseTaskRevision: 2 });
+    const board = await f.cli(['artboard', 'create'], { schemaVersion: 1, taskId, baseTaskRevision: 3, variantId: variant.envelope.data.id, artboards: [{ name: 'Local', semanticSlot: 'assets', width: 80, height: 60, html: '<style>@font-face{font-family:Local;src:url(/assets/' + font + ')}body{font-family:Local}</style><img width="80" height="60" src="/assets/' + image + '"><p>Local font</p>' }] });
+    expect(board.envelope, board.stdout).toMatchObject({ ok: true });
+    const asset = await fetch(url.origin + '/assets/' + image, { headers: { cookie } });
+    expect(asset.status).toBe(200); expect(asset.headers.get('content-type')).toBe('image/png'); expect(Buffer.from(await asset.arrayBuffer())).toEqual(png);
+    const localFont = await fetch(url.origin + '/assets/' + font, { headers: { cookie } }); expect(localFont.status).toBe(200); expect(localFont.headers.get('content-type')).toBe('font/woff');
+    const exported = await f.cli(['export', 'png'], { schemaVersion: 1, taskId, outputDirectory: join(f.root, 'exports') });
+    expect(exported.envelope, exported.stdout).toMatchObject({ ok: true, data: { results: [{ ok: true, pixelSize: { width: 80, height: 60 } }] } });
+    const boardId = board.envelope.data.results[0].data.artboardId;
+    const output = await readFile(join(f.root, 'exports', boardId + '.png')); expect(output.readUInt32BE(16)).toBe(80);
+    const stale = await f.cli(['transaction', 'apply'], { schemaVersion: 1, taskId, baseTaskRevision: 1, operations: [assetOperation()] }); expect(stale.envelope).toMatchObject({ ok: false, error: { code: 'REVISION_CONFLICT' } });
+    const dedupe = await f.cli(['transaction', 'apply'], { schemaVersion: 1, taskId, baseTaskRevision: 4, operations: [assetOperation()] });
+    expect(dedupe.envelope).toMatchObject({ ok: true, data: { revision: 5, importedAssets: [{ object: image }] } });
+    expect((await readdir(join(f.project, '.designcanvas/tasks', taskId, 'objects'))).filter(id => id === image)).toHaveLength(1);
+    expect(imported.stdout.trim().split('\n')).toHaveLength(1);
+  } finally { await stopServer(project); }
+}, 60000);
+
+it.each([
+  { ...assetOperation(), data: '../private.png', path: '/private.png' },
+  { ...assetOperation(), data: 'AA=A' },
+  { ...assetOperation(), data: 'a===' },
+  { ...assetOperation(), data: 'AB==' },
+  { ...assetOperation(), data: png.toString('base64') + '\n' },
+  { ...assetOperation(), mediaType: 'image/jpeg' },
+  assetOperation(Buffer.from('<svg onload="alert(1)"></svg>'), 'image/svg+xml'),
+  assetOperation(Buffer.from('<html><script>alert(1)</script></html>')),
+  assetOperation(Buffer.concat([png, Buffer.from('<script>active()</script>')])),
+])('rejects unsafe encoded/media input atomically: %j', async operation => {
+  const f = await fixture(); await f.cli(['init']); const created = await f.cli(['task', 'create'], { schemaVersion: 1, name: 'Reject' });
+  const taskId = created.envelope.data.taskId; const manifest = join(f.project, '.designcanvas/tasks', taskId, 'task.json'); const before = await readFile(manifest);
+  const result = await f.cli(['transaction', 'apply'], { schemaVersion: 1, taskId, baseTaskRevision: 0, operations: [operation] });
+  expect(result.envelope).toMatchObject({ ok: false }); expect(result.exitCode).toBe(1); expect(await readFile(manifest)).toEqual(before);
+});
+
+it('imports a chunked real PNG larger than the previous HTTP cap without a new asset quota', async () => {
+  const f = await fixture(); await f.cli(['init']); const created = await f.cli(['task', 'create'], { schemaVersion: 1, name: 'Large chunks' }); const taskId = created.envelope.data.taskId;
+  const project = openProject(f.project, { runtimeRoot: f.runtime }); const bytes = paddedPng(26_000_000, 42); const sha = createHash('sha256').update(bytes).digest('hex');
+  const data = [bytes.subarray(0, 13_000_000).toString('base64'), bytes.subarray(13_000_000).toString('base64')];
+  await startServer(project);
+  try { const result = await f.cli(['transaction', 'apply'], { schemaVersion: 1, taskId, baseTaskRevision: 0, operations: [{ ...assetOperation(), data }] }, true);
+    expect(result.envelope, result.stdout).toMatchObject({ ok: true, data: { importedAssets: [{ object: sha, byteLength: 26_000_000 }] } }); expect(createHash('sha256').update(await getObject(openTask(project, taskId), sha)).digest('hex')).toBe(sha);
+  } finally { await stopServer(project); }
+}, 60000);
+
+it.each([
+  '{"schemaVersion":1,"taskId":"bad","baseTaskRevision":0,"operations":[{"type":"asset.import","encoding":"base64","mediaType":"image/png","data":{"path":"/private/token"}}]}',
+  '{"schemaVersion":1,"__proto__":{"polluted":true}}',
+  '{"schemaVersion":1}{"schemaVersion":1}',
+  '{"schemaVersion":1,"data":' + '['.repeat(200) + '0' + ']'.repeat(200) + '}',
+])('rejects parser structure/path/depth abuse without retaining staged bytes', async contents => {
+  const f = await fixture(); await f.cli(['init']); const input = join(f.root, 'invalid.json'); const { writeFile } = await import('node:fs/promises'); await writeFile(input, contents);
+  // Pass a raw file to the real bin, rather than JSON.stringifying away the malformed input.
+  const result = await f.cli(['transaction', 'apply', '--input', input]);
+  expect(result.exitCode).toBe(1); expect(result.envelope.ok).toBe(false);
+  expect((await readdir(join(f.project, '.designcanvas'))).filter(name => name.startsWith('.asset-import-'))).toEqual([]);
+});
+it('recovers a real killed CLI import process without exposing or committing partial staging', async () => {
+  const f = await fixture(); await f.cli(['init']); const taskId = (await f.cli(['task', 'create'], { schemaVersion: 1, name: 'Interrupted' })).envelope.data.taskId;
+  const project = openProject(f.project, { runtimeRoot: f.runtime });
+  const child = spawn(process.execPath, [resolve('packages/cli/dist/bin.js'), 'transaction', 'apply', '--json', '--input', '-'], { cwd: f.project, env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: f.runtime }, stdio: ['pipe', 'pipe', 'pipe'] });
+  child.stdin.write('{"schemaVersion":1,"taskId":' + JSON.stringify(taskId) + ',"baseTaskRevision":0,"operations":[{"type":"asset.import","encoding":"base64","mediaType":"image/png","data":[' + JSON.stringify(png.toString('base64')) + ',');
+  try {
+    let staged = false; for (let n = 0; n < 200; n++) { staged = (await readdir(project.dataRoot)).some(name => name.startsWith('.asset-import-')); if (staged) break; await new Promise(done => setTimeout(done, 10)); }
+    expect(staged).toBe(true); const closed = once(child, 'close'); child.kill('SIGKILL'); await closed;
+    expect((await f.cli(['task', 'show'], { schemaVersion: 1, taskId })).envelope.data.taskRevision).toBe(0);
+    await collectGarbage(project, taskId); expect((await readdir(project.dataRoot)).filter(name => name.startsWith('.asset-import-'))).toEqual([]);
+    expect(await readdir(join(openTask(project, taskId).root, 'objects'))).toEqual([]);
+  } finally { if (child.exitCode === null && child.signalCode === null) { const closed = once(child, 'close'); child.kill('SIGKILL'); await closed; } }
+});

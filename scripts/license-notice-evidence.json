@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "notice": "THIRD_PARTY_NOTICES",
+  "noticeSha256": "174e38215e7ff0f5c43ea192e83ea9d9a78be4d6131bdb78b6fab0e6d9306737",
+  "packages": [
+    {
+      "name": "croact",
+      "version": "1.0.4",
+      "license": "MIT",
+      "additionalLicenses": [
+        "ISC"
+      ],
+      "evidence": {
+        "file": "dist/croact.esm.js",
+        "sha256": "bf0189e9d2931dec791625e6fef231a713825cb82989291a6a283bbb69a3dbf6"
+      }
+    },
+    {
+      "name": "croact-css-styled",
+      "version": "1.1.9",
+      "license": "MIT",
+      "additionalLicenses": [
+        "ISC"
+      ],
+      "evidence": {
+        "file": "dist/styled.esm.js",
+        "sha256": "77e8a017765dfc9fe7e676724da462508ebf71b279a46bf17a5265219e614edc"
+      }
+    },
+    {
+      "name": "css-styled",
+      "version": "1.0.8",
+      "license": "MIT",
+      "additionalLicenses": [],
+      "evidence": {
+        "file": "dist/styled.esm.js",
+        "sha256": "102fd35845496211fd537704d894ca0e1a609bd25eaa52df6f81fe97cf8e0f78"
+      }
+    },
+    {
+      "name": "keycon",
+      "version": "1.4.0",
+      "license": "MIT",
+      "additionalLicenses": [
+        "ISC"
+      ],
+      "evidence": {
+        "file": "dist/keycon.esm.js",
+        "sha256": "8595e2404ce92cc76a4862ec7ea4bfec31c65384fe71b20e910da8105e7207e1"
+      }
+    }
+  ]
+}

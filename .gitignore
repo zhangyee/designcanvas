@@ -27,3 +27,6 @@ test-results/
 # Native build output
 .build/
 DerivedData/
+.native/
+packages/cli/LICENSE
+*.tgz
