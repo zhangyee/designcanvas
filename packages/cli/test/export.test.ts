@@ -1,8 +1,9 @@
-import { readFile, writeFile, mkdir, realpath, symlink, readdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, realpath, symlink, readdir, chmod } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { existsSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { exportFixture } from './fixtures/export-artboards.js';
@@ -31,6 +32,24 @@ it('reports ordered partial output and preserves successful files', async () => 
   const result = await f.cli(['export', 'png'], { schemaVersion: 1, taskId: f.taskId, outputDirectory });
   expect(result.envelope).toMatchObject({ ok: false, error: { code: 'PARTIAL_FAILURE', details: { results: [{ ok: false }, { ok: true }] } } });
   expect((await readFile(join(outputDirectory, `${f.boards[1].id}.png`))).length).toBeGreaterThan(100);
+}, 30000);
+
+it('reports the native rollback outcome after output permissions change during a batch', async () => {
+  const f = await exportFixture(); const outputDirectory = join(f.root, 'rollback');
+  const exporting = f.cli(['export', 'png'], { schemaVersion: 1, taskId: f.taskId, outputDirectory });
+  let changed = false;
+  for (let attempt = 0; attempt < 5000; attempt++) {
+    if (existsSync(join(outputDirectory, `${f.boards[0].id}.png`))) {
+      await chmod(outputDirectory, 0o777); changed = true; break;
+    }
+    await delay(1);
+  }
+  const result = await exporting;
+  expect(changed).toBe(true);
+  expect(result.envelope, result.stdout).toMatchObject({ ok: false, error: { code: 'UNSAFE_PATH', details: { rolledBack: true, results: [{ artboardId: f.boards[0].id, ok: false, destination: '' }, { artboardId: f.boards[1].id, ok: false, destination: '' }] } } });
+  expect(result.envelope.error.details.manifest).toBeUndefined();
+  expect(await readdir(outputDirectory)).toEqual([]);
+  expect(result.stdout.trim().split('\n')).toHaveLength(1);
 }, 30000);
 
 it('rejects invalid scale without creating exports', async () => {

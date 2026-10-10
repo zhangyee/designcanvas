@@ -15,7 +15,6 @@ struct ExportRequest: Codable {
 struct ExportFailure: Error, Codable {
     var code: String; var message: String
     init(_ code: String, _ message: String) { self.code = code; self.message = message }
-    var invalidatesOutput: Bool { ["OUTPUT_DIRECTORY_MOVED", "OUTPUT_SOURCE_CHANGED"].contains(code) }
 }
 struct ExportResult: Codable {
     var artboardId: String; var taskRevision: Int; var artboardRevision: Int?; var destination: String
@@ -24,6 +23,7 @@ struct ExportResult: Codable {
 struct ExportResponse: Codable {
     var schemaVersion = 1; var results: [ExportResult]; var error: ExportFailure?
     var manifest: String? = nil; var manifestError: ExportFailure? = nil
+    var rolledBack = false
 }
 struct ExportManifest: Codable {
     var schemaVersion = 1; var taskId: String; var taskRevision: Int; var format: String; var scale: Int
@@ -100,7 +100,7 @@ func inputFile(_ root: URL, _ name: String) throws -> URL {
                     }
                     result.ok = true
                 } catch {
-                    if let failure = error as? ExportFailure, failure.invalidatesOutput { throw failure }
+                    if output.rolledBack { throw error }
                     result.error = error as? ExportFailure ?? ExportFailure("RENDER_FAILED", error.localizedDescription)
                 }
                 response.results.append(result)
@@ -108,7 +108,7 @@ func inputFile(_ root: URL, _ name: String) throws -> URL {
             if request.format == "pdf", !pages.isEmpty {
                 do { try output.publish(assemblePDF(pages), named: "export.pdf") }
                 catch {
-                    if let failure = error as? ExportFailure, failure.invalidatesOutput { throw failure }
+                    if output.rolledBack { throw error }
                     for index in response.results.indices where response.results[index].ok { response.results[index].ok = false; response.results[index].error = error as? ExportFailure ?? ExportFailure("WRITE_FAILED", error.localizedDescription) }
                 }
             }
@@ -129,14 +129,13 @@ func inputFile(_ root: URL, _ name: String) throws -> URL {
                 var data = try encoder.encode(manifest); data.append(10)
                 try output.publish(data, named: "manifest.json")
             } catch {
-                if let failure = error as? ExportFailure, failure.invalidatesOutput { throw failure }
+                if output.rolledBack { throw error }
                 response.manifestError = ExportFailure("MANIFEST_WRITE_FAILED", "Export files were retained but the manifest could not be published")
             }
             _ = try output.finish()
         } catch {
             let failure = error as? ExportFailure ?? ExportFailure("INVALID_INPUT", error.localizedDescription)
-            if failure.invalidatesOutput {
-                destination?.rollback()
+            if destination?.rolledBack == true {
                 var results = request.artboards.map { board in
                     ExportResult(artboardId: board.artboardId, taskRevision: request.taskRevision, artboardRevision: board.artboardRevision, destination: "", logicalSize: board.width.isFinite && board.height.isFinite ? ExportSize(width: board.width, height: board.height) : nil, pixelSize: nil, ok: false, error: failure)
                 } + (request.preparationResults ?? []).map { item in
@@ -144,6 +143,7 @@ func inputFile(_ root: URL, _ name: String) throws -> URL {
                 }
                 if let order = request.artboardOrder { results = order.compactMap { id in results.first(where: { $0.artboardId == id }) } }
                 response = ExportResponse(results: results, error: failure)
+                response.rolledBack = true
             } else { response.error = failure }
         }
         return response

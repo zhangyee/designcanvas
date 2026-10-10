@@ -19,7 +19,7 @@ const Result = z.object({ artboardId: UuidSchema, taskRevision: z.number().int()
   if (result.ok && (!result.logicalSize || !result.pixelSize || result.error)) context.addIssue({ code: z.ZodIssueCode.custom, message: 'Successful exports require finite sizes and no error' });
   if (!result.ok && !result.error) context.addIssue({ code: z.ZodIssueCode.custom, message: 'Failed exports require an error' });
 });
-const Response = z.object({ schemaVersion: z.literal(1), results: z.array(Result), error: Failure.optional(), manifest: z.string().optional(), manifestError: Failure.optional() });
+const Response = z.object({ schemaVersion: z.literal(1), results: z.array(Result), error: Failure.optional(), manifest: z.string().optional(), manifestError: Failure.optional(), rolledBack: z.boolean() });
 type ItemResult = Omit<z.infer<typeof Result>, 'artboardRevision' | 'logicalSize' | 'pixelSize'> & { artboardRevision: number | null; logicalSize: z.infer<typeof Size> | null; pixelSize: z.infer<typeof Size> | null };
 
 async function nativeHelper(): Promise<string> {
@@ -101,7 +101,7 @@ async function exportDesign(project: ProjectContext, input: unknown, format: 'pn
     const results = response.results.map(rendered => {
       return { ...rendered, artboardRevision: rendered.artboardRevision ?? null, logicalSize: rendered.logicalSize ?? null, pixelSize: rendered.pixelSize ?? null };
     });
-    const report = { schemaVersion: 1, taskId: value.taskId, taskRevision: manifest.taskRevision, format, scale: format === 'pdf' ? 2 : value.scale, results, manifest: response.manifest, ...(response.manifestError ? { manifestError: response.manifestError } : {}) };
+    const report = { schemaVersion: 1, taskId: value.taskId, taskRevision: manifest.taskRevision, format, scale: format === 'pdf' ? 2 : value.scale, results, manifest: response.manifest, rolledBack: response.rolledBack, ...(response.manifestError ? { manifestError: response.manifestError } : {}) };
     if (report.manifestError || report.results.some(result => !result.ok)) throw new DesignCanvasError('PARTIAL_FAILURE', 'Some export outputs could not be written; successful files were retained', { details: report as unknown as JsonValue });
     return report;
   } finally { await rm(staging, { recursive: true, force: true }); }

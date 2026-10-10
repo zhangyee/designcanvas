@@ -38,6 +38,9 @@ import PDFKit
         let response = await Exporter().export(request(root, boards: [first, broken, last]))
         XCTAssertNil(response.error)
         XCTAssertEqual(response.results.map(\.ok), [true, false, true])
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(response)) as? [String: Any])
+        XCTAssertEqual(json["rolledBack"] as? Bool, false)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(response.manifest)))
         let repeated = await Exporter().export(request(root, boards: [first]))
         XCTAssertFalse(try XCTUnwrap(repeated.results.first).ok)
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("\(last.artboardId).png").path))
@@ -71,6 +74,33 @@ import PDFKit
         XCTAssertNil(response.manifest)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: moved.path), [])
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: canonical.path), ["moved-output"])
+    }
+    func testPermissionChangeDuringRenderingRollsBackEverySuccessAndReportsTheOutcome() async throws {
+        let root = try fixture(), boards = try [board(root), board(root), board(root)]
+        var input = request(root, boards: boards)
+        let output = root.appendingPathComponent("output")
+        input.outputDirectory = output.path
+        let changer = Task { @MainActor in
+            for _ in 0..<5000 {
+                if FileManager.default.fileExists(atPath: output.appendingPathComponent("\(boards[0].artboardId).png").path) {
+                    try fileSystemCommand("/bin/chmod", ["0777", output.path])
+                    return true
+                }
+                try await Task.sleep(nanoseconds: 1_000_000)
+            }
+            return false
+        }
+        let response = await Exporter().export(input)
+        let didChange = try await changer.value
+        XCTAssertTrue(didChange)
+        XCTAssertEqual(response.error?.code, "UNSAFE_PATH")
+        XCTAssertEqual(response.results.map(\.ok), [false, false, false])
+        XCTAssertEqual(response.results.map(\.artboardId), boards.map(\.artboardId))
+        XCTAssertTrue(response.results.allSatisfy { $0.destination.isEmpty && $0.error?.code == "UNSAFE_PATH" && $0.taskRevision == 3 && $0.artboardRevision == 2 })
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(response)) as? [String: Any])
+        XCTAssertEqual(json["rolledBack"] as? Bool, true)
+        XCTAssertNil(response.manifest)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: output.path), [])
     }
     func testPDFMixedLogicalPages() async throws {
         let root = try fixture()

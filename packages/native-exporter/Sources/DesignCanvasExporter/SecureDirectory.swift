@@ -1,6 +1,7 @@
 import Foundation
 import Darwin
 import CryptoKit
+import CMembership
 
 private struct FileIdentity: Equatable {
     let device: dev_t
@@ -24,14 +25,72 @@ private final class Descriptor {
         guard fcntl(value, F_GETPATH, &buffer) == 0 else { throw ExportFailure("OUTPUT_DIRECTORY_MOVED", "Output directory is no longer at its original path") }
         return String(cString: buffer)
     }
+    func validateACL(requireEmpty: Bool = false) throws {
+        guard let acl = acl_get_fd_np(value, ACL_TYPE_EXTENDED) else {
+            // Darwin uses ENOENT when this valid, held inode has no extended ACL.
+            if errno == ENOENT { return }
+            throw ExportFailure("UNSAFE_PATH", "Cannot inspect filesystem ACL")
+        }
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        guard acl_valid(acl) == 0 else { throw ExportFailure("UNSAFE_PATH", "Invalid filesystem ACL") }
+        let readPermissions = [ACL_READ_DATA, ACL_EXECUTE, ACL_READ_ATTRIBUTES, ACL_READ_EXTATTRIBUTES, ACL_READ_SECURITY, ACL_SYNCHRONIZE]
+            .reduce(acl_permset_mask_t(0)) { $0 | acl_permset_mask_t($1.rawValue) }
+        var entryID = Int32(ACL_FIRST_ENTRY.rawValue)
+        while true {
+            var entry: acl_entry_t?
+            if acl_get_entry(acl, entryID, &entry) != 0 {
+                // Darwin returns EINVAL at the end of a valid ACL (including an
+                // empty ACL), unlike the POSIX/Linux success/end convention.
+                guard errno == EINVAL else { throw ExportFailure("UNSAFE_PATH", "Cannot enumerate filesystem ACL") }
+                return
+            }
+            entryID = Int32(ACL_NEXT_ENTRY.rawValue)
+            guard let entry, !requireEmpty else { throw ExportFailure("UNSAFE_PATH", "Private export object retained an inherited ACL") }
+            var tag = ACL_UNDEFINED_TAG
+            guard acl_get_tag_type(entry, &tag) == 0 else { throw ExportFailure("UNSAFE_PATH", "Cannot inspect ACL entry") }
+            // DENY entries do not grant authority; home/system deny-delete
+            // entries are compatible with a trusted output ancestry.
+            if tag == ACL_EXTENDED_DENY { continue }
+            var permissions: acl_permset_mask_t = 0
+            guard tag == ACL_EXTENDED_ALLOW, acl_get_permset_mask_np(entry, &permissions) == 0 else { throw ExportFailure("UNSAFE_PATH", "Cannot inspect ACL permissions") }
+            if permissions & ~readPermissions == 0 { continue }
+            guard let qualifier = acl_get_qualifier(entry) else { throw ExportFailure("UNSAFE_PATH", "Cannot inspect ACL principal") }
+            defer { acl_free(qualifier) }
+            var principal: id_t = 0, kind: Int32 = 0
+            // Groups (including staff/everyone), unknown principals and other
+            // users are untrusted. Check even inherit-only ALLOW entries: their
+            // mutation rights can become effective on newly created children.
+            guard mbr_uuid_to_id(qualifier.assumingMemoryBound(to: UInt8.self), &principal, &kind) == 0,
+                  kind == ID_TYPE_UID, principal == 0 || principal == geteuid() else {
+                throw ExportFailure("UNSAFE_PATH", "Filesystem ACL grants mutation rights to an untrusted principal")
+            }
+        }
+    }
+    func clearInheritedACL() throws {
+        guard let empty = acl_init(0) else { throw ExportFailure("UNSAFE_PATH", "Cannot allocate a private ACL") }
+        defer { acl_free(UnsafeMutableRawPointer(empty)) }
+        guard acl_set_fd_np(value, empty, ACL_TYPE_EXTENDED) == 0 else { throw ExportFailure("UNSAFE_PATH", "Cannot clear inherited export ACL") }
+        try validateACL(requireEmpty: true)
+    }
+    func validatePrivate(_ type: mode_t, mode: mode_t) throws {
+        let info = try info()
+        guard info.st_mode & S_IFMT == type, info.st_uid == geteuid(), info.st_mode & 0o777 == mode else {
+            throw ExportFailure("OUTPUT_SOURCE_CHANGED", "Publication source must remain private")
+        }
+        try validateACL()
+    }
+}
+private func childIdentity(_ parent: Int32, _ name: String) throws -> FileIdentity {
+    var info = stat()
+    guard fstatat(parent, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw ExportFailure("UNSAFE_PATH", "Cannot inspect a created filesystem entry") }
+    return FileIdentity(info)
 }
 private func matches(_ parent: Int32, _ name: String, _ identity: FileIdentity) -> Bool {
     var info = stat()
     return fstatat(parent, name, &info, AT_SYMLINK_NOFOLLOW) == 0 && FileIdentity(info) == identity
 }
 private func digest(_ file: Descriptor) throws -> SHA256.Digest {
-    let info = try file.info()
-    guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid() else { throw ExportFailure("OUTPUT_SOURCE_CHANGED", "Publication source is not an owned regular file") }
+    try file.validatePrivate(S_IFREG, mode: 0o600)
     var hash = SHA256(), offset: off_t = 0, buffer = [UInt8](repeating: 0, count: 65536)
     while true {
         let count = pread(file.value, &buffer, buffer.count, offset)
@@ -65,12 +124,15 @@ final class SecureDirectory {
     private let canonical: SecureDirectory?
     private let parent: SecureDirectory?
     private var published: [PublishedFile] = []
+    private var rollbackFailure: ExportFailure?
+    var rolledBack: Bool { rollbackFailure != nil }
 
-    private init(descriptor: Int32, canonical: SecureDirectory?, parent: SecureDirectory? = nil) throws {
-        let handle = try Descriptor(descriptor), info = try handle.info()
+    private init(handle: Descriptor, canonical: SecureDirectory?, parent: SecureDirectory? = nil) throws {
+        let info = try handle.info()
         let identity = FileIdentity(info)
         guard identity != canonical?.identity else { throw ExportFailure("UNSAFE_PATH", "Export destination enters canonical storage") }
         try Self.validatePermissions(info)
+        try handle.validateACL()
         self.handle = handle; self.identity = identity; self.canonical = canonical; self.parent = parent
         displayPath = try handle.path()
     }
@@ -87,7 +149,7 @@ final class SecureDirectory {
         let local = path == "/var" || path == "/tmp" || path.hasPrefix("/var/") || path.hasPrefix("/tmp/") ? "/private" + path : path
         let components = local.split(separator: "/").map(String.init)
         guard !components.contains("..") else { throw ExportFailure("UNSAFE_PATH", "Path traversal is forbidden") }
-        var current = try SecureDirectory(descriptor: Darwin.open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC), canonical: canonical)
+        var current = try SecureDirectory(handle: Descriptor(Darwin.open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)), canonical: canonical)
         for component in components where component != "." { current = try current.descend(component, create: create) }
         if canonical != nil { _ = try current.validatedPath() }
         return current
@@ -96,39 +158,63 @@ final class SecureDirectory {
         guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\0") else { throw ExportFailure("UNSAFE_PATH", "A single child name is required") }
     }
     private func checkAncestry() throws {
+        if let rollbackFailure { throw rollbackFailure }
         try parent?.checkAncestry()
         guard try handle.path() == displayPath else { throw ExportFailure("OUTPUT_DIRECTORY_MOVED", "Output directory moved during export") }
         try Self.validatePermissions(handle.info())
+        try handle.validateACL()
     }
     func validatedPath() throws -> String {
-        do {
+        try validating {
             try checkAncestry()
             guard try handle.info().st_uid == geteuid() else { throw ExportFailure("UNSAFE_PATH", "Output directory must belong to the current user") }
             return displayPath
-        } catch { rollback(); throw error }
+        }
     }
     func finish() throws -> String {
-        do {
+        try validating {
             _ = try validatedPath()
             for item in published { try item.verify(in: descriptor) }
             return try validatedPath()
-        } catch { rollback(); throw error }
+        }
     }
-    func rollback() {
+    /// Integrity checks abort the batch regardless of the underlying error code.
+    /// Ordinary rendering failures and no-clobber conflicts never enter here.
+    fileprivate func validating<T>(_ operation: () throws -> T) throws -> T {
+        if let rollbackFailure { throw rollbackFailure }
+        do { return try operation() } catch { throw rollback(error) }
+    }
+    private func rollback(_ error: Error) -> ExportFailure {
+        let failure = rollbackFailure ?? (error as? ExportFailure) ?? ExportFailure("WRITE_FAILED", error.localizedDescription)
+        rollbackFailure = failure
         for item in published where matches(descriptor, item.name, item.identity) { unlinkat(descriptor, item.name, 0) }
         published.removeAll()
         _ = fsync(descriptor)
+        return failure
     }
     func descend(_ name: String, create: Bool = false) throws -> SecureDirectory {
         try Self.validateName(name)
-        try checkAncestry()
+        try validating { try checkAncestry() }
         let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
         var child = openat(descriptor, name, flags)
+        var created: FileIdentity?
         if child < 0 && errno == ENOENT && create {
-            guard mkdirat(descriptor, name, 0o700) == 0 || errno == EEXIST else { throw ExportFailure("WRITE_FAILED", "Cannot create output directory") }
+            if mkdirat(descriptor, name, 0o700) == 0 { created = try childIdentity(descriptor, name) }
+            else if errno != EEXIST { throw ExportFailure("WRITE_FAILED", "Cannot create output directory") }
             child = openat(descriptor, name, flags)
         }
-        return try SecureDirectory(descriptor: child, canonical: canonical, parent: self)
+        do {
+            let handle = try Descriptor(child)
+            if let created {
+                guard FileIdentity(try handle.info()) == created else { throw ExportFailure("OUTPUT_SOURCE_CHANGED", "Created output directory changed") }
+                try handle.clearInheritedACL()
+                try handle.validatePrivate(S_IFDIR, mode: 0o700)
+            }
+            return try SecureDirectory(handle: handle, canonical: canonical, parent: self)
+        } catch {
+            if let created, matches(descriptor, name, created) { unlinkat(descriptor, name, AT_REMOVEDIR) }
+            throw rollback(error)
+        }
     }
     func prepare(_ data: Data, named name: String) throws -> AtomicPublication {
         try Self.validateName(name)
@@ -137,6 +223,16 @@ final class SecureDirectory {
     }
     func publish(_ data: Data, named name: String) throws { try prepare(data, named: name).commit() }
     fileprivate func record(_ file: PublishedFile) { published.append(file) }
+}
+
+private func removePrivateStaging(_ staging: Descriptor, identity: FileIdentity) {
+    // The held directory belongs exclusively to this source. Child unlink never
+    // follows a replaced symlink. Resolve its parent from the fd even after a move.
+    unlinkat(staging.value, "payload", 0)
+    if let path = try? staging.path(), let parent = try? Descriptor(openat(staging.value, "..", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) {
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        if matches(parent.value, name, identity) { unlinkat(parent.value, name, AT_REMOVEDIR) }
+    }
 }
 
 /// Each source is inside a private 0700 directory; both directory and source fds
@@ -156,14 +252,31 @@ final class AtomicPublication {
     fileprivate init(directory: SecureDirectory, data: Data, destination: String) throws {
         let stagingName = ".export-\(UUID().uuidString)"
         guard mkdirat(directory.descriptor, stagingName, 0o700) == 0 else { throw ExportFailure("WRITE_FAILED", "Cannot create private export staging") }
-        let staging = try Descriptor(openat(directory.descriptor, stagingName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC))
-        let info = try staging.info()
-        guard info.st_uid == geteuid(), info.st_mode & 0o777 == 0o700 else { throw ExportFailure("OUTPUT_SOURCE_CHANGED", "Staging must be private") }
-        let source: Descriptor
-        do { source = try Descriptor(openat(staging.value, "payload", O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)) }
-        catch { unlinkat(directory.descriptor, stagingName, AT_REMOVEDIR); throw error }
-        self.directory = directory; self.staging = staging; self.stagingName = stagingName; stagingIdentity = FileIdentity(info)
-        self.source = source; sourceIdentity = FileIdentity(try source.info()); hash = SHA256.hash(data: data); self.destination = destination
+        let created = try directory.validating { try childIdentity(directory.descriptor, stagingName) }
+        var acquiredStaging: Descriptor?
+        let staging: Descriptor, source: Descriptor
+        let createdSource: FileIdentity
+        do {
+            staging = try directory.validating { try Descriptor(openat(directory.descriptor, stagingName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) }
+            acquiredStaging = staging
+            try directory.validating {
+                guard FileIdentity(try staging.info()) == created else { throw ExportFailure("OUTPUT_SOURCE_CHANGED", "Created staging directory changed") }
+                try staging.clearInheritedACL()
+                try staging.validatePrivate(S_IFDIR, mode: 0o700)
+            }
+            source = try Descriptor(openat(staging.value, "payload", O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600))
+            createdSource = try directory.validating {
+                try source.clearInheritedACL()
+                try source.validatePrivate(S_IFREG, mode: 0o600)
+                return FileIdentity(try source.info())
+            }
+        } catch {
+            if let staging = acquiredStaging, let info = try? staging.info(), FileIdentity(info) == created { removePrivateStaging(staging, identity: created) }
+            if matches(directory.descriptor, stagingName, created) { unlinkat(directory.descriptor, stagingName, AT_REMOVEDIR) }
+            throw error
+        }
+        self.directory = directory; self.staging = staging; self.stagingName = stagingName; stagingIdentity = created
+        self.source = source; sourceIdentity = createdSource; hash = SHA256.hash(data: data); self.destination = destination
         do {
             try data.withUnsafeBytes { buffer in
                 var offset = 0
@@ -180,30 +293,24 @@ final class AtomicPublication {
     deinit { cleanup() }
     private func cleanup() {
         guard !cleaned else { return }; cleaned = true
-        // The staging directory was created exclusively for this source. Unlinking
-        // its child never follows an injected symlink and cannot touch its target.
-        unlinkat(staging.value, "payload", 0)
-        if let path = try? staging.path(), let parent = try? Descriptor(openat(staging.value, "..", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) {
-            let name = URL(fileURLWithPath: path).lastPathComponent
-            if matches(parent.value, name, stagingIdentity) { unlinkat(parent.value, name, AT_REMOVEDIR) }
-        }
+        removePrivateStaging(staging, identity: stagingIdentity)
     }
     func commit() throws {
         guard !attempted else { throw ExportFailure("WRITE_FAILED", "Publication already attempted") }; attempted = true
         defer { cleanup() }
-        do {
-            _ = try directory.validatedPath()
+        _ = try directory.validatedPath()
+        try directory.validating {
+            try staging.validatePrivate(S_IFDIR, mode: 0o700)
             guard matches(directory.descriptor, stagingName, stagingIdentity), matches(staging.value, "payload", sourceIdentity),
                   try digest(source) == hash else { throw ExportFailure("OUTPUT_SOURCE_CHANGED", "Publication source identity or content changed") }
-            guard linkat(staging.value, "payload", directory.descriptor, destination, 0) == 0 else { throw ExportFailure(errno == EEXIST ? "DESTINATION_EXISTS" : "WRITE_FAILED", "Cannot publish output without overwriting") }
-            let item = PublishedFile(name: destination, file: source, identity: sourceIdentity, hash: hash)
-            directory.record(item)
+        }
+        guard linkat(staging.value, "payload", directory.descriptor, destination, 0) == 0 else { throw ExportFailure(errno == EEXIST ? "DESTINATION_EXISTS" : "WRITE_FAILED", "Cannot publish output without overwriting") }
+        let item = PublishedFile(name: destination, file: source, identity: sourceIdentity, hash: hash)
+        directory.record(item)
+        try directory.validating {
             try item.verify(in: directory.descriptor)
             _ = try directory.validatedPath()
             guard fsync(directory.descriptor) == 0 else { throw ExportFailure("WRITE_FAILED", "Cannot sync export directory") }
-        } catch {
-            if let failure = error as? ExportFailure, ["OUTPUT_DIRECTORY_MOVED", "OUTPUT_SOURCE_CHANGED"].contains(failure.code) { directory.rollback() }
-            throw error
         }
     }
 }

@@ -133,11 +133,13 @@ final class SecureDirectoryTests: XCTestCase {
         try handle.write(contentsOf: Data("changed".utf8)); try handle.close()
         XCTAssertThrowsError(try pending.commit())
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("board.png").path))
-        try output.publish(Data("manifest".utf8), named: "manifest.json")
+        // An aborted batch is terminal; a subsequent export opens a new capability.
+        let nextBatch = try SecureDirectory.open(root.path, excluding: SecureDirectory.open(canonical.path))
+        try nextBatch.publish(Data("manifest".utf8), named: "manifest.json")
         let moved = try swap(root, to: canonical)
         // Same-uid directory relocation is outside prevention guarantees, but a
         // final validation must detect it and remove this batch's own publication.
-        XCTAssertThrowsError(try output.finish()) { error in
+        XCTAssertThrowsError(try nextBatch.finish()) { error in
             XCTAssertEqual((error as? ExportFailure)?.code, "OUTPUT_DIRECTORY_MOVED")
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: moved.appendingPathComponent("manifest.json").path))
@@ -172,5 +174,99 @@ final class SecureDirectoryTests: XCTestCase {
         XCTAssertEqual(try output.finish(), path.path)
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: output.displayPath).appendingPathComponent("board.png")), Data("png".utf8))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: path.path), ["board.png"])
+    }
+    func testRejectsUntrustedMutationACLsBeforeCreatingOutput() throws {
+        let (root, canonical) = try fixture()
+        let forbidden = try SecureDirectory.open(canonical.path)
+        let entries = [
+            "everyone allow read,write,execute,delete,delete_child,file_inherit,directory_inherit",
+            "everyone allow append", "everyone allow delete", "everyone allow delete_child",
+            "everyone allow writeattr", "everyone allow writeextattr", "everyone allow writesecurity", "everyone allow chown",
+            "everyone allow write,file_inherit,directory_inherit,only_inherit",
+            "group:staff allow write", "user:nobody allow write"
+        ]
+        for (index, entry) in entries.enumerated() {
+            let parent = root.appendingPathComponent("acl-\(index)")
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false)
+            XCTAssertEqual(chmod(parent.path, 0o755), 0)
+            try fileSystemCommand("/bin/chmod", ["+a", entry, parent.path])
+            let listing = try fileSystemCommand("/bin/ls", ["-lde", parent.path])
+            XCTAssertTrue(listing.contains("0: ") && listing.contains("allow"), listing)
+            XCTAssertEqual((try FileManager.default.attributesOfItem(atPath: parent.path)[.posixPermissions] as? NSNumber)?.intValue, 0o755)
+            XCTAssertThrowsError(try SecureDirectory.open(parent.appendingPathComponent("output").path, create: true, excluding: forbidden), entry) { error in
+                XCTAssertEqual((error as? ExportFailure)?.code, "UNSAFE_PATH")
+            }
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: parent.path), [], entry)
+        }
+    }
+    func testAllowsDenyAndTrustedACLsButClearsInheritedACLsOnPrivateObjects() throws {
+        let (root, canonical) = try fixture()
+        let parent = root.appendingPathComponent("safe-acl")
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false)
+        try fileSystemCommand("/bin/chmod", ["+a", "everyone deny delete", parent.path])
+        defer { _ = try? fileSystemCommand("/bin/chmod", ["-N", parent.path]) }
+        for entry in ["everyone allow read,execute,file_inherit,directory_inherit", "user:\(NSUserName()) allow write,append,delete,file_inherit,directory_inherit", "user:root allow write,file_inherit,directory_inherit"] {
+            try fileSystemCommand("/bin/chmod", ["+a", entry, parent.path])
+        }
+        let outputPath = parent.appendingPathComponent("output")
+        let output = try SecureDirectory.open(outputPath.path, create: true, excluding: SecureDirectory.open(canonical.path))
+        XCTAssertFalse(try fileSystemCommand("/bin/ls", ["-lde", outputPath.path]).contains("0: "))
+        // Existing safe ACLs remain intact; a fresh publication must still strip
+        // inheritance on its own staging/source objects.
+        try fileSystemCommand("/bin/chmod", ["+a", "everyone allow read,execute,file_inherit,directory_inherit", outputPath.path])
+        let pending = try output.prepare(Data("trusted".utf8), named: "board.png")
+        let staging = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: outputPath, includingPropertiesForKeys: nil).first)
+        for item in [staging, staging.appendingPathComponent("payload")] {
+            let listing = try fileSystemCommand("/bin/ls", ["-lde", item.path])
+            XCTAssertFalse(listing.contains("0: "), listing)
+        }
+        try pending.commit()
+        _ = try output.finish()
+        XCTAssertEqual(try Data(contentsOf: outputPath.appendingPathComponent("board.png")), Data("trusted".utf8))
+        XCTAssertFalse(try fileSystemCommand("/bin/ls", ["-le", outputPath.appendingPathComponent("board.png").path]).contains("0: "))
+        XCTAssertTrue(try fileSystemCommand("/bin/ls", ["-lde", parent.path]).contains("deny delete"))
+    }
+    func testMutationACLAddedAfterOpenIsRejectedAtEveryPublicationBoundary() throws {
+        for boundary in ["prepare", "commit", "finish"] {
+            let (root, canonical) = try fixture(), outputPath = root.appendingPathComponent("output")
+            let output = try SecureDirectory.open(outputPath.path, create: true, excluding: SecureDirectory.open(canonical.path))
+            try output.publish(Data("earlier".utf8), named: "earlier.png")
+            let pending = boundary == "commit" ? try output.prepare(Data("later".utf8), named: "later.png") : nil
+            try fileSystemCommand("/bin/chmod", ["+a", "everyone allow write,delete_child", outputPath.path])
+            XCTAssertThrowsError(try {
+                switch boundary {
+                case "prepare": _ = try output.prepare(Data(), named: "later.png")
+                case "commit": try pending!.commit()
+                default: _ = try output.finish()
+                }
+            }(), boundary) { error in XCTAssertEqual((error as? ExportFailure)?.code, "UNSAFE_PATH") }
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: outputPath.path), [], boundary)
+        }
+    }
+    func testStagingSourceAndPublishedMutationACLsAbortAndCleanTheBatch() throws {
+        for target in ["staging", "source", "published"] {
+            let (root, canonical) = try fixture(), outputPath = root.appendingPathComponent("output")
+            let output = try SecureDirectory.open(outputPath.path, create: true, excluding: SecureDirectory.open(canonical.path))
+            try output.publish(Data("earlier".utf8), named: "earlier.png")
+            let pending = try output.prepare(Data("later".utf8), named: "later.png")
+            let staging = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: outputPath, includingPropertiesForKeys: nil).first { $0.lastPathComponent.hasPrefix(".export-") })
+            if target == "published" { try pending.commit() }
+            let path = target == "staging" ? staging : target == "source" ? staging.appendingPathComponent("payload") : outputPath.appendingPathComponent("later.png")
+            try fileSystemCommand("/bin/chmod", ["+a", "everyone allow write", path.path])
+            XCTAssertThrowsError(try {
+                if target == "published" { _ = try output.finish() } else { try pending.commit() }
+            }(), target)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: outputPath.path), [], target)
+        }
+    }
+    func testRolledBackBatchCannotResumeAfterPermissionsAreRestored() throws {
+        let (root, canonical) = try fixture(), path = root.appendingPathComponent("output")
+        let output = try SecureDirectory.open(path.path, create: true, excluding: SecureDirectory.open(canonical.path))
+        try output.publish(Data("earlier".utf8), named: "earlier.png")
+        XCTAssertEqual(chmod(path.path, 0o777), 0)
+        XCTAssertThrowsError(try output.finish())
+        XCTAssertEqual(chmod(path.path, 0o700), 0)
+        XCTAssertThrowsError(try output.publish(Data("later".utf8), named: "later.png"))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: path.path), [])
     }
 }
