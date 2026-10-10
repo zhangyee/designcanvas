@@ -75,3 +75,32 @@ for (const [name, direction, flex, alignment, firstX, firstY, otherX, otherY] of
   expect(await page.locator(`[data-dc-id="${firstId}"]`).evaluate(box)).toEqual({ x: firstX, y: firstY }); expect(await page.locator(`[data-dc-id="${otherId}"]`).evaluate(box)).toEqual({ x: otherX, y: otherY });
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(name === 'Column RTL left' ? 5 : 3);
 });
+
+for (const [name, direction, alignment, firstX, firstY, otherX, otherY] of [
+  ['Grid RTL right', 'rtl', 'right', 500, 0, 120, 0],
+  ['Grid RTL left', 'rtl', 'left', 300, 0, 0, 0],
+  ['Grid LTR right', 'ltr', 'right', 200, 0, 420, 0],
+  ['Grid LTR left', 'ltr', 'left', 0, 0, 300, 0],
+  ['Grid RTL bottom', 'rtl', 'bottom', 500, 170, 120, 170],
+  ['Grid RTL top', 'rtl', 'top', 500, 0, 120, 0],
+] as const) test(`physical ${name} alignment persists through save/reload/static projection`, async ({ page, design }) => {
+  const board = core.importArtboardHtml({ html: `<style>.parent{position:relative;width:600px;height:200px;display:grid;grid-template-columns:repeat(2,300px);grid-auto-rows:200px;direction:${direction}}.a{width:100px;height:30px}.b{width:180px;height:30px}</style><section class="parent"><div class="a">First</div><div class="b">Other</div></section>`, id: design.artboard.id, name: 'Physical grid align', semanticSlot: 'page', width: 800, height: 600 });
+  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard: board }] }); await design.open();
+  const [, firstId, otherId] = board.nodes.map(node => node.id);
+  for (let index = 0; index < 3; index++) await page.getByRole('button', { name: 'Zoom out', exact: true }).click();
+  await page.locator(`[data-layer-id="${firstId}"]`).click(); await page.locator(`[data-layer-id="${otherId}"]`).click({ modifiers: ['Shift'] }); await page.getByLabel('Align / distribute').selectOption(alignment);
+  await expect.poll(async () => (await core.readTask(design.project, design.taskId)).taskRevision).toBe(3); await expect(page.getByRole('status')).toHaveText('saved');
+  if (name === 'Grid RTL left') {
+    await expect.poll(() => page.frameLocator('.gjs-frame').locator(`[data-dc-id="${firstId}"]`).evaluate(element => (element as HTMLElement).offsetLeft)).toBe(300);
+    await page.getByRole('button', { name: 'Undo', exact: true }).click(); await expect.poll(async () => (await core.readTask(design.project, design.taskId)).taskRevision).toBe(4);
+    await expect.poll(() => page.frameLocator('.gjs-frame').locator(`[data-dc-id="${firstId}"]`).evaluate(element => (element as HTMLElement).offsetLeft)).toBe(500);
+    await page.getByRole('button', { name: 'Redo', exact: true }).click(); await expect.poll(async () => (await core.readTask(design.project, design.taskId)).taskRevision).toBe(5);
+  }
+  await page.reload(); await expect(page.locator('.gjs-editor')).toHaveCount(1);
+  const box = (element: Element) => ({ x: (element as HTMLElement).offsetLeft, y: (element as HTMLElement).offsetTop });
+  await expect.poll(() => page.frameLocator('.gjs-frame').locator(`[data-dc-id="${firstId}"]`).evaluate(box)).toEqual({ x: firstX, y: firstY });
+  expect(await page.frameLocator('.gjs-frame').locator(`[data-dc-id="${otherId}"]`).evaluate(box)).toEqual({ x: otherX, y: otherY });
+  await page.goto(`${design.origin}/tasks/${design.taskId}/artboards/${board.id}/projection`);
+  expect(await page.locator(`[data-dc-id="${firstId}"]`).evaluate(box)).toEqual({ x: firstX, y: firstY }); expect(await page.locator(`[data-dc-id="${otherId}"]`).evaluate(box)).toEqual({ x: otherX, y: otherY });
+  expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(name === 'Grid RTL left' ? 5 : 3);
+});

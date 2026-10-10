@@ -6,6 +6,7 @@ export interface AlignmentContext {
   mode: LayoutMode;
   reverse?: boolean;
   crossReverse?: boolean;
+  inlineReverse?: boolean;
   geometry: Record<string, { x: number; y: number; width: number; height: number; left: number; top: number; position: string }>;
 }
 export function layoutMode(component: Component): LayoutMode {
@@ -52,6 +53,7 @@ export function alignLayers(document: ArtboardDocumentV1, ids: string[], alignme
     const main = mode === 'Row' ? !vertical : vertical;
     let end = alignment === 'bottom' || alignment === 'right';
     if ((main && context?.reverse) || (!main && mode === 'Column' && context?.crossReverse)) end = !end;
+    if (mode === 'Grid' && !vertical && context?.inlineReverse) end = !end;
     const property = mode === 'Grid' ? alignment === 'distribute' ? 'justify-content' : vertical ? 'align-items' : 'justify-items' : alignment === 'distribute' || main ? 'justify-content' : 'align-items';
     style[property] = alignment === 'distribute' ? 'space-between' : alignment === 'center' ? 'center' : mode === 'Grid' ? end ? 'end' : 'start' : end ? 'flex-end' : 'flex-start';
     return [{ type: 'artboard.replace', artboard: next }];
