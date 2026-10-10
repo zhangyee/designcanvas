@@ -1,16 +1,80 @@
-import { readFileSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ids = ['brief-confirmation', 'current-conversation-iab', 'annotation-element', 'annotation-region', 'annotation-artboard', 'no-action-before-send', 'sent-cli-mutation', 'sse-refresh', 'png-and-mixed-pdf', 'restart-reopen', 'application-source-unchanged', 'physical-intel'];
+
+// Receipts are tiny control-plane evidence, not design/asset input. Bound reads
+// before allocation and reject duplicate *decoded* keys before JSON.parse.
+function readReceipt(path) {
+  const file = openSync(path, 'r');
+  try {
+    const stat = fstatSync(file); if (!stat.isFile() || stat.size < 1 || stat.size > 65_536) throw new Error('Receipt size');
+    const bytes = Buffer.alloc(stat.size); let offset = 0;
+    while (offset < bytes.length) { const count = readSync(file, bytes, offset, bytes.length - offset, offset); if (!count) throw new Error('Truncated receipt'); offset += count; }
+    if (fstatSync(file).size !== stat.size) throw new Error('Changed receipt');
+    return bytes;
+  } finally { closeSync(file); }
+}
+function strictJson(source) {
+  let offset = 0;
+  const space = () => { while (/[\x20\x09\x0a\x0d]/.test(source[offset] ?? '\0')) offset++; };
+  const string = () => {
+    const match = /^"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[\da-fA-F]{4}))*"/.exec(source.slice(offset));
+    if (!match) throw new Error('JSON string'); offset += match[0].length; return JSON.parse(match[0]);
+  };
+  const value = depth => {
+    if (depth > 16) throw new Error('Receipt depth'); space();
+    if (source[offset] === '{') {
+      offset++; space(); const keys = new Set(); if (source[offset] === '}') { offset++; return; }
+      while (true) { space(); const key = string(); if (keys.has(key)) throw new Error('Duplicate key'); keys.add(key); space(); if (source[offset++] !== ':') throw new Error('JSON colon'); value(depth + 1); space(); const next = source[offset++]; if (next === '}') return; if (next !== ',') throw new Error('JSON object'); }
+    }
+    if (source[offset] === '[') {
+      offset++; space(); if (source[offset] === ']') { offset++; return; }
+      while (true) { value(depth + 1); space(); const next = source[offset++]; if (next === ']') return; if (next !== ',') throw new Error('JSON array'); }
+    }
+    if (source[offset] === '"') { string(); return; }
+    const match = /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(source.slice(offset));
+    if (!match) throw new Error('JSON value'); offset += match[0].length;
+  };
+  value(0); space(); if (offset !== source.length) throw new Error('JSON trailer'); return JSON.parse(source);
+}
+function validate(value, schema) {
+  if (schema.const !== undefined && value !== schema.const || schema.enum && !schema.enum.includes(value)) throw new Error('Receipt constant');
+  if (schema.type === 'object') {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || schema.required.some(key => !Object.hasOwn(value, key)) || Object.keys(value).some(key => !Object.hasOwn(schema.properties, key))) throw new Error('Receipt fields');
+    for (const key of Object.keys(value)) validate(value[key], schema.properties[key]);
+  } else if (schema.type === 'array') {
+    if (!Array.isArray(value) || value.length < schema.minItems || value.length > schema.maxItems) throw new Error('Receipt cases');
+    for (const item of value) validate(item, schema.items);
+  } else if (schema.type === 'string') {
+    if (typeof value !== 'string' || value.length < schema.minLength || value.length > schema.maxLength || schema.pattern && !new RegExp(schema.pattern).test(value) || !value.trim() || /^(UNRUN|BLOCKED|unknown)$/i.test(value.trim())) throw new Error('Receipt text');
+  } else if (schema.type === 'integer' && !Number.isSafeInteger(value)) throw new Error('Receipt integer');
+}
+function exactInput(values, pattern) {
+  const present = values.filter(value => value !== undefined);
+  if (!present.length || present.some(value => typeof value !== 'string' || !pattern.test(value) || value !== present[0])) throw new Error('Release input missing or conflicting');
+  return present[0];
+}
+
 try {
-  const args = process.argv.slice(2); let checklist = resolve(dirname(fileURLToPath(import.meta.url)), '../docs/release/iab-alpha-checklist.md'); let version = JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../packages/cli/package.json'), 'utf8')).version;
-  for (let index = 0; index < args.length; index++) { if (args[index] === '--checklist' && args[index + 1]) checklist = resolve(args[++index]); else if (args[index] === '--version' && args[index + 1]) version = args[++index]; else throw new Error('Invalid human gate option'); }
-  const source = readFileSync(checklist, 'utf8'); const sections = [...source.matchAll(/```json\s*([\s\S]*?)\s*```/g)]; if (sections.length !== 1) throw new Error('One recorded human receipt is required');
-  const receipt = JSON.parse(sections[0][1]);
-  if (receipt.schemaVersion !== 1 || receipt.releaseVersion !== version || !/^[a-f0-9]{40}$/.test(receipt.sourceRevision ?? '') || ['reviewer', 'codexAppVersion', 'codexBuild', 'iabVersion', 'armMacOS', 'intelMacOS', 'nodeVersion', 'npmVersion'].some(key => typeof receipt[key] !== 'string' || !receipt[key].trim() || /^(UNRUN|BLOCKED|unknown)$/i.test(receipt[key].trim()))) throw new Error('Release version, reviewer, build and both hardware environments must be recorded');
-  if (!Array.isArray(receipt.cases) || receipt.cases.length !== ids.length || new Set(receipt.cases.map(item => item.id)).size !== ids.length || ids.some(id => !receipt.cases.some(item => item.id === id && item.status === 'PASS' && typeof item.evidence === 'string' && item.evidence.trim().length > 0))) throw new Error('Every real IAB/physical Intel case must have human-recorded PASS evidence');
-  process.stdout.write(JSON.stringify({ schemaVersion: 1, ok: true, releaseVersion: version, cases: ids }) + '\n');
+  const args = process.argv.slice(2); const options = new Map();
+  const allowed = ['--receipt', '--receipt-sha256', '--version', '--source-revision', '--tarball-sha256', '--checklist'];
+  for (let index = 0; index < args.length; index += 2) { if (!allowed.includes(args[index]) || options.has(args[index]) || !args[index + 1] || args[index + 1].startsWith('--')) throw new Error('Invalid human gate option'); options.set(args[index], args[index + 1]); }
+  // The checked-in UNRUN checklist is a template, never a publish credential.
+  if (!options.has('--receipt') || options.has('--checklist')) throw new Error('Independent receipt required');
+  const version = exactInput([options.get('--version'), process.env.RELEASE_VERSION, JSON.parse(readFileSync(resolve(root, 'packages/cli/package.json'), 'utf8')).version], /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/);
+  const revision = exactInput([options.get('--source-revision'), process.env.RELEASE_SOURCE_REVISION, process.env.GITHUB_SHA], /^[a-f0-9]{40}$/);
+  const tarball = exactInput([options.get('--tarball-sha256'), process.env.RELEASE_SHA256], /^[a-f0-9]{64}$/);
+  const pin = exactInput([options.get('--receipt-sha256'), process.env.DESIGNCANVAS_ALPHA_RECEIPT_SHA256], /^[a-f0-9]{64}$/);
+  const bytes = readReceipt(resolve(options.get('--receipt'))); const receiptSha256 = createHash('sha256').update(bytes).digest('hex');
+  if (receiptSha256 !== pin) throw new Error('Receipt content pin');
+  const receipt = strictJson(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  validate(receipt, JSON.parse(readFileSync(resolve(root, 'docs/release/human-receipt.schema.json'), 'utf8')));
+  if (receipt.releaseVersion !== version || receipt.sourceRevision !== revision || receipt.tarballSha256 !== tarball || new Date(receipt.recordedAt).toISOString() !== receipt.recordedAt || new Set(receipt.cases.map(item => item.id)).size !== ids.length || ids.some(id => !receipt.cases.some(item => item.id === id))) throw new Error('Release evidence mismatch');
+  process.stdout.write(JSON.stringify({ schemaVersion: 1, ok: true, releaseVersion: version, sourceRevision: revision, tarballSha256: tarball, receiptSha256, cases: ids }) + '\n');
 } catch {
-  process.stdout.write(JSON.stringify({ schemaVersion: 1, ok: false, error: { code: 'HUMAN_RELEASE_GATE_BLOCKED', message: 'Real Codex IAB and physical Intel evidence is incomplete; do not publish' } }) + '\n'); process.exitCode = 1;
+  process.stdout.write(JSON.stringify({ schemaVersion: 1, ok: false, error: { code: 'HUMAN_RELEASE_GATE_BLOCKED', message: 'Pinned human evidence must match this audited release; do not publish' } }) + '\n'); process.exitCode = 1;
 }

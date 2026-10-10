@@ -8,7 +8,7 @@ import { expect, it } from 'vitest';
 import { collectGarbage, getObject, openProject, openTask } from '@designcanvas/core';
 import { startServer, stopServer } from '../../server/src/index.js';
 import { fixture } from './cli-fixture.js';
-import { assetOperation, paddedPng, png, woffFont } from '../../../test/fixtures/assets.js';
+import { assetOperation, paddedPng, png, webpAlphaVp8, webpAlphaVp8l, webpAnimation, webpVp8, webpVp8l, woffFont } from '../../../test/fixtures/assets.js';
 
 it('imports real PNG and font bytes through the offline/online CLI and serves only artboard-referenced assets', async () => {
   const f = await fixture(); await f.cli(['init']);
@@ -45,6 +45,31 @@ it('imports real PNG and font bytes through the offline/online CLI and serves on
     expect(imported.stdout.trim().split('\n')).toHaveLength(1);
   } finally { await stopServer(project); }
 }, 60000);
+
+it('imports genuine WebP variants through the CLI and successfully exports every referenced image with the native renderer', async () => {
+  const f = await fixture(); await f.cli(['init']); const taskId = (await f.cli(['task', 'create'], { schemaVersion: 1, name: 'WebP render regression' })).envelope.data.taskId;
+  const images = [webpVp8, webpVp8l, webpAlphaVp8, webpAlphaVp8l, webpAnimation()];
+  const imported = await f.cli(['transaction', 'apply'], { schemaVersion: 1, taskId, baseTaskRevision: 0, operations: images.map(bytes => assetOperation(bytes, 'image/webp')) });
+  expect(imported.envelope, imported.stdout).toMatchObject({ ok: true, data: { revision: 1, importedAssets: images.map(bytes => ({ object: createHash('sha256').update(bytes).digest('hex') })) } });
+  const variant = await f.cli(['variant', 'create'], { schemaVersion: 1, taskId, baseTaskRevision: 1 });
+  const boards = await f.cli(['artboard', 'create'], { schemaVersion: 1, taskId, baseTaskRevision: 2, variantId: variant.envelope.data.id, artboards: images.map((bytes, index) => ({ name: 'WebP ' + index, semanticSlot: 'webp-' + index, width: 80, height: 60, html: '<img width="80" height="60" src="/assets/' + createHash('sha256').update(bytes).digest('hex') + '">' })) });
+  expect(boards.envelope, boards.stdout).toMatchObject({ ok: true });
+  const exported = await f.cli(['export', 'png'], { schemaVersion: 1, taskId, outputDirectory: join(f.root, 'webp-exports') });
+  expect(exported.envelope, exported.stdout).toMatchObject({ ok: true, data: { results: images.map(() => ({ ok: true, pixelSize: { width: 80, height: 60 } })) } });
+  for (const result of boards.envelope.data.results) { const bytes = await readFile(join(f.root, 'webp-exports', result.data.artboardId + '.png')); expect(bytes.readUInt32BE(16)).toBe(80); expect(bytes.readUInt32BE(20)).toBe(60); }
+}, 60000);
+
+it.each([false, true])('atomically rejects the tiny corrupt WebP through the real CLI, online=%s', async online => {
+  const f = await fixture(); await f.cli(['init']); const taskId = (await f.cli(['task', 'create'], { schemaVersion: 1, name: 'Reject WebP' })).envelope.data.taskId;
+  const project = openProject(f.project, { runtimeRoot: f.runtime }); const manifest = join(project.root, '.designcanvas/tasks', taskId, 'task.json'); const before = await readFile(manifest);
+  const bytes = Buffer.alloc(22); bytes.write('RIFF'); bytes.writeUInt32LE(14, 4); bytes.write('WEBP', 8); bytes.write('VP8L', 12); bytes.writeUInt32LE(1, 16);
+  if (online) await startServer(project);
+  try {
+    const result = await f.cli(['transaction', 'apply'], { schemaVersion: 1, taskId, baseTaskRevision: 0, operations: [assetOperation(bytes, 'image/webp')] });
+    expect(result.envelope, result.stdout).toMatchObject({ ok: false, error: { code: 'INVALID_ASSET' } }); expect(await readFile(manifest)).toEqual(before);
+    expect(await readdir(join(project.root, '.designcanvas/tasks', taskId, 'objects'))).toEqual([]);
+  } finally { if (online) await stopServer(project); }
+});
 
 it.each([
   { ...assetOperation(), data: '../private.png', path: '/private.png' },

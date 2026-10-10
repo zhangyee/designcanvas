@@ -4,6 +4,23 @@ import { resolve } from 'node:path';
 
 // A real 1x1 passive PNG. The fixture stays outside the packed package.
 export const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+// Genuine Chromium WebP encodings of a synthetic 2x3 canvas, with its optional
+// ICC profile removed. No remote/user assets or native decoder mocks.
+export const webpVp8 = Buffer.from('UklGRjoAAABXRUJQVlA4IC4AAADQAQCdASoCAAMAAMASJZACdLoB+AADsAD++to//z0z4JOwfbL/52DYl2vAAAAA', 'base64');
+export const webpVp8l = Buffer.from('UklGRh4AAABXRUJQVlA4TBEAAAAvAYAAAAdQqKIUr/+BiOh/AAA=', 'base64');
+export const webpAlphaVp8 = Buffer.from('UklGRlwAAABXRUJQVlA4WAoAAAAQAAAAAQAAAgAAQUxQSAcAAAAAgICAgICAAFZQOCAuAAAA0AEAnQEqAgADAADAEiWQAnS6AfgAA7AA/vraP/89M+CTsH2y/+dg2JdrwAAAAA==', 'base64');
+export const webpAlphaVp8l = Buffer.from('UklGRjAAAABXRUJQVlA4WAoAAAAQAAAAAQAAAgAAVlA4TBEAAAAvAYAAEAdQqKIUr4CBiOh/AAA=', 'base64');
+export function webpChunk(type: string, payload: Buffer): Buffer {
+  const header = Buffer.alloc(8); header.write(type); header.writeUInt32LE(payload.length, 4); return Buffer.concat([header, payload, Buffer.alloc(payload.length % 2)]);
+}
+export function webpContainer(...chunks: Buffer[]): Buffer {
+  const header = Buffer.alloc(12); header.write('RIFF'); header.writeUInt32LE(4 + chunks.reduce((size, chunk) => size + chunk.length, 0), 4); header.write('WEBP', 8); return Buffer.concat([header, ...chunks]);
+}
+export function webpAnimation(): Buffer {
+  const canvas = Buffer.from(webpAlphaVp8l.subarray(20, 30)); canvas[0] = 2;
+  const frame = Buffer.alloc(16); frame.writeUIntLE(1, 6, 3); frame.writeUIntLE(2, 9, 3); frame.writeUIntLE(100, 12, 3);
+  return webpContainer(webpChunk('VP8X', canvas), webpChunk('ANIM', Buffer.alloc(6)), webpChunk('ANMF', Buffer.concat([frame, webpVp8l.subarray(12)])));
+}
 export function assetOperation(bytes = png, mediaType = 'image/png') {
   return { type: 'asset.import', encoding: 'base64', mediaType, data: bytes.toString('base64') };
 }

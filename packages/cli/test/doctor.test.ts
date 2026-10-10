@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { chmod, mkdir, readFile, rename, stat, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { expect, it } from 'vitest';
-import { applyTransaction, createTask, openProject, readTask } from '@designcanvas/core';
+import { applyTransaction, createTask, openProject, openTask, putObject, readTask } from '@designcanvas/core';
 import { document } from '../../core/test/transaction-fixture.js';
 import { brief, fixture } from './cli-fixture.js';
 import { startServer, stopServer } from '../../server/src/index.js';
@@ -47,7 +48,7 @@ it('reads a newer canonical schema as an upgrade-required read-only check', asyn
   const path = join(f.project, '.designcanvas/tasks', task.envelope.data.taskId, 'task.json'); const value = JSON.parse(await readFile(path, 'utf8')); value.schemaVersion = 2;
   await writeFile(path, JSON.stringify(value)); const before = await readFile(path); const result = await f.cli(['doctor']);
   expect(result.envelope, result.stdout).toMatchObject({ ok: true, data: { checks: expect.arrayContaining([expect.objectContaining({ id: 'canonical-schema', status: 'warn', code: 'SCHEMA_TOO_NEW', readOnly: true })]) } });
-  expect(await readFile(path)).toEqual(before);
+  expect((await readFile(path)).equals(before)).toBe(true);
 });
 
 it('uses the strict doctor input schema', async () => {
@@ -98,7 +99,7 @@ it('rejects a symlinked runtime root instead of accepting private files reached 
   expect(result.stdout + result.stderr).not.toContain(target);
 });
 
-it('diagnoses a real committed canonical artboard above 32 MiB without treating a read limit as corruption', async () => {
+async function largeCanonicalFixture() {
   const f = await fixture(); await f.cli(['init']);
   const project = openProject(f.project, { runtimeRoot: f.runtime });
   const task = await createTask(project, { name: 'Large canonical metadata' });
@@ -108,8 +109,32 @@ it('diagnoses a real committed canonical artboard above 32 MiB without treating 
   const manifest = await readTask(project, task.taskId); const object = manifest.variants[0]!.artboards[0]!.object;
   const path = join(project.root, '.designcanvas/tasks', task.taskId, 'objects', object);
   expect((await stat(path)).size).toBeGreaterThan(32 * 1024 * 1024);
+  return { ...f, context: project, taskId: task.taskId, manifest, object, path };
+}
+it('diagnoses a real committed canonical artboard above 32 MiB without treating a read limit as corruption', async () => {
+  const f = await largeCanonicalFixture(); const { path, object } = f;
   const before = await readFile(path); const result = await f.cli(['doctor']);
   expect(result.envelope, result.stdout).toMatchObject({ ok: true, data: { checks: expect.arrayContaining([expect.objectContaining({ id: 'canonical-schema', status: 'pass', code: 'SCHEMA_READABLE' })]) } });
-  expect(await readFile(path)).toEqual(before);
+  expect((await readFile(path)).equals(before)).toBe(true);
   expect(result.stdout + result.stderr).not.toContain(f.project); expect(result.stdout + result.stderr).not.toContain(object);
+}, 60000);
+
+it('reports an explicit skipped check, not corruption or PASS, when the doctor process lacks diagnostic memory', async () => {
+  const f = await largeCanonicalFixture();
+  const result = spawnSync(process.execPath, ['--max-old-space-size=96', resolve('packages/cli/dist/bin.js'), 'doctor', '--json'], { cwd: f.project, env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: f.runtime }, encoding: 'utf8', timeout: 30000 });
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, data: { checks: expect.arrayContaining([expect.objectContaining({ id: 'canonical-schema', status: 'skip', code: 'CANONICAL_CHECK_LIMIT', readOnly: true })]) } });
+  const check = JSON.parse(result.stdout).data.checks.find((item: any) => item.id === 'canonical-schema');
+  expect(check.action).toContain('not fully checked'); expect(check.status).not.toBe('pass');
+  expect(result.stdout + result.stderr).not.toContain(f.object); expect(result.stdout + result.stderr).not.toContain(f.project);
+}, 60000);
+
+it('still rejects a large malformed canonical object, preserving the evidence and redaction', async () => {
+  const f = await largeCanonicalFixture(); const bytes = Buffer.from('{"private":"' + 'x'.repeat(33 * 1024 * 1024));
+  const object = await putObject(openTask(f.context, f.taskId), bytes); f.manifest.variants[0]!.artboards[0]!.object = object;
+  await writeFile(join(f.context.root, '.designcanvas/tasks', f.taskId, 'task.json'), JSON.stringify(f.manifest));
+  const result = await f.cli(['doctor']);
+  expect(result.envelope, result.stdout).toMatchObject({ ok: false, error: { code: 'DOCTOR_FAILED', details: { checks: expect.arrayContaining([expect.objectContaining({ id: 'canonical-schema', status: 'fail', code: 'CANONICAL_SCHEMA_INVALID' })]) } } });
+  expect((await readFile(join(f.context.root, '.designcanvas/tasks', f.taskId, 'objects', object))).equals(bytes)).toBe(true);
+  for (const forbidden of [object, f.project, '"private"']) expect(result.stdout + result.stderr).not.toContain(forbidden);
 }, 60000);

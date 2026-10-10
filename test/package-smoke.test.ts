@@ -8,7 +8,7 @@ it('runs init/status/doctor/open/PNG export from an audited tarball in a clean p
   const result = spawnSync(process.execPath, ['scripts/verify-pack.mjs'], { encoding: 'utf8', timeout: 180000, maxBuffer: 2 * 1024 * 1024 });
   expect(result.status, result.stdout + result.stderr).toBe(0);
   const report = JSON.parse(result.stdout);
-  expect(report).toMatchObject({ schemaVersion: 1, ok: true, smoke: { init: 0, status: 0, doctor: 0, open: 0, export: 0, stop: 0 }, sourceFallback: false, native: { architectures: ['arm64', 'x86_64'], signature: 'adhoc' } });
+  expect(report).toMatchObject({ schemaVersion: 1, ok: true, releaseVersion: '0.1.0', smoke: { init: 0, status: 0, doctor: 0, open: 0, export: 0, stop: 0 }, sourceFallback: false, native: { architectures: ['arm64', 'x86_64'], signature: 'adhoc' } });
   expect(report.inventory).toEqual(expect.arrayContaining(['dist/bin.js', 'dist/studio/index.html', 'dist/managed/SKILL.md', 'dist/native/designcanvas-exporter', 'LICENSE', 'README.md', 'package.json']));
 }, 200000);
 it('rejects a tarball whose required distributor permission notice was changed after assembly', async () => {

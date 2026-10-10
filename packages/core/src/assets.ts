@@ -45,6 +45,69 @@ async function validateCompressed(file: FileHandle, offset: number, packed: numb
   catch { throw invalid(); } finally { source.destroy(); decoder.destroy(); }
 }
 
+/** Structural preflight, not an entropy decoder. Constraints come from the
+ * WebP RIFF/lossless specifications and RFC 6386 section 9.1. All reads remain
+ * fixed-size; container dimensions do not allocate pixel buffers. */
+async function validateWebp(file: FileHandle, total: number, head: Buffer): Promise<void> {
+  if (head.readUInt32LE(4) !== total - 8 || total % 2 || head.readUInt32LE(4) > 0xfffffff6) throw invalid();
+  const chunkAt = async (offset: number, end: number) => {
+    if (offset > end - 8) throw invalid(); const header = await read(file, offset, 8, total); const size = header.readUInt32LE(4); const next = offset + 8 + size + size % 2;
+    if (!size || next > end || size % 2 && (await read(file, next - 1, 1, total))[0] !== 0) throw invalid();
+    return { type: header.subarray(0, 4).toString(), start: offset + 8, size, next };
+  };
+  type Chunk = Awaited<ReturnType<typeof chunkAt>>;
+  const bitstream = async (chunk: Chunk) => {
+    if (chunk.type === 'VP8L') {
+      if (chunk.size <= 5) throw invalid(); const header = await read(file, chunk.start, 5, total); const bits = header.readUInt32LE(1);
+      if (header[0] !== 0x2f || bits >>> 29) throw invalid();
+      return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1, lossless: true, alpha: Boolean(bits & 0x10000000) };
+    }
+    if (chunk.type !== 'VP8 ' || chunk.size <= 10) throw invalid(); const header = await read(file, chunk.start, 10, total); const tag = header.readUIntLE(0, 3); const partition = tag >>> 5;
+    const width = header.readUInt16LE(6) & 0x3fff; const height = header.readUInt16LE(8) & 0x3fff;
+    if (tag & 1 || ((tag >>> 1) & 7) > 3 || !(tag & 16) || !partition || partition >= chunk.size - 10 || !header.subarray(3, 6).equals(Buffer.from([0x9d, 0x01, 0x2a])) || !width || !height) throw invalid();
+    return { width, height, lossless: false, alpha: false };
+  };
+  type Image = Awaited<ReturnType<typeof bitstream>>;
+  const checkAlpha = async (chunk: Chunk, image?: Image) => {
+    if (chunk.size <= 1) throw invalid(); const flags = (await read(file, chunk.start, 1, total))[0]!;
+    if (flags & 0xc0 || (flags & 3) > 1 || ((flags >>> 4) & 3) > 1 || image && (image.lossless || !(flags & 3) && chunk.size !== 1 + image.width * image.height)) throw invalid();
+  };
+  const first = await chunkAt(12, total);
+  if (first.type !== 'VP8X') { await bitstream(first); if (first.next !== total) throw invalid(); return; }
+  if (first.size !== 10) throw invalid(); const extended = await read(file, first.start, 10, total); const flags = extended[0]!;
+  const width = extended.readUIntLE(4, 3) + 1; const height = extended.readUIntLE(7, 3) + 1;
+  if (flags & 0xc1 || extended.subarray(1, 4).some(byte => byte !== 0) || width * height > 0xffffffff) throw invalid();
+  const animation = Boolean(flags & 2); const seen = new Set<string>(); let image: Image | undefined; let alpha: Chunk | undefined; let frames = 0; let hasAlpha = false; let alphaPossible = false; let offset = first.next;
+  while (offset < total) {
+    const chunk = await chunkAt(offset, total); offset = chunk.next;
+    if (['ICCP', 'EXIF', 'XMP ', 'ANIM'].includes(chunk.type)) {
+      if (seen.has(chunk.type)) throw invalid(); seen.add(chunk.type);
+      if (chunk.type === 'ICCP' && (image || alpha || frames || seen.has('ANIM'))) throw invalid();
+      if (chunk.type === 'ANIM' && (!animation || chunk.size !== 6 || frames || image || alpha)) throw invalid();
+    } else if (chunk.type === 'ALPH') {
+      if (animation || image || alpha) throw invalid(); await checkAlpha(chunk); alpha = chunk;
+    } else if (['VP8 ', 'VP8L'].includes(chunk.type)) {
+      if (animation || image) throw invalid(); image = await bitstream(chunk);
+      if (image.width !== width || image.height !== height) throw invalid(); if (alpha) await checkAlpha(alpha, image);
+      hasAlpha = Boolean(alpha) || image.alpha; alphaPossible = Boolean(alpha) || image.lossless;
+    } else if (chunk.type === 'ANMF') {
+      if (!animation || !seen.has('ANIM') || chunk.size <= 16) throw invalid(); const header = await read(file, chunk.start, 16, total);
+      const frameWidth = header.readUIntLE(6, 3) + 1; const frameHeight = header.readUIntLE(9, 3) + 1;
+      if (header[15]! & 0xfc || header.readUIntLE(0, 3) * 2 + frameWidth > width || header.readUIntLE(3, 3) * 2 + frameHeight > height) throw invalid();
+      let position = chunk.start + 16; const end = chunk.start + chunk.size; let frameImage: Image | undefined; let frameAlpha: Chunk | undefined;
+      while (position < end) {
+        const part = await chunkAt(position, end); position = part.next;
+        if (part.type === 'ALPH' && !frameAlpha && !frameImage) { await checkAlpha(part); frameAlpha = part; }
+        else if (['VP8 ', 'VP8L'].includes(part.type) && !frameImage) { frameImage = await bitstream(part); if (frameAlpha) await checkAlpha(frameAlpha, frameImage); }
+        else throw invalid();
+      }
+      if (!frameImage || frameImage.width !== frameWidth || frameImage.height !== frameHeight || position !== end) throw invalid();
+      frames++; hasAlpha ||= Boolean(frameAlpha) || frameImage.alpha; alphaPossible ||= Boolean(frameAlpha) || frameImage.lossless;
+    } else throw invalid();
+  }
+  if (offset !== total || (animation ? !frames || !seen.has('ANIM') : !image) || Boolean(flags & 32) !== seen.has('ICCP') || Boolean(flags & 8) !== seen.has('EXIF') || Boolean(flags & 4) !== seen.has('XMP ') || hasAlpha && !(flags & 16) || flags & 16 && !alphaPossible) throw invalid();
+}
+
 /** Validate media containers with bounded reads; encoded or native bytes never
  * become one giant Buffer. Unknown/active formats and container trailers fail. */
 export async function validateAssetFile(path: string, declared: AssetMediaType): Promise<void> {
@@ -96,12 +159,7 @@ export async function validateAssetFile(path: string, declared: AssetMediaType):
       }
       if (!image || !ended || offset !== total) throw invalid();
     } else if (declared === 'image/webp') {
-      if (head.readUInt32LE(4) !== total - 8) throw invalid(); let offset = 12; let image = false;
-      while (offset < total) { const chunk = await read(file, offset, 8, total); const type = chunk.subarray(0, 4).toString(); const size = chunk.readUInt32LE(4);
-        if (!['VP8 ', 'VP8L', 'VP8X', 'ALPH', 'ANIM', 'ANMF', 'ICCP', 'EXIF', 'XMP '].includes(type) || !size || offset > total - size - 8) throw invalid();
-        if (['VP8 ', 'VP8L', 'ANMF'].includes(type)) image = true; offset += 8 + size + size % 2;
-      }
-      if (!image || offset !== total) throw invalid();
+      await validateWebp(file, total, head);
     } else {
       const woff2 = declared === 'font/woff2'; const headerSize = woff2 ? 48 : 44;
       if (total < headerSize || head.readUInt32BE(8) !== total || !head.readUInt16BE(12) || head.readUInt16BE(14) !== 0 || ![0x00010000, 0x4f54544f].includes(head.readUInt32BE(4))) throw invalid();

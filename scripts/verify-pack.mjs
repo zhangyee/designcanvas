@@ -77,7 +77,7 @@ async function verify() {
     const rendered = await readFile(join(temporary, 'exports', board + '.png')); assert(rendered.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) && rendered.readUInt32BE(16) === 80 && rendered.readUInt32BE(20) === 60, 'PACK_PNG_INVALID');
     smoke.stop = cli(['stop']).status; opened = false; assert(!cli(['status']).value.data.running, 'PACK_SERVER_LEAK'); assert(await readFile(application, 'utf8') === 'Application source must stay unchanged.\n', 'PACK_APPLICATION_MUTATED');
     assert(await digest(tarball) === identity, 'PACK_TARBALL_CHANGED');
-    return { schemaVersion: 1, ok: true, tarballSha256: identity, inventory, smoke, sourceFallback: false, native: { architectures, signature: 'adhoc', minimumMacOS: '14.0' }, humanGates: { codexIab: 'UNRUN', physicalIntel: 'UNRUN' } };
+    return { schemaVersion: 1, ok: true, releaseVersion: metadata.version, tarballSha256: identity, inventory, smoke, sourceFallback: false, native: { architectures, signature: 'adhoc', minimumMacOS: '14.0' }, humanGates: { codexIab: 'UNRUN', physicalIntel: 'UNRUN' } };
   } finally {
     if (opened && cli) { try { cli(['stop']); } catch { process.stderr.write('PACK_SERVER_STOP_FAILED: inspect isolated smoke runtime\n'); } }
     await rm(temporary, { recursive: true, force: true });

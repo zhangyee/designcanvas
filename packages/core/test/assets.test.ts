@@ -6,7 +6,7 @@ import * as core from '../src/index.js';
 import * as sanitizer from '../src/sanitize.js';
 import { fixture } from './storage-fixture.js';
 import { document } from './transaction-fixture.js';
-import { assetOperation, forgedFont, paddedPng, png, woff2Font } from '../../../test/fixtures/assets.js';
+import { assetOperation, forgedFont, paddedPng, png, webpAlphaVp8, webpAlphaVp8l, webpAnimation, webpChunk, webpContainer, webpVp8, webpVp8l, woff2Font } from '../../../test/fixtures/assets.js';
 
 async function state() { const root = await fixture(); const project = await core.initializeProject(root); const manifest = await core.createTask(project, { name: 'Binary' }); return { root, project, taskId: manifest.taskId }; }
 function transaction(taskId: string, baseTaskRevision: number, operations: unknown[]) { return { schemaVersion: 1, taskId, baseTaskRevision, operations } as core.TransactionV1; }
@@ -107,4 +107,57 @@ it('atomically rejects a 22-byte RIFF WebP containing only a zero VP8L byte', as
   await expect(core.applyTransaction(f.project, transaction(f.taskId, 0, [assetOperation(bytes, 'image/webp')]))).rejects.toMatchObject({ code: 'INVALID_ASSET' });
   expect(await readFile(manifestPath)).toEqual(before); expect((await core.readTask(f.project, f.taskId)).taskRevision).toBe(0);
   expect(await readdir(join(task.root, 'objects'))).toEqual([]);
+});
+
+function malformedWebp(kind: string): Buffer {
+  const lossy = Buffer.from(webpVp8.subarray(20)); const lossless = Buffer.from(webpVp8l.subarray(20, 37));
+  const canvas = Buffer.from(webpAlphaVp8l.subarray(20, 30)); const alpha = Buffer.from(webpAlphaVp8.subarray(38, 45));
+  if (kind === 'vp8-header') return webpContainer(webpChunk('VP8 ', lossy.subarray(0, 9)));
+  if (kind === 'vp8-no-body') return webpContainer(webpChunk('VP8 ', lossy.subarray(0, 10)));
+  if (kind === 'vp8-signature') lossy[3] = 0;
+  if (kind === 'vp8-interframe') lossy[0]! |= 1;
+  if (kind === 'vp8-version') lossy[0]! |= 8;
+  if (kind === 'vp8-zero-width') lossy.writeUInt16LE(0, 6);
+  if (kind === 'vp8-zero-height') lossy.writeUInt16LE(0, 8);
+  if (kind === 'vp8-partition') lossy.writeUIntLE(0xfffff0, 0, 3);
+  if (kind.startsWith('vp8-')) return webpContainer(webpChunk('VP8 ', lossy));
+  if (kind === 'vp8l-header') return webpContainer(webpChunk('VP8L', lossless.subarray(0, 4)));
+  if (kind === 'vp8l-no-body') return webpContainer(webpChunk('VP8L', lossless.subarray(0, 5)));
+  if (kind === 'vp8l-signature') lossless[0] = 0;
+  if (kind === 'vp8l-version') lossless[4]! |= 32;
+  if (kind.startsWith('vp8l-')) return webpContainer(webpChunk('VP8L', lossless));
+  if (kind === 'vp8x-length') return webpContainer(webpChunk('VP8X', canvas.subarray(0, 9)), webpVp8l.subarray(12));
+  if (kind === 'vp8x-reserved') canvas[1] = 1;
+  if (kind === 'vp8x-reserved-flag') canvas[0]! |= 1;
+  if (kind === 'vp8x-canvas-overflow') canvas.fill(255, 4, 10);
+  if (kind === 'vp8x-canvas-mismatch') canvas[4] = 4;
+  if (kind === 'vp8x-missing-iccp') canvas[0]! |= 32;
+  if (kind.startsWith('vp8x-')) return webpContainer(webpChunk('VP8X', canvas), webpAlphaVp8l.subarray(30));
+  if (kind === 'alpha-missing-flag') canvas[0] = 0;
+  if (kind === 'alpha-reserved') alpha[0] = 64;
+  if (kind === 'alpha-compression') alpha[0] = 2;
+  if (kind === 'alpha-preprocess') alpha[0] = 32;
+  if (kind === 'alpha-length') return webpContainer(webpChunk('VP8X', canvas), webpChunk('ALPH', alpha.subarray(0, 6)), webpVp8.subarray(12));
+  if (kind === 'alpha-lossless-conflict') return webpContainer(webpChunk('VP8X', canvas), webpChunk('ALPH', alpha), webpAlphaVp8l.subarray(30));
+  if (kind.startsWith('alpha-')) return webpContainer(webpChunk('VP8X', canvas), webpChunk('ALPH', alpha), webpVp8.subarray(12));
+  if (kind === 'duplicate-image') return webpContainer(webpVp8l.subarray(12), webpVp8l.subarray(12));
+  if (kind === 'late-vp8x') return webpContainer(webpVp8l.subarray(12), webpChunk('VP8X', canvas));
+  if (kind === 'late-iccp') { canvas[0] = 32; return webpContainer(webpChunk('VP8X', canvas), webpVp8l.subarray(12), webpChunk('ICCP', Buffer.from([1]))); }
+  if (kind === 'nonzero-padding') { const bytes = Buffer.from(webpVp8l); bytes[bytes.length - 1] = 1; return bytes; }
+  const animation = webpAnimation();
+  if (kind === 'animation-no-frame') return webpContainer(animation.subarray(12, 30), animation.subarray(30, 44));
+  if (kind === 'animation-no-control') return webpContainer(animation.subarray(12, 30), animation.subarray(44));
+  if (kind === 'animation-frame-header') return webpContainer(animation.subarray(12, 30), animation.subarray(30, 44), webpChunk('ANMF', Buffer.alloc(15)));
+  if (kind === 'animation-frame-bounds') animation[52] = 1;
+  if (kind === 'animation-frame-dimensions') animation[58] = 0;
+  return animation;
+}
+it.each(['vp8-header', 'vp8-no-body', 'vp8-signature', 'vp8-interframe', 'vp8-version', 'vp8-zero-width', 'vp8-zero-height', 'vp8-partition', 'vp8l-header', 'vp8l-no-body', 'vp8l-signature', 'vp8l-version', 'vp8x-length', 'vp8x-reserved', 'vp8x-reserved-flag', 'vp8x-canvas-overflow', 'vp8x-canvas-mismatch', 'vp8x-missing-iccp', 'alpha-missing-flag', 'alpha-reserved', 'alpha-compression', 'alpha-preprocess', 'alpha-length', 'alpha-lossless-conflict', 'duplicate-image', 'late-vp8x', 'late-iccp', 'nonzero-padding', 'animation-no-frame', 'animation-no-control', 'animation-frame-header', 'animation-frame-bounds', 'animation-frame-dimensions'])('atomically rejects invalid WebP structure: %s', async kind => {
+  const f = await state(); const task = core.openTask(f.project, f.taskId); const before = await readFile(join(task.root, 'task.json'));
+  await expect(core.applyTransaction(f.project, transaction(f.taskId, 0, [assetOperation(malformedWebp(kind), 'image/webp')]))).rejects.toMatchObject({ code: 'INVALID_ASSET' });
+  expect(await readFile(join(task.root, 'task.json'))).toEqual(before); expect(await readdir(join(task.root, 'objects'))).toEqual([]);
+});
+it.each([['VP8', webpVp8], ['VP8L', webpVp8l], ['VP8X/ALPH/VP8', webpAlphaVp8], ['VP8X/VP8L', webpAlphaVp8l], ['ANIM/ANMF', webpAnimation()]] as const)('imports genuine WebP encoded image data: %s', async (_kind, bytes) => {
+  const f = await state(); const result = await core.applyTransaction(f.project, transaction(f.taskId, 0, [assetOperation(bytes, 'image/webp')]));
+  expect(result.importedAssets).toEqual([{ object: createHash('sha256').update(bytes).digest('hex'), mediaType: 'image/webp', byteLength: bytes.length }]);
 });

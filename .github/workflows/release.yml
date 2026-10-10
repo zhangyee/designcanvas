@@ -14,11 +14,13 @@ jobs:
     env:
       DESIGNCANVAS_TEST_PREBUILT: '1'
       RELEASE_TAG: ${{ github.ref_name }}
+      RELEASE_SOURCE_REVISION: ${{ github.sha }}
     outputs:
       version: ${{ steps.pack.outputs.version }}
       filename: ${{ steps.pack.outputs.filename }}
       sha256: ${{ steps.audit.outputs.sha256 }}
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      source-revision: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -42,6 +44,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_SOURCE_REVISION"
           version="$(node -p 'JSON.parse(require("fs").readFileSync("packages/cli/package.json")).version')"
           test "$RELEASE_TAG" = "v$version"
           artifact_dir="$(mktemp -d "$RUNNER_TEMP/designcanvas-release.XXXXXX")"
@@ -58,6 +61,7 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/verify-pack.mjs --tarball "$DESIGNCANVAS_PACK_TARBALL" > "$ALPHA_ARTIFACT_DIR/audit.json"
+          node --input-type=module -e 'import{readFileSync,writeFileSync}from"node:fs";import{join}from"node:path";const f=join(process.env.ALPHA_ARTIFACT_DIR,"audit.json");const p=JSON.parse(readFileSync(f));if(p.ok!==true||process.env.RELEASE_TAG!=="v"+p.releaseVersion||!/^[a-f0-9]{40}$/.test(process.env.RELEASE_SOURCE_REVISION))process.exit(1);writeFileSync(f,JSON.stringify({...p,sourceRevision:process.env.RELEASE_SOURCE_REVISION})+"\n")'
           sha256="$(node -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1])); if(!p.ok)process.exit(1); process.stdout.write(p.tarballSha256)' "$ALPHA_ARTIFACT_DIR/audit.json")"
           printf 'sha256=%s\n' "$sha256" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
@@ -75,7 +79,8 @@ jobs:
     timeout-minutes: 10
     # Required human reviewers + v* tag-only rules MUST be configured. Reviewer
     # downloads the audited tarball, compares its SHA and confirms real IAB and
-    # physical Intel evidence. The UNRUN receipt also blocks an unprotected job.
+    # physical Intel evidence, then supplies a separately pinned receipt through
+    # this protected environment. The repository checklist remains UNRUN.
     environment: alpha-release
     permissions:
       contents: read
@@ -84,6 +89,7 @@ jobs:
       RELEASE_VERSION: ${{ needs.build-audit.outputs.version }}
       RELEASE_FILENAME: ${{ needs.build-audit.outputs.filename }}
       RELEASE_SHA256: ${{ needs.build-audit.outputs.sha256 }}
+      RELEASE_SOURCE_REVISION: ${{ needs.build-audit.outputs.source-revision }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -100,12 +106,24 @@ jobs:
           path: ${{ runner.temp }}/designcanvas-publish
       - name: Enforce human gates and artifact identity without rebuilding
         shell: bash
+        env:
+          DESIGNCANVAS_ALPHA_RECEIPT_JSON: ${{ vars.DESIGNCANVAS_ALPHA_RECEIPT_JSON }}
+          DESIGNCANVAS_ALPHA_RECEIPT_SHA256: ${{ vars.DESIGNCANVAS_ALPHA_RECEIPT_SHA256 }}
         run: |
           set -euo pipefail
-          node scripts/check-release-gates.mjs --version "$RELEASE_VERSION"
-          node --input-type=module -e 'import{readFileSync}from"node:fs";import{createHash}from"node:crypto";import{join}from"node:path";const p=JSON.parse(readFileSync(join(process.env.RUNNER_TEMP,"designcanvas-publish/audit.json")));const b=readFileSync(join(process.env.RUNNER_TEMP,"designcanvas-publish",process.env.RELEASE_FILENAME));const h=createHash("sha256").update(b).digest("hex");if(!p.ok||h!==process.env.RELEASE_SHA256||h!==p.tarballSha256)process.exit(1)'
+          node --input-type=module -e 'import{readFileSync,writeFileSync,chmodSync}from"node:fs";import{createHash}from"node:crypto";import{join}from"node:path";const dir=join(process.env.RUNNER_TEMP,"designcanvas-publish");const p=JSON.parse(readFileSync(join(dir,"audit.json")));const b=readFileSync(join(dir,process.env.RELEASE_FILENAME));const h=createHash("sha256").update(b).digest("hex");if(p.ok!==true||process.env.RELEASE_SOURCE_REVISION!==process.env.GITHUB_SHA||p.sourceRevision!==process.env.RELEASE_SOURCE_REVISION||p.releaseVersion!==process.env.RELEASE_VERSION||h!==process.env.RELEASE_SHA256||h!==p.tarballSha256)process.exit(1);const receipt=process.env.DESIGNCANVAS_ALPHA_RECEIPT_JSON;if(!receipt||Buffer.byteLength(receipt)>65536)process.exit(1);const f=join(dir,"human-receipt.json");writeFileSync(f,receipt,{mode:0o600,flag:"wx"});chmodSync(f,0o400)'
+          node scripts/check-release-gates.mjs --receipt "$RUNNER_TEMP/designcanvas-publish/human-receipt.json" --receipt-sha256 "$DESIGNCANVAS_ALPHA_RECEIPT_SHA256" --version "$RELEASE_VERSION" --source-revision "$RELEASE_SOURCE_REVISION" --tarball-sha256 "$RELEASE_SHA256" > "$RUNNER_TEMP/designcanvas-publish/human-binding.json"
+      - name: Preserve the validated human receipt as immutable release evidence
+        uses: actions/upload-artifact@v7
+        with:
+          name: human-alpha-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/designcanvas-publish/human-receipt.json
+            ${{ runner.temp }}/designcanvas-publish/human-binding.json
+          if-no-files-found: error
+          retention-days: 90
       - name: OIDC Trusted Publishing with provenance — the same tarball
         shell: bash
         run: |
           set -euo pipefail
-          env -u NODE_AUTH_TOKEN -u NPM_TOKEN npm publish "$RUNNER_TEMP/designcanvas-publish/$RELEASE_FILENAME" --ignore-scripts --provenance --access public --tag alpha
+          env -u NODE_AUTH_TOKEN -u NPM_TOKEN npm publish "$RUNNER_TEMP/designcanvas-publish/$RELEASE_FILENAME" --ignore-scripts --provenance --access public

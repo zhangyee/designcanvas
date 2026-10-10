@@ -1,6 +1,8 @@
 import { constants } from 'node:fs';
 import { access, lstat, open, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { constants as bufferConstants } from 'node:buffer';
+import { getHeapStatistics } from 'node:v8';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { ArtboardDocumentV1Schema, BriefV1Schema, DesignCanvasError, readProcessIdentities, RevisionHistoryV1Schema, TaskManifestV1Schema, UuidSchema, validProcessIdentity } from '@designcanvas/core';
@@ -13,9 +15,21 @@ interface Check { id: string; status: 'pass' | 'warn' | 'fail' | 'skip'; code: s
 const Runtime = z.object({ schemaVersion: z.literal(1), host: z.literal('127.0.0.1'), port: z.number().int().min(1).max(65535), pid: z.number().int().min(1).max(0x7fffffff), startedAt: z.string().datetime(), projectHash: z.string().regex(/^[a-f0-9]{64}$/), instanceId: z.string().regex(/^[A-Za-z0-9_-]{43}$/), processIdentity: z.custom<ProcessIdentity>(validProcessIdentity).optional() }).strict();
 const exists = async (path: string) => { try { await lstat(path); return true; } catch (error) { if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return false; throw error; } };
 async function directory(path: string) { const stat = await lstat(path); if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid?.() || (stat.mode & 0o7777) !== 0o700) throw new Error('Unsafe directory'); await access(path, constants.R_OK | constants.W_OK | constants.X_OK); }
-async function privateRead(path: string, maximum = 32 * 1024 * 1024): Promise<Buffer> {
+class DiagnosticReadLimit extends Error {}
+async function privateRead(path: string, maximum?: number): Promise<Buffer> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try { const stat = await file.stat(); if (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o7777) !== 0o600 || stat.size > maximum) throw new Error('Unsafe file'); return await file.readFile(); } finally { await file.close(); }
+  try {
+    const stat = await file.stat(); if (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o7777) !== 0o600 || !Number.isSafeInteger(stat.size) || stat.size < 0) throw new Error('Unsafe file');
+    if (maximum !== undefined && stat.size > maximum) throw new Error('Unsafe control file');
+    // Canonical JSON has no product byte quota. Reserve headroom for UTF-8,
+    // JSON.parse and strict schema validation instead of a fixed 32 MiB cap.
+    // Resource-limited diagnosis is incomplete, never evidence of corruption.
+    const heap = getHeapStatistics(); const budget = Math.floor((heap.heap_size_limit - heap.used_heap_size) / 16);
+    if (maximum === undefined && (stat.size > budget || stat.size > bufferConstants.MAX_STRING_LENGTH || stat.size > bufferConstants.MAX_LENGTH)) throw new DiagnosticReadLimit();
+    const bytes = Buffer.alloc(stat.size); let position = 0;
+    while (position < bytes.length) { const { bytesRead } = await file.read(bytes, position, Math.min(1024 * 1024, bytes.length - position), position); if (!bytesRead) throw new Error('Truncated file'); position += bytesRead; }
+    if ((await file.stat()).size !== stat.size) throw new Error('Changed file'); return bytes;
+  } finally { await file.close(); }
 }
 
 /** Never pass arbitrary filesystem/schema/network error text to the report. */
@@ -28,7 +42,7 @@ export async function diagnose(project: ProjectContext) {
   } catch { add('storage', 'fail', await exists(project.dataRoot) ? 'UNSAFE_STORAGE' : 'PROJECT_NOT_INITIALIZED', 'Initialize the project or repair owned private storage permissions'); }
   if (!storage) add('canonical-schema', 'skip', 'STORAGE_UNAVAILABLE', 'Resolve the storage check first');
   else {
-    let newer = false; let invalid = false;
+    let newer = false; let invalid = false; let limited = false;
     try {
       const metadata = JSON.parse((await privateRead(join(project.dataRoot, 'project.json'))).toString()); if (metadata.schemaVersion > 1) newer = true; else if (metadata.schemaVersion !== 1) invalid = true;
       for (const name of (await readdir(join(project.dataRoot, 'tasks'))).sort()) {
@@ -64,8 +78,12 @@ export async function diagnose(project: ProjectContext) {
         };
         await visit(manifest);
       }
-    } catch { invalid = true; }
+    } catch (error) {
+      if (error instanceof DiagnosticReadLimit || error && typeof error === 'object' && 'code' in error && ['ENOMEM', 'ERR_STRING_TOO_LONG', 'ERR_BUFFER_TOO_LARGE'].includes(String(error.code))) limited = true;
+      else invalid = true;
+    }
     if (invalid) add('canonical-schema', 'fail', 'CANONICAL_SCHEMA_INVALID', 'Restore valid canonical data or upgrade before writing');
+    else if (limited) add('canonical-schema', 'skip', 'CANONICAL_CHECK_LIMIT', 'Retry doctor with more Node diagnostic memory; canonical data was not fully checked', { readOnly: true });
     else if (newer) add('canonical-schema', 'warn', 'SCHEMA_TOO_NEW', 'Upgrade DesignCanvas; newer canonical data is read-only', { readOnly: true });
     else add('canonical-schema', 'pass', 'SCHEMA_READABLE', 'No action needed');
   }

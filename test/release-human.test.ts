@@ -1,8 +1,10 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect, it } from 'vitest';
+import { humanReceipt, releaseRevision, releaseTarballSha } from './fixtures/release-receipt.js';
 
 const ids = ['brief-confirmation', 'current-conversation-iab', 'annotation-element', 'annotation-region', 'annotation-artboard', 'no-action-before-send', 'sent-cli-mutation', 'sse-refresh', 'png-and-mixed-pdf', 'restart-reopen', 'application-source-unchanged', 'physical-intel'];
 it.each(['UNRUN', 'BLOCKED', 'FAIL', 'PASS-without-evidence'])('blocks publication with incomplete real-human evidence: %s', async status => {
@@ -21,4 +23,51 @@ it('rejects a fabricated all-PASS receipt for a different release source under G
     expect(result.status, result.stdout).toBe(1);
     expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: 'HUMAN_RELEASE_GATE_BLOCKED' } });
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+async function verifyReceipt(source: string, options: { pin?: string; revision?: string; version?: string; sha?: string; extraArgs?: string[] } = {}) {
+  const directory = await mkdtemp(join(tmpdir(), 'designcanvas-human-gate-'));
+  try {
+    const receipt = join(directory, 'receipt.json'); await writeFile(receipt, source);
+    const args = ['--receipt', receipt, '--receipt-sha256', options.pin ?? createHash('sha256').update(source).digest('hex'), '--version', options.version ?? '0.1.0', '--source-revision', options.revision ?? releaseRevision, '--tarball-sha256', options.sha ?? releaseTarballSha, ...(options.extraArgs ?? [])];
+    return spawnSync(process.execPath, [resolve('scripts/check-release-gates.mjs'), ...args], { encoding: 'utf8', env: { ...process.env, GITHUB_SHA: releaseRevision, RELEASE_SOURCE_REVISION: releaseRevision, RELEASE_VERSION: '0.1.0', RELEASE_SHA256: releaseTarballSha } });
+  } finally { await rm(directory, { recursive: true, force: true }); }
+}
+
+it('accepts only a content-pinned independent human receipt bound to the exact audited release', async () => {
+  const source = JSON.stringify(humanReceipt()); const result = await verifyReceipt(source);
+  expect(result.status, result.stdout).toBe(0);
+  expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, releaseVersion: '0.1.0', sourceRevision: releaseRevision, tarballSha256: releaseTarballSha, receiptSha256: createHash('sha256').update(source).digest('hex') });
+});
+
+it.each(['releaseVersion', 'sourceRevision', 'tarballSha256', 'receiptSource', 'recordedAt'] as const)('rejects a missing or mismatched %s', async field => {
+  const receipt: Record<string, unknown> = humanReceipt(); delete receipt[field];
+  const missing = await verifyReceipt(JSON.stringify(receipt)); expect(missing.status, missing.stdout).toBe(1);
+  receipt[field] = field === 'sourceRevision' ? 'a'.repeat(40) : field === 'tarballSha256' ? 'd'.repeat(64) : field === 'releaseVersion' ? '0.2.0' : 'Untrusted';
+  const mismatch = await verifyReceipt(JSON.stringify(receipt)); expect(mismatch.status, mismatch.stdout).toBe(1);
+});
+it.each([
+  { pin: '0'.repeat(64) }, { revision: 'a'.repeat(40) }, { version: '0.2.0' }, { sha: 'd'.repeat(64) }, { extraArgs: ['--version', '0.1.0'] },
+])('rejects a drifted content pin, conflicting release input or duplicate option: %j', async options => {
+  const result = await verifyReceipt(JSON.stringify(humanReceipt()), options);
+  expect(result.status, result.stdout).toBe(1); expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: 'HUMAN_RELEASE_GATE_BLOCKED' } });
+});
+it.each(['duplicate-root', 'escaped-duplicate', 'duplicate-case-key', 'extra-root', 'extra-case', 'duplicate-case', 'oversized', 'deep'] as const)('rejects ambiguous or unbounded external receipt input: %s', async kind => {
+  const receipt = humanReceipt(); let source = JSON.stringify(receipt);
+  if (kind === 'duplicate-root') source = source.replace('{', '{"sourceRevision":"' + releaseRevision + '",');
+  if (kind === 'escaped-duplicate') source = source.replace('{', '{"source\\u0052evision":"' + releaseRevision + '",');
+  if (kind === 'duplicate-case-key') source = source.replace('"status":"PASS"', '"status":"PASS","status":"PASS"');
+  if (kind === 'extra-root') source = JSON.stringify({ ...receipt, approval: true });
+  if (kind === 'extra-case') source = source.replace('"status":"PASS"', '"status":"PASS","approval":true');
+  if (kind === 'duplicate-case') { receipt.cases[1] = receipt.cases[0]!; source = JSON.stringify(receipt); }
+  if (kind === 'oversized') source += ' '.repeat(70_000);
+  if (kind === 'deep') source = '{"extra":' + '['.repeat(30) + '0' + ']'.repeat(30) + '}';
+  const result = await verifyReceipt(source); expect(result.status, result.stdout).toBe(1);
+});
+it.each(['UNRUN', 'BLOCKED', 'FAIL', 'empty-evidence', 'empty-reviewer'])('rejects an independently pinned receipt with incomplete human observations: %s', async kind => {
+  const receipt = humanReceipt();
+  if (kind === 'empty-reviewer') receipt.reviewer = '';
+  else if (kind === 'empty-evidence') receipt.cases[0]!.evidence = '';
+  else receipt.cases[0]!.status = kind;
+  const result = await verifyReceipt(JSON.stringify(receipt)); expect(result.status, result.stdout).toBe(1);
 });

@@ -1,8 +1,10 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, it } from 'vitest';
+import { humanReceipt, releaseRevision } from './fixtures/release-receipt.js';
 
 function workflow() {
   const parsed = spawnSync('ruby', ['-rjson', '-ryaml', '-e', 'puts JSON.generate(YAML.load_file(ARGV[0]))', resolve('.github/workflows/release.yml')], { encoding: 'utf8' });
@@ -22,5 +24,27 @@ it('publishes the audited tarball to npm default latest, never an additional Alp
     const args: string[] = JSON.parse(await readFile(argsFile, 'utf8'));
     expect(args.slice(0, 2)).toEqual(['publish', join(directory, 'designcanvas-publish/designcanvas-cli-0.1.0.tgz')]);
     const tag = args.indexOf('--tag'); expect(tag === -1 || args[tag + 1] === 'latest', args.join(' ')).toBe(true);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+it.each(['exact', 'receipt-hash', 'receipt-source', 'receipt-version', 'receipt-tarball', 'audit-source', 'audit-version', 'artifact', 'current-source', 'missing-receipt'] as const)('enforces protected receipt and build-audit identity in the actual publish workflow: %s', async kind => {
+  const directory = await mkdtemp(join(tmpdir(), 'designcanvas-workflow-'));
+  try {
+    const target = join(directory, 'designcanvas-publish'); await mkdir(target);
+    const bytes = Buffer.from('Audited fixture tarball bytes'); const sha = createHash('sha256').update(bytes).digest('hex');
+    await writeFile(join(target, 'designcanvas-cli-0.1.0.tgz'), kind === 'artifact' ? 'Different bytes' : bytes);
+    await writeFile(join(target, 'audit.json'), JSON.stringify({ schemaVersion: 1, ok: true, releaseVersion: kind === 'audit-version' ? '0.2.0' : '0.1.0', sourceRevision: kind === 'audit-source' ? 'a'.repeat(40) : releaseRevision, tarballSha256: sha }));
+    const receipt = humanReceipt(); receipt.tarballSha256 = sha;
+    if (kind === 'receipt-source') receipt.sourceRevision = 'a'.repeat(40);
+    if (kind === 'receipt-version') receipt.releaseVersion = '0.2.0';
+    if (kind === 'receipt-tarball') receipt.tarballSha256 = 'd'.repeat(64);
+    const source = JSON.stringify(receipt); const pin = createHash('sha256').update(source).digest('hex');
+    const step = workflow().jobs.publish.steps.find((entry: any) => entry.name === 'Enforce human gates and artifact identity without rebuilding');
+    const result = spawnSync('bash', ['-c', step.run], { encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: directory, RELEASE_FILENAME: 'designcanvas-cli-0.1.0.tgz', RELEASE_VERSION: '0.1.0', RELEASE_SOURCE_REVISION: releaseRevision, RELEASE_SHA256: sha, GITHUB_SHA: kind === 'current-source' ? 'a'.repeat(40) : releaseRevision, DESIGNCANVAS_ALPHA_RECEIPT_JSON: kind === 'missing-receipt' ? '' : source, DESIGNCANVAS_ALPHA_RECEIPT_SHA256: kind === 'receipt-hash' ? '0'.repeat(64) : pin } });
+    expect(result.status, result.stdout + result.stderr).toBe(kind === 'exact' ? 0 : 1);
+    if (kind === 'exact') {
+      expect(await readFile(join(target, 'human-receipt.json'), 'utf8')).toBe(source);
+      expect(JSON.parse(await readFile(join(target, 'human-binding.json'), 'utf8'))).toMatchObject({ ok: true, sourceRevision: releaseRevision, tarballSha256: sha, receiptSha256: pin });
+    }
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
