@@ -1,5 +1,6 @@
 import XCTest
 import Foundation
+import Darwin
 @testable import DesignCanvasExporter
 
 final class SecureDirectoryTests: XCTestCase {
@@ -30,15 +31,16 @@ final class SecureDirectoryTests: XCTestCase {
         }
         try empty(canonical)
     }
-    func testAlreadyOpenedParentRemainsAnchoredAfterExchangeDuringWalk() throws {
+    func testAlreadyOpenedParentDetectsExchangeBeforeCreatingDescendants() throws {
         let (root, canonical) = try fixture()
         let forbidden = try SecureDirectory.open(canonical.path)
         let base = try SecureDirectory.open(root.path, excluding: forbidden)
         let parent = try base.descend("parent", create: true)
         let moved = try swap(root.appendingPathComponent("parent"), to: canonical)
-        let output = try parent.descend("new", create: true).descend("deep", create: true)
-        try output.publish(Data("image".utf8), named: "board.png")
-        XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent("new/deep/board.png")), Data("image".utf8))
+        XCTAssertThrowsError(try parent.descend("new", create: true).descend("deep", create: true)) { error in
+            XCTAssertEqual((error as? ExportFailure)?.code, "OUTPUT_DIRECTORY_MOVED")
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: moved.path), [])
         try empty(canonical)
     }
     func testChildSwapDuringWalkIsRejectedWithoutCanonicalMutation() throws {
@@ -49,19 +51,19 @@ final class SecureDirectoryTests: XCTestCase {
         XCTAssertThrowsError(try parent.descend("child", create: true).descend("deep", create: true))
         try empty(canonical)
     }
-    func testPublicationAndManifestRemainAnchoredAcrossOutputExchange() throws {
+    func testExchangeBeforeCommitRollsBackBatchAndPrivateStaging() throws {
         let (root, canonical) = try fixture()
         let forbidden = try SecureDirectory.open(canonical.path)
         let path = root.appendingPathComponent("output")
         let output = try SecureDirectory.open(path.path, create: true, excluding: forbidden)
+        try output.publish(Data("earlier".utf8), named: "earlier.png")
+        try Data("user file".utf8).write(to: path.appendingPathComponent("existing.txt"))
         let pending = try output.prepare(Data("png".utf8), named: "board.png")
         let moved = try swap(path, to: canonical)
-        try pending.commit()
-        try output.publish(Data("pdf".utf8), named: "export.pdf")
-        try output.publish(Data("{\"schemaVersion\":1}".utf8), named: "manifest.json")
-        XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent("board.png")), Data("png".utf8))
-        XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent("export.pdf")), Data("pdf".utf8))
-        XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent("manifest.json")), Data("{\"schemaVersion\":1}".utf8))
+        XCTAssertThrowsError(try pending.commit()) { error in
+            XCTAssertEqual((error as? ExportFailure)?.code, "OUTPUT_DIRECTORY_MOVED")
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: moved.path), ["existing.txt"])
         try empty(canonical)
     }
     func testNoClobberAndLeafSymlinksNeverModifyTheirTargets() throws {
@@ -75,5 +77,100 @@ final class SecureDirectoryTests: XCTestCase {
         XCTAssertThrowsError(try output.publish(Data("manifest".utf8), named: "manifest.json"))
         XCTAssertThrowsError(try output.publish(Data(), named: "../escape"))
         try empty(canonical)
+    }
+    func testMoveAfterPublicationCleansOnlyBatchOwnedInodes() throws {
+        let (root, canonical) = try fixture()
+        let outputPath = root.appendingPathComponent("output")
+        let output = try SecureDirectory.open(outputPath.path, create: true, excluding: SecureDirectory.open(canonical.path))
+        try output.publish(Data("png".utf8), named: "board.png")
+        try output.publish(Data("{}".utf8), named: "manifest.json")
+        // A preexisting/user replacement must not be deleted by batch rollback.
+        try FileManager.default.removeItem(at: outputPath.appendingPathComponent("board.png"))
+        try Data("user replacement".utf8).write(to: outputPath.appendingPathComponent("board.png"))
+        let moved = canonical.appendingPathComponent("moved")
+        try FileManager.default.moveItem(at: outputPath, to: moved)
+        XCTAssertThrowsError(try output.prepare(Data(), named: "later.png")) { error in
+            XCTAssertEqual((error as? ExportFailure)?.code, "OUTPUT_DIRECTORY_MOVED")
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: moved.path), ["board.png"])
+        XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent("board.png")), Data("user replacement".utf8))
+    }
+    func testReplacedTemporarySourceCannotPublishAttackerBytes() throws {
+        let (root, canonical) = try fixture()
+        let output = try SecureDirectory.open(root.path, excluding: SecureDirectory.open(canonical.path))
+        let pending = try output.prepare(Data("trusted".utf8), named: "board.png")
+        let temporary = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first { $0.lastPathComponent.hasPrefix(".export-") })
+        let isDirectory = try temporary.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+        let source = isDirectory ? temporary.appendingPathComponent("payload") : temporary
+        try FileManager.default.removeItem(at: source)
+        try Data("attacker".utf8).write(to: source)
+        XCTAssertThrowsError(try pending.commit())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("board.png").path))
+        try empty(canonical)
+    }
+    func testReplacedStagingNameIsRejectedAndOriginalPrivateDirectoryIsCleaned() throws {
+        let (root, canonical) = try fixture()
+        let output = try SecureDirectory.open(root.path, excluding: SecureDirectory.open(canonical.path))
+        let pending = try output.prepare(Data("trusted".utf8), named: "board.png")
+        let stage = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first { $0.lastPathComponent.hasPrefix(".export-") })
+        let moved = stage.appendingPathExtension("moved")
+        try FileManager.default.moveItem(at: stage, to: moved)
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false)
+        try Data("attacker".utf8).write(to: stage.appendingPathComponent("payload"))
+        XCTAssertThrowsError(try pending.commit()) { error in
+            XCTAssertEqual((error as? ExportFailure)?.code, "OUTPUT_SOURCE_CHANGED")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("board.png").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: moved.path))
+        XCTAssertEqual(try Data(contentsOf: stage.appendingPathComponent("payload")), Data("attacker".utf8))
+    }
+    func testInPlaceSourceTamperingAndPostPublicationChangesCannotPassFinalValidation() throws {
+        let (root, canonical) = try fixture()
+        let output = try SecureDirectory.open(root.path, excluding: SecureDirectory.open(canonical.path))
+        let pending = try output.prepare(Data("trusted".utf8), named: "board.png")
+        let stage = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first { $0.lastPathComponent.hasPrefix(".export-") })
+        let handle = try FileHandle(forWritingTo: stage.appendingPathComponent("payload"))
+        try handle.write(contentsOf: Data("changed".utf8)); try handle.close()
+        XCTAssertThrowsError(try pending.commit())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("board.png").path))
+        try output.publish(Data("manifest".utf8), named: "manifest.json")
+        let moved = try swap(root, to: canonical)
+        // Same-uid directory relocation is outside prevention guarantees, but a
+        // final validation must detect it and remove this batch's own publication.
+        XCTAssertThrowsError(try output.finish()) { error in
+            XCTAssertEqual((error as? ExportFailure)?.code, "OUTPUT_DIRECTORY_MOVED")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: moved.appendingPathComponent("manifest.json").path))
+        addTeardownBlock { try? FileManager.default.removeItem(at: moved) }
+    }
+    func testRejectsWritableAncestorsWithoutStickyAndForeignOwnedOutput() throws {
+        let (root, canonical) = try fixture()
+        let forbidden = try SecureDirectory.open(canonical.path)
+        for mode: mode_t in [0o777, 0o775] {
+            let parent = root.appendingPathComponent("mutable-\(mode)")
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false)
+            XCTAssertEqual(chmod(parent.path, mode), 0)
+            XCTAssertThrowsError(try SecureDirectory.open(parent.appendingPathComponent("output").path, create: true, excluding: forbidden))
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: parent.path), [])
+        }
+        XCTAssertThrowsError(try SecureDirectory.open("/private/tmp", excluding: forbidden))
+    }
+    func testStickyTmpAllowsOwnedPrivateOutputAndPublicationSources() throws {
+        let (_, canonical) = try fixture()
+        let path = URL(fileURLWithPath: "/private/tmp/dc-export-\(UUID().uuidString)/nested")
+        addTeardownBlock { try? FileManager.default.removeItem(at: path.deletingLastPathComponent()) }
+        let output = try SecureDirectory.open(path.path, create: true, excluding: SecureDirectory.open(canonical.path))
+        let pending = try output.prepare(Data("png".utf8), named: "board.png")
+        let entries = try FileManager.default.contentsOfDirectory(at: path, includingPropertiesForKeys: [.isDirectoryKey])
+        let stage = try XCTUnwrap(entries.first)
+        XCTAssertEqual(try stage.resourceValues(forKeys: [.isDirectoryKey]).isDirectory, true)
+        for privatePath in [path, path.deletingLastPathComponent(), stage] {
+            XCTAssertEqual((try FileManager.default.attributesOfItem(atPath: privatePath.path)[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+        }
+        XCTAssertEqual((try FileManager.default.attributesOfItem(atPath: stage.appendingPathComponent("payload").path)[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        try pending.commit()
+        XCTAssertEqual(try output.finish(), path.path)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: output.displayPath).appendingPathComponent("board.png")), Data("png".utf8))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: path.path), ["board.png"])
     }
 }

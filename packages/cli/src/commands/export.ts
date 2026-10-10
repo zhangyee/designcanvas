@@ -93,7 +93,7 @@ async function exportDesign(project: ProjectContext, input: unknown, format: 'pn
     }
     if ((await readTask(project, value.taskId)).taskRevision !== manifest.taskRevision) throw new DesignCanvasError('REVISION_CONFLICT', 'Task changed while preparing export');
     const response = await runHelper({ schemaVersion: 1, taskId: value.taskId, taskRevision: manifest.taskRevision, inputRoot: staging, canonicalRoot: project.dataRoot, outputDirectory, format, scale: value.scale, timeoutMs: 15000, artboards, assets, preparationResults: [...preparationErrors.values()], artboardOrder: ids }, ids.length);
-    if (response.error) throw new DesignCanvasError(response.error.code, response.error.message);
+    if (response.error) throw new DesignCanvasError(response.error.code, response.error.message, { details: response as unknown as JsonValue });
     if (!response.manifest || response.results.length !== ids.length || response.results.some((result, index) => {
       const expectedRevision = artboards.find(board => board.artboardId === ids[index])?.artboardRevision ?? preparationErrors.get(ids[index]!)?.artboardRevision ?? null;
       return result.artboardId !== ids[index] || result.taskRevision !== manifest.taskRevision || (result.artboardRevision ?? null) !== expectedRevision;

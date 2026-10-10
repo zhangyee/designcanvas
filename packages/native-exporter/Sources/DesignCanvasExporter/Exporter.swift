@@ -12,7 +12,11 @@ struct ExportRequest: Codable {
     var preparationResults: [ExportResult]? = nil
     var artboardOrder: [String]? = nil
 }
-struct ExportFailure: Error, Codable { var code: String; var message: String; init(_ code: String, _ message: String) { self.code = code; self.message = message } }
+struct ExportFailure: Error, Codable {
+    var code: String; var message: String
+    init(_ code: String, _ message: String) { self.code = code; self.message = message }
+    var invalidatesOutput: Bool { ["OUTPUT_DIRECTORY_MOVED", "OUTPUT_SOURCE_CHANGED"].contains(code) }
+}
 struct ExportResult: Codable {
     var artboardId: String; var taskRevision: Int; var artboardRevision: Int?; var destination: String
     var logicalSize: ExportSize?; var pixelSize: ExportSize?; var ok: Bool; var error: ExportFailure?
@@ -49,6 +53,7 @@ func inputFile(_ root: URL, _ name: String) throws -> URL {
 @MainActor final class Exporter {
     func export(_ request: ExportRequest) async -> ExportResponse {
         var response = ExportResponse(results: [])
+        var destination: SecureDirectory?
         do {
             let prepared = request.preparationResults ?? []
             let ids = request.artboards.map(\.artboardId) + prepared.map(\.artboardId)
@@ -61,11 +66,12 @@ func inputFile(_ root: URL, _ name: String) throws -> URL {
             let root = try safeURL(request.inputRoot)
             let canonical = try SecureDirectory.open(request.canonicalRoot)
             let output = try SecureDirectory.open(request.outputDirectory, create: true, excluding: canonical)
+            destination = output
             var pages: [(CGImage, ExportSize)] = []
             for board in request.artboards {
                 let scale = request.format == "pdf" ? 2 : request.scale
                 let logicalSize = board.width.isFinite && board.height.isFinite ? ExportSize(width: board.width, height: board.height) : nil
-                var result = ExportResult(artboardId: board.artboardId, taskRevision: request.taskRevision, artboardRevision: board.artboardRevision, destination: "\(output.displayPath)/\(request.format == "pdf" ? "export.pdf" : "\(board.artboardId).png")", logicalSize: logicalSize, pixelSize: nil, ok: false)
+                var result = ExportResult(artboardId: board.artboardId, taskRevision: request.taskRevision, artboardRevision: board.artboardRevision, destination: "", logicalSize: logicalSize, pixelSize: nil, ok: false)
                 do {
                     guard UUID(uuidString: board.artboardId) != nil, (0...9_007_199_254_740_991).contains(board.artboardRevision) else { throw ExportFailure("INVALID_INPUT", "Invalid artboard identity or revision") }
                     let pixelWidth = (board.width * Double(scale)).rounded(.up), pixelHeight = (board.height * Double(scale)).rounded(.up)
@@ -83,6 +89,7 @@ func inputFile(_ root: URL, _ name: String) throws -> URL {
                               ["image/png", "image/jpeg", "image/gif", "image/webp", "font/woff", "font/woff2"].contains(asset.mimeType) else { throw ExportFailure("INVALID_ASSET", "Only authorized passive assets are supported") }
                         resources["/assets/\(sha)"] = (try Data(contentsOf: inputFile(root, asset.file)), asset.mimeType)
                     }
+                    _ = try output.validatedPath()
                     let image = try await Renderer().render(board, scale: scale, timeoutMs: request.timeoutMs, resources: resources)
                     guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { throw ExportFailure("PNG_FAILED", "Cannot encode PNG") }
                     if request.format == "png" {
@@ -92,27 +99,53 @@ func inputFile(_ root: URL, _ name: String) throws -> URL {
                         pages.append((raster, ExportSize(width: board.width, height: board.height)))
                     }
                     result.ok = true
-                } catch { result.error = error as? ExportFailure ?? ExportFailure("RENDER_FAILED", error.localizedDescription) }
+                } catch {
+                    if let failure = error as? ExportFailure, failure.invalidatesOutput { throw failure }
+                    result.error = error as? ExportFailure ?? ExportFailure("RENDER_FAILED", error.localizedDescription)
+                }
                 response.results.append(result)
             }
             if request.format == "pdf", !pages.isEmpty {
                 do { try output.publish(assemblePDF(pages), named: "export.pdf") }
-                catch { for index in response.results.indices where response.results[index].ok { response.results[index].ok = false; response.results[index].error = error as? ExportFailure ?? ExportFailure("WRITE_FAILED", error.localizedDescription) } }
+                catch {
+                    if let failure = error as? ExportFailure, failure.invalidatesOutput { throw failure }
+                    for index in response.results.indices where response.results[index].ok { response.results[index].ok = false; response.results[index].error = error as? ExportFailure ?? ExportFailure("WRITE_FAILED", error.localizedDescription) }
+                }
             }
+            let finalPath = try output.finish()
             let allResults = response.results + prepared.map { item -> ExportResult in
                 var item = item
-                item.destination = "\(output.displayPath)/\(request.format == "pdf" ? "export.pdf" : "\(item.artboardId).png")"
+                item.destination = ""
                 return item
             }
             response.results = order.compactMap { id in allResults.first(where: { $0.artboardId == id }) }
-            response.manifest = "\(output.displayPath)/manifest.json"
+            for index in response.results.indices {
+                response.results[index].destination = "\(finalPath)/\(request.format == "pdf" ? "export.pdf" : "\(response.results[index].artboardId).png")"
+            }
+            response.manifest = "\(finalPath)/manifest.json"
             let manifest = ExportManifest(taskId: request.taskId, taskRevision: request.taskRevision, format: request.format, scale: request.format == "pdf" ? 2 : request.scale, results: response.results, manifest: response.manifest!)
             do {
                 let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
                 var data = try encoder.encode(manifest); data.append(10)
                 try output.publish(data, named: "manifest.json")
-            } catch { response.manifestError = ExportFailure("MANIFEST_WRITE_FAILED", "Export files were retained but the manifest could not be published") }
-        } catch { response.error = error as? ExportFailure ?? ExportFailure("INVALID_INPUT", error.localizedDescription) }
+            } catch {
+                if let failure = error as? ExportFailure, failure.invalidatesOutput { throw failure }
+                response.manifestError = ExportFailure("MANIFEST_WRITE_FAILED", "Export files were retained but the manifest could not be published")
+            }
+            _ = try output.finish()
+        } catch {
+            let failure = error as? ExportFailure ?? ExportFailure("INVALID_INPUT", error.localizedDescription)
+            if failure.invalidatesOutput {
+                destination?.rollback()
+                var results = request.artboards.map { board in
+                    ExportResult(artboardId: board.artboardId, taskRevision: request.taskRevision, artboardRevision: board.artboardRevision, destination: "", logicalSize: board.width.isFinite && board.height.isFinite ? ExportSize(width: board.width, height: board.height) : nil, pixelSize: nil, ok: false, error: failure)
+                } + (request.preparationResults ?? []).map { item in
+                    var item = item; item.destination = ""; item.ok = false; item.error = failure; return item
+                }
+                if let order = request.artboardOrder { results = order.compactMap { id in results.first(where: { $0.artboardId == id }) } }
+                response = ExportResponse(results: results, error: failure)
+            } else { response.error = failure }
+        }
         return response
     }
 }

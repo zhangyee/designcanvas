@@ -42,6 +42,36 @@ import PDFKit
         XCTAssertFalse(try XCTUnwrap(repeated.results.first).ok)
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("\(last.artboardId).png").path))
     }
+    func testMovingOutputDuringRenderingReturnsBatchFailureWithoutStaleDestinations() async throws {
+        let root = try fixture(), boards = try [board(root), board(root), board(root)]
+        var input = request(root, boards: boards)
+        let output = root.appendingPathComponent("output"), canonical = root.appendingPathComponent(".designcanvas")
+        let moved = canonical.appendingPathComponent("moved-output")
+        input.outputDirectory = output.path
+        // Observe an actual completed first PNG; the next WKWebView render yields
+        // the actor while this real filesystem operation moves the output.
+        let mover = Task { @MainActor in
+            for _ in 0..<5000 {
+                if FileManager.default.fileExists(atPath: output.appendingPathComponent("\(boards[0].artboardId).png").path) {
+                    try FileManager.default.moveItem(at: output, to: moved)
+                    try FileManager.default.createSymbolicLink(atPath: output.path, withDestinationPath: canonical.path)
+                    return true
+                }
+                try await Task.sleep(nanoseconds: 1_000_000)
+            }
+            return false
+        }
+        let response = await Exporter().export(input)
+        let didMove = try await mover.value
+        XCTAssertTrue(didMove)
+        XCTAssertEqual(response.error?.code, "OUTPUT_DIRECTORY_MOVED")
+        XCTAssertEqual(response.results.map(\.ok), [false, false, false])
+        XCTAssertEqual(response.results.map(\.artboardId), boards.map(\.artboardId))
+        XCTAssertTrue(response.results.allSatisfy { $0.destination.isEmpty && $0.error?.code == "OUTPUT_DIRECTORY_MOVED" && $0.taskRevision == 3 && $0.artboardRevision == 2 })
+        XCTAssertNil(response.manifest)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: moved.path), [])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: canonical.path), ["moved-output"])
+    }
     func testPDFMixedLogicalPages() async throws {
         let root = try fixture()
         let response = await Exporter().export(request(root, boards: [try board(root), try board(root, width: 39, height: 84)], format: "pdf"))
