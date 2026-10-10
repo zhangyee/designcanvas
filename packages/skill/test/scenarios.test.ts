@@ -63,3 +63,14 @@ it('requires an explicit asset inventory and fails closed on incomplete evidence
     expect(gate({ ...design, missingAssets: [selection] })).toMatchObject({ next: 'choose-assets', assetActions: [] });
   }
 });
+
+it.each(['placeholder', 'network-search'])('rejects duplicate missing-asset purposes with second selection %s, even after confirmation', selection => {
+  const missingAssets = [
+    { purpose: 'Hero', selection: 'placeholder', evidence: statement('Use a placeholder for Hero') },
+    { purpose: 'Hero', selection, evidence: statement(`Use ${selection} for Hero`) },
+  ];
+  for (const confirmed of [false, true]) {
+    const evidence = { ...design, missingAssets, ...(confirmed ? { taskId: 'checkout', brief: { taskId: 'checkout', revision: 1, written: true, shown: true }, confirmation: { taskId: 'checkout', briefRevision: 1, evidence: statement('Confirmed') } } : {}) };
+    expect(gate(evidence)).toMatchObject({ next: 'choose-assets', assetActions: [], cliCalls: [] });
+  }
+});

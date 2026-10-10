@@ -1,4 +1,5 @@
-import { lstat, mkdir, readFile, readdir, realpath, rename, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, realpath, rename, symlink, writeFile, unlink, cp } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { expect, it } from 'vitest';
 import { openProject } from '@designcanvas/core';
@@ -6,6 +7,13 @@ import { manageSkill } from '../src/commands/skill.js';
 import { fixture } from './cli-fixture.js';
 
 const destination = (project: string) => join(project, '.agents/skills/designcanvas');
+
+async function crash(project: string, runtime: string, mode: string) {
+  return new Promise<NodeJS.Signals | null>((done, reject) => {
+    const child = spawn(process.execPath, ['--import', resolve('packages/cli/test/fixtures/skill-crash.mjs'), resolve('packages/cli/dist/bin.js'), 'skill', 'upgrade', '--json'], { cwd: project, env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: runtime, SKILL_TEST_CRASH: mode }, stdio: 'ignore' });
+    child.on('error', reject); child.on('close', (_code, signal) => done(signal));
+  });
+}
 
 it('init installs /design, preserves AGENTS.md, and repeated install preserves managed customization until upgrade', async () => {
   const { project, cli } = await fixture();
@@ -131,5 +139,75 @@ it('link upgrade and unlink preserve every workspace source file', async () => {
     expect((await cli(['skill', action])).exitCode).toBe(0);
     expect((await lstat(join(destination(project), 'SKILL.md'))).isSymbolicLink()).toBe(false);
     expect(await readFile(source, 'utf8')).toBe(original);
+  }
+});
+
+it.each(['stage-created', 'backup-partial', 'backup-empty', 'journal-published', 'stage-receipt-linked', 'stage-file-writing'])('recovers %s SIGKILL residue through every lifecycle entry', async mode => {
+  for (const command of [['skill', 'install'], ['skill', 'upgrade'], ['skill', 'unlink'], ['init']]) {
+    const { project, runtime, cli } = await fixture();
+    expect((await cli(['skill', 'install'])).exitCode).toBe(0);
+    expect(await crash(project, runtime, mode)).toBe('SIGKILL');
+    const parent = join(project, '.agents/skills');
+    if (mode === 'stage-created') expect(await readdir(join(parent, '.designcanvas-stage'))).toEqual([]);
+    else if (mode.startsWith('backup')) {
+      await expect(lstat(join(parent, '.designcanvas-backup/SKILL.md'))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await readFile(join(destination(project), 'SKILL.md'), 'utf8')).toContain('name: design');
+      if (mode === 'backup-partial') expect(JSON.parse(await readFile(join(parent, '.designcanvas-backup/.designcanvas-managed.json'), 'utf8')).managedBy).toBe('designcanvas-cli');
+      else expect(await readdir(join(parent, '.designcanvas-backup'))).toEqual([]);
+    }
+    const recovered = await cli(command);
+    expect(recovered.exitCode, `${mode}: ${command.join(' ')}: ${recovered.stderr}`).toBe(0);
+    expect(await readFile(join(destination(project), 'scripts/workflow.mjs'), 'utf8')).toContain('evaluate');
+    expect((await readdir(parent)).sort()).toEqual(['designcanvas']);
+  }
+});
+
+it('does not wedge fixed lifecycle paths if SIGKILL interrupts journal evidence publication', async () => {
+  for (const command of [['skill', 'install'], ['skill', 'upgrade'], ['skill', 'unlink'], ['init']]) {
+    const { project, runtime, cli } = await fixture(); await cli(['skill', 'install']);
+    expect(await crash(project, runtime, 'journal-writing')).toBe('SIGKILL');
+    const parent = join(project, '.agents/skills');
+    const orphan = (await readdir(parent)).find(name => name.startsWith('.designcanvas-journal-') && name.endsWith('.tmp'))!;
+    expect(orphan).toBeDefined();
+    expect(await readFile(join(parent, orphan), 'utf8')).toBe('{partial');
+    await expect(lstat(join(parent, '.designcanvas-journal'))).rejects.toMatchObject({ code: 'ENOENT' });
+    const result = await cli(command); expect(result.exitCode, result.stderr).toBe(0);
+    expect(await readFile(join(destination(project), 'SKILL.md'), 'utf8')).toContain('name: design');
+    // A partial/unowned file is preserved; it is not a fixed-path lifecycle blocker.
+    expect(await readFile(join(parent, orphan), 'utf8')).toBe('{partial');
+    expect((await readdir(parent)).sort()).toEqual([orphan, 'designcanvas'].sort());
+  }
+});
+
+it('recovers prior-version empty stages and receipted partial backups without a journal', async () => {
+  const { project, cli } = await fixture(); await cli(['skill', 'install']);
+  const parent = join(project, '.agents/skills');
+  await mkdir(join(parent, '.designcanvas-stage'));
+  await cp(destination(project), join(parent, '.designcanvas-backup'), { recursive: true });
+  await unlink(join(parent, '.designcanvas-backup/SKILL.md'));
+  expect((await cli(['init'])).exitCode).toBe(0);
+  expect((await readdir(parent)).sort()).toEqual(['designcanvas']);
+});
+
+it('preserves unknown, corrupt, forged, and symlink residue rather than guessing ownership', async () => {
+  for (const residue of ['unknown-stage', 'bad-stage', 'forged-stage', 'symlink-stage', 'unknown-backup', 'partial-backup-no-destination', 'bad-journal', 'symlink-journal']) {
+    const { project, root, cli } = await fixture(); await cli(['skill', 'install']);
+    const parent = join(project, '.agents/skills'); const stage = join(parent, '.designcanvas-stage'); const backup = join(parent, '.designcanvas-backup');
+    let preserved: string;
+    if (residue === 'bad-journal') { preserved = join(parent, '.designcanvas-journal'); await writeFile(preserved, '{partial'); }
+    else if (residue === 'symlink-journal') { preserved = join(root, 'user.txt'); await writeFile(preserved, 'user content'); await symlink(preserved, join(parent, '.designcanvas-journal')); }
+    else if (residue.includes('backup')) {
+      await cp(destination(project), backup, { recursive: true });
+      if (residue === 'unknown-backup') { preserved = join(backup, 'user.txt'); await writeFile(preserved, 'user content'); }
+      else { await unlink(join(backup, 'SKILL.md')); await rename(destination(project), join(root, 'moved')); preserved = join(backup, '.designcanvas-managed.json'); }
+    } else if (residue === 'symlink-stage') { await symlink(destination(project), stage); preserved = join(destination(project), 'SKILL.md'); }
+    else {
+      await mkdir(stage);
+      preserved = join(stage, residue === 'unknown-stage' ? 'user.txt' : '.designcanvas-managed.json');
+      await writeFile(preserved, residue === 'forged-stage' ? JSON.stringify({ schemaVersion: 1, managedBy: 'designcanvas-cli', mode: 'installed', source: '', files: ['user.txt'] }) : 'user content');
+    }
+    const before = await readFile(preserved, 'utf8');
+    expect((await cli(['skill', 'upgrade'])).exitCode, residue).not.toBe(0);
+    expect(await readFile(preserved, 'utf8')).toBe(before);
   }
 });

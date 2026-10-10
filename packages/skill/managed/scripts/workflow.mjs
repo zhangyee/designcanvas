@@ -19,6 +19,7 @@ export function evaluate(input) {
   if (!Array.isArray(input.missingAssets)) return result('choose-assets');
   const missing = input.missingAssets;
   if (missing.some(asset => !object(asset) || !text(asset.purpose) || !['network-search', 'imagegen', 'placeholder'].includes(asset.selection) || !evidence(asset.evidence) || Object.hasOwn(asset, 'choices'))) return result('choose-assets');
+  if (new Set(missing.map(asset => asset.purpose.trim())).size !== missing.length) return result('choose-assets');
   const assetActions = missing.map(asset => ({ purpose: asset.purpose, mode: asset.selection }));
   const brief = input.brief;
   if (!object(brief) || brief.written !== true || brief.shown !== true || !text(input.taskId) || brief.taskId !== input.taskId || !Number.isSafeInteger(brief.revision) || brief.revision < 0) return result('write-brief', { cliCalls: ['brief set', 'brief show'], assetActions });
