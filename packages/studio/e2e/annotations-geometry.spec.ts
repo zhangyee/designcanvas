@@ -3,10 +3,10 @@ import { build } from 'vite';
 import { resolve } from 'node:path';
 import type { Region, RegionBudget } from '../src/annotations/hit-test.js';
 
-type Geometry = typeof import('../src/annotations/hit-test.js');
+type Geometry = typeof import('../src/annotations/hit-test.js') & typeof import('../src/annotations/editor-chrome.js');
 let geometryScript: string;
 test.beforeAll(async () => {
-  const result = await build({ configFile: false, logLevel: 'silent', build: { write: false, minify: false, lib: { entry: resolve('packages/studio/src/annotations/hit-test.ts'), name: 'annotationGeometry', formats: ['iife'] } } });
+  const result = await build({ configFile: false, logLevel: 'silent', build: { write: false, minify: false, lib: { entry: resolve('packages/studio/e2e/annotation-geometry-entry.ts'), name: 'annotationGeometry', formats: ['iife'] } } });
   const output = Array.isArray(result) ? result[0]! : result;
   if (!('output' in output)) throw new Error('Expected a geometry test bundle');
   const chunk = output.output.find(item => item.type === 'chunk');
@@ -176,4 +176,121 @@ test('annotations geometry cannot return a coarse candidate after its shared pro
   });
   expect(result.hit).toBeUndefined();
   expect(result.budget.exhausted).toBe(true);
+});
+
+for (const mask of ['element', 'body', 'html'] as const) test(`annotations geometry confines fully ${mask}-masked chrome proof to local support`, async ({ page }) => {
+  test.setTimeout(90000);
+  await page.setContent('<style>body{margin:0}iframe{position:absolute;left:0;top:0;width:800px;height:600px;border:0}</style><iframe srcdoc="<body style=\'margin:0;background:white\'></body>"></iframe>');
+  await expect(page.locator('iframe').contentFrame().locator('body')).toBeAttached();
+  await page.addScriptTag({ content: geometryScript });
+  const results = await page.evaluate(mask => {
+    const geometry = (window as unknown as { annotationGeometry: Geometry }).annotationGeometry;
+    const frame = document.querySelector('iframe')!; const inner = frame.contentDocument!;
+    const chrome = inner.createElement('div'); chrome.style.cssText = 'position:fixed;left:220px;top:160px;width:14px;height:14px;border-radius:50%;background:red'; inner.body.append(chrome);
+    geometry.registerEditorChrome(inner, [chrome]);
+    const css = 'position:fixed;left:219px;top:159px;width:17px;height:17px;background:white;z-index:2147483647';
+    if (mask === 'element') { const cover = inner.createElement('div'); cover.style.cssText = css; inner.body.append(cover); }
+    else { const style = inner.createElement('style'); style.textContent = `${mask}::after{content:"";${css}}`; inner.head.append(style); }
+    const owned = (x: number, y: number) => {
+      const top = inner.elementFromPoint(x, y);
+      return document.elementFromPoint(x, y) === frame && !!top && !chrome.contains(top);
+    };
+    const requests = [20, 30, 200].map(size => ({ x: 227 - size / 2, y: 167 - size / 2, width: size, height: size }));
+    requests.push({ x: 500, y: 300, width: 200, height: 200 });
+    return requests.map(requested => {
+      const budget = geometry.createRegionBudget(); let queries = 0;
+      const restore = [document, inner].map(doc => {
+        const original = doc.elementFromPoint; const originalAll = doc.elementsFromPoint;
+        doc.elementFromPoint = function (x, y) { queries++; return original.call(this, x, y); };
+        doc.elementsFromPoint = function (x, y) { queries++; return originalAll.call(this, x, y); };
+        return () => { doc.elementFromPoint = original; doc.elementsFromPoint = originalAll; };
+      });
+      let hit: Region | undefined; const started = performance.now();
+      try { hit = geometry.visibleRegion(frame, requested, budget); } finally { restore.forEach(fn => fn()); }
+      const elapsedMs = performance.now() - started;
+      // Independent native oracle, including the requested halo. The two small
+      // requests cover all support; scan the 200px request too for the DOM mask.
+      let invalid: { x: number; y: number } | undefined;
+      if (requested.width <= 30 || (mask === 'element' && requested.x < 500)) {
+        for (let y = requested.y - 0.25; y <= requested.y + requested.height + 0.25 && !invalid; y += 0.125) for (let x = requested.x - 0.25; x <= requested.x + requested.width + 0.25; x += 0.125) if (!owned(x, y)) { invalid = { x, y }; break; }
+      }
+      const limitedBudget = { remaining: queries - 1, exhausted: false };
+      const limited = geometry.visibleRegion(frame, requested, limitedBudget);
+      return { requested, hit, budget, queries, elapsedMs, invalid, limited, limitedExhausted: limitedBudget.exhausted, repeated: geometry.visibleRegion(frame, requested) };
+    });
+  }, mask);
+  await test.info().attach('local-mask-support-proof', { body: JSON.stringify(results), contentType: 'application/json' });
+  for (const result of results) {
+    expect.soft(result.invalid).toBeUndefined();
+    expect.soft(result.hit).toEqual(result.requested);
+    expect.soft(result.budget.exhausted).toBe(false);
+    expect(result.queries).toBeLessThanOrEqual(32000);
+    expect(result.budget.remaining).toBe(32000 - result.queries);
+    expect(result.repeated).toEqual(result.hit);
+    expect(result.limited).toBeUndefined(); expect(result.limitedExhausted).toBe(true);
+  }
+  // The same local chrome support cannot turn growing clear area into 2D work.
+  expect(results[1]!.queries).toBeLessThanOrEqual(results[0]!.queries + 256);
+  expect(results[2]!.queries).toBeLessThanOrEqual(results[0]!.queries + 256);
+  expect(results[3]!.queries).toBeLessThan(results[0]!.queries);
+});
+
+for (const mask of ['element', 'body', 'html'] as const) test(`annotations geometry matches the native maximum around partial ${mask}-masked support`, async ({ page }) => {
+  await page.setContent('<style>body{margin:0}iframe{position:absolute;left:0;top:0;width:400px;height:400px;border:0}</style><iframe srcdoc="<body style=\'margin:0;background:white\'></body>"></iframe>');
+  await expect(page.locator('iframe').contentFrame().locator('body')).toBeAttached();
+  await page.addScriptTag({ content: geometryScript });
+  const results = await page.evaluate(mask => {
+    const geometry = (window as unknown as { annotationGeometry: Geometry }).annotationGeometry;
+    const frame = document.querySelector('iframe')!; const inner = frame.contentDocument!;
+    const chrome = inner.createElement('div'); chrome.style.cssText = 'position:fixed;left:220px;top:160px;width:14px;height:14px;border-radius:50%;background:red'; inner.body.append(chrome);
+    geometry.registerEditorChrome(inner, [chrome]);
+    const css = 'position:fixed;left:220.5px;top:158px;width:20px;height:20px;background:white;z-index:2147483647';
+    if (mask === 'element') { const cover = inner.createElement('div'); cover.style.cssText = css; inner.body.append(cover); }
+    else { const style = inner.createElement('style'); style.textContent = `${mask}::after{content:"";${css}}`; inner.head.append(style); }
+    return [{ x: 218, y: 166, width: 4, height: 2 }, { x: 218, y: 158, width: 6, height: 6 }, { x: 216, y: 159, width: 8, height: 4 }].map(requested => {
+      // Exhaust every possible guarded rectangle using independent native hits.
+      const left = requested.x - 0.25; const top = requested.y - 0.25;
+      const columns = requested.width * 4 + 2; const rows = requested.height * 4 + 2;
+      const stride = columns + 1; const sum = new Int32Array(stride * (rows + 1));
+      for (let row = 0; row < rows; row++) for (let col = 0; col < columns; col++) {
+        let rejected = 0;
+        for (let dy = 0; dy <= 2; dy++) for (let dx = 0; dx <= 2; dx++) if (chrome.contains(inner.elementFromPoint(left + col * 0.25 + dx * 0.125, top + row * 0.25 + dy * 0.125))) rejected = 1;
+        const index = (row + 1) * stride + col + 1;
+        sum[index] = rejected + sum[index - 1]! + sum[index - stride]! - sum[index - stride - 1]!;
+      }
+      const candidates: Region[] = [];
+      for (let y0 = 0; y0 < rows; y0++) for (let y1 = y0 + 3; y1 <= rows; y1++) for (let x0 = 0; x0 < columns; x0++) for (let x1 = x0 + 3; x1 <= columns; x1++) {
+        const rejected = sum[y1 * stride + x1]! - sum[y0 * stride + x1]! - sum[y1 * stride + x0]! + sum[y0 * stride + x0]!;
+        if (rejected) continue;
+        const x = Math.max(requested.x, left + (x0 + 1) * 0.25); const y = Math.max(requested.y, top + (y0 + 1) * 0.25);
+        const right = Math.min(requested.x + requested.width, left + (x1 - 1) * 0.25); const bottom = Math.min(requested.y + requested.height, top + (y1 - 1) * 0.25);
+        if (right > x && bottom > y) candidates.push({ x, y, width: right - x, height: bottom - y });
+      }
+      candidates.sort((a, b) => b.width * b.height - a.width * a.height || a.y - b.y || a.x - b.x || a.width - b.width || a.height - b.height);
+      return { requested, expected: candidates[0], actual: geometry.visibleRegion(frame, requested), repeated: geometry.visibleRegion(frame, requested) };
+    });
+  }, mask);
+  for (const result of results) {
+    expect(result.actual, JSON.stringify(result.requested)).toEqual(result.expected);
+    expect(result.repeated).toEqual(result.actual);
+  }
+});
+
+test('annotations geometry keeps separated masked tools as separate local support domains', async ({ page }) => {
+  await page.setContent('<style>body{margin:0}iframe{position:absolute;left:0;top:0;width:800px;height:600px;border:0}</style><iframe srcdoc="<body style=\'margin:0;background:white\'></body>"></iframe>');
+  await expect(page.locator('iframe').contentFrame().locator('body')).toBeAttached();
+  await page.addScriptTag({ content: geometryScript });
+  const result = await page.evaluate(() => {
+    const geometry = (window as unknown as { annotationGeometry: Geometry }).annotationGeometry;
+    const frame = document.querySelector('iframe')!; const inner = frame.contentDocument!;
+    for (const x of [220, 340]) {
+      const chrome = inner.createElement('div'); chrome.style.cssText = `position:fixed;left:${x}px;top:160px;width:14px;height:14px;border-radius:50%;background:red`; inner.body.append(chrome);
+      geometry.registerEditorChrome(inner, [chrome]);
+      const cover = inner.createElement('div'); cover.style.cssText = `position:fixed;left:${x - 1}px;top:159px;width:17px;height:17px;background:white;z-index:2147483647`; inner.body.append(cover);
+    }
+    const budget = geometry.createRegionBudget(); const requested = { x: 210, y: 155, width: 160, height: 28 };
+    return { requested, hit: geometry.visibleRegion(frame, requested, budget), budget };
+  });
+  expect(result.hit).toEqual(result.requested);
+  expect(result.budget.exhausted).toBe(false);
 });

@@ -89,7 +89,9 @@ function nextCandidate(domain: Region, blocked: Region[], project: (region: Regi
   }
   return largestRectangle(x, y, (row, col) => coverage[row * stride + col] === 0, project);
 }
-interface OwnershipLayer { bounds: Region[]; cache: Map<string, boolean>; masked?: boolean; hit: (x: number, y: number) => boolean }
+interface OwnershipHit { owned: boolean; chrome: Element[] }
+interface MaskSupport { cells: Set<string>; pending: [number, number][]; cursor: number }
+interface OwnershipLayer { bounds: Region[]; cache: Map<string, OwnershipHit>; masks: Map<Element, MaskSupport>; hit: (x: number, y: number) => OwnershipHit }
 /** The portion of a candidate nearest a layout box: intersection, edge, or corner.
  * Outside a box, probe the actual ownership frontier, not an assumed bbox cutoff.
  * A clear frontier certifies the farther coarse strip; no fixed bbox padding or
@@ -149,9 +151,9 @@ export function visibleRegion(frame: HTMLIFrameElement, requested: Region, budge
     const result = intersectRegions(region, { x: left, y: top, width: right - left, height: bottom - top });
     return result && result.width >= OWNERSHIP_STEP - 1e-8 && result.height >= OWNERSHIP_STEP - 1e-8 ? result : undefined;
   };
-  const layers: OwnershipLayer[] = [{ bounds: [], cache: new Map(), hit: (x, y) => {
+  const layers: OwnershipLayer[] = [{ bounds: [], cache: new Map(), masks: new Map(), hit: (x, y) => {
     const top = elementAt(document, x, y, budget);
-    return top === frame || (top === frame.parentElement && top?.classList.contains('virtual-artboard') === true && document.defaultView!.getComputedStyle(frame).pointerEvents === 'none');
+    return { owned: top === frame || (top === frame.parentElement && top?.classList.contains('virtual-artboard') === true && document.defaultView!.getComputedStyle(frame).pointerEvents === 'none'), chrome: [] };
   } }];
   for (const element of document.body.querySelectorAll('*')) {
     if (element === frame || element.contains(frame)) continue;
@@ -162,16 +164,14 @@ export function visibleRegion(frame: HTMLIFrameElement, requested: Region, budge
   if (frame.contentDocument) {
     const bounds = frame.getBoundingClientRect(); const sx = bounds.width / frame.clientWidth; const sy = bounds.height / frame.clientHeight;
     const innerDocument = frame.contentDocument;
-    const layer: OwnershipLayer = { bounds: [], cache: new Map(), hit: (x, y) => {
-      const inner = pointInFrame(frame, x, y, budget);
-      if (!inner || isEditorChrome(inner)) return false;
-      // A design can cover the nearer part of a tool while leaving its native
-      // outside-bbox edge exposed. In that case a clear frontier is insufficient:
-      // discover the hidden hit support, then prove the whole candidate instead.
-      if (!layer.masked && inner !== innerDocument.body && inner !== innerDocument.documentElement && elementsAt(innerDocument, (x - bounds.x) / sx, (y - bounds.y) / sy, budget).some(isEditorChrome)) layer.masked = true;
-      return true;
+    const chromeElements = new Set(editorChromeElements(innerDocument));
+    const layer: OwnershipLayer = { bounds: [], cache: new Map(), masks: new Map(), hit: (x, y) => {
+      // One native stack supplies both top ownership and each hidden tool's
+      // local support, including design painted by BODY/HTML pseudo-elements.
+      const stack = elementsAt(innerDocument, (x - bounds.x) / sx, (y - bounds.y) / sy, budget);
+      return { owned: !!stack[0] && !chromeElements.has(stack[0]), chrome: stack.filter(element => chromeElements.has(element)) };
     } };
-    for (const element of editorChromeElements(frame.contentDocument)) {
+    for (const element of chromeElements) {
       const style = frame.contentWindow!.getComputedStyle(element);
       if (style.pointerEvents === 'none' || style.visibility === 'hidden') continue;
       const rect = element.getBoundingClientRect();
@@ -179,23 +179,41 @@ export function visibleRegion(frame: HTMLIFrameElement, requested: Region, budge
     }
     layers.push(layer);
   } else return;
+  const rejectedPoints = new Set<string>();
   const reject = (x: number, y: number) => {
+    const key = `${x},${y}`; if (rejectedPoints.has(key)) return;
+    rejectedPoints.add(key);
     const [left, width] = cellAxis(x, domain.x, domain.width); const [top, height] = cellAxis(y, domain.y, domain.height);
     if (width > 0 && height > 0) blocked.push({ x: left, y: top, width, height });
   };
-  const probe = (layer: OwnershipLayer, x: number, y: number): boolean => {
+  const columns = Math.ceil(domain.width / OWNERSHIP_STEP); const rows = Math.ceil(domain.height / OWNERSHIP_STEP);
+  const enqueue = (support: MaskSupport, col: number, row: number) => {
+    if (col < 0 || row < 0 || col >= columns || row >= rows) return;
+    const key = `${col},${row}`; if (support.cells.has(key)) return;
+    support.cells.add(key); support.pending.push([col, row]);
+  };
+  const probe = (layer: OwnershipLayer, x: number, y: number): OwnershipHit => {
     // Rectangles are half-open at physical clipping limits, as DOM layout is.
     const px = Math.min(x, clip.x + clip.width - 1e-6); const py = Math.min(y, clip.y + clip.height - 1e-6);
     const key = `${px},${py}`;
-    let owned = layer.cache.get(key);
-    if (owned === undefined) { owned = layer.hit(px, py); layer.cache.set(key, owned); }
-    if (!owned) reject(x, y);
-    return owned;
+    let hit = layer.cache.get(key);
+    if (!hit) {
+      hit = layer.hit(px, py); layer.cache.set(key, hit);
+      if (hit.owned) for (const element of hit.chrome) {
+        let support = layer.masks.get(element);
+        if (!support) { support = { cells: new Set(), pending: [], cursor: 0 }; layer.masks.set(element, support); }
+        // Evidence belongs to this tool and these incident precision cells.
+        const ix = (x - domain.x) / OWNERSHIP_STEP; const iy = (y - domain.y) / OWNERSHIP_STEP;
+        for (let row = Math.ceil(iy - 1 - 1e-8); row <= Math.floor(iy + 1e-8); row++) for (let col = Math.ceil(ix - 1 - 1e-8); col <= Math.floor(ix + 1e-8); col++) enqueue(support, col, row);
+      }
+    }
+    if (!hit.owned) reject(x, y);
+    return hit;
   };
   const quickCheck = (layer: OwnershipLayer, rect: Region): boolean => {
     // Find cheap counterexamples before allocating/scanning any fine frontier.
     for (const [dx, dy] of [[0.5, 0.5], [0, 0], [1, 1], [1, 0], [0, 1], [0.5, 0], [0.5, 1], [0, 0.5], [1, 0.5]]) {
-      if (!probe(layer, rect.x + rect.width * dx!, rect.y + rect.height * dy!)) return false;
+      if (!probe(layer, rect.x + rect.width * dx!, rect.y + rect.height * dy!).owned) return false;
     }
     return true;
   };
@@ -212,15 +230,40 @@ export function visibleRegion(frame: HTMLIFrameElement, requested: Region, budge
     // Count distinct points before scanning, without allocating an area bitmap.
     if (x.count * y.count > budget.remaining + layer.cache.size) { budget.exhausted = true; return false; }
     for (let row = 0; row < y.count; row++) for (let col = 0; col < x.count; col++) {
-      if (!probe(layer, x.at(col), y.at(row))) return false;
+      if (!probe(layer, x.at(col), y.at(row)).owned) return false;
     }
     return true;
+  };
+  const verifyMasks = (layer: OwnershipLayer): boolean => {
+    let valid = true;
+    while (true) {
+      // A different tool's expansion can discover another component of a tool
+      // already visited. Drain every local queue before accepting the proof.
+      const next = [...layer.masks].find(([, support]) => support.cursor < support.pending.length);
+      if (!next) return valid;
+      const [element, support] = next;
+      while (support.cursor < support.pending.length) {
+        if (budget.exhausted) return false;
+        const [col, row] = support.pending[support.cursor++]!;
+        const left = domain.x + col * OWNERSHIP_STEP; const top = domain.y + row * OWNERSHIP_STEP;
+        const width = Math.min(OWNERSHIP_STEP, domain.x + domain.width - left); const height = Math.min(OWNERSHIP_STEP, domain.y + domain.height - top);
+        let present = false;
+        // Follow the actual underlying hit support in 2D, not the covering design
+        // or the candidate. Shared nine-point cells stop after a clear guard ring.
+        for (let dy = 0; dy <= 2; dy++) for (let dx = 0; dx <= 2; dx++) {
+          const hit = probe(layer, left + width * dx / 2, top + height * dy / 2);
+          if (!hit.owned) valid = false;
+          if (hit.chrome.includes(element)) present = true;
+        }
+        if (present) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) enqueue(support, col + dx, row + dy);
+      }
+    }
   };
   while (!budget.exhausted) {
     const candidate = nextCandidate(domain, blocked, project, budget); if (!candidate) return;
     let valid = true;
     // Reject an entirely covered frame before spending work on its inner tools.
-    if (!probe(layers[0]!, candidate.x + candidate.width / 2, candidate.y + candidate.height / 2)) continue;
+    if (!probe(layers[0]!, candidate.x + candidate.width / 2, candidate.y + candidate.height / 2).owned) continue;
     // Inner tools are local; discover their counterexamples before revisiting
     // the many outer shell frontiers after every precision-cell refinement.
     const work = [...layers].reverse().map(layer => ({ layer, frontiers: layer.bounds.map(bounds => frontier(candidate, bounds)).sort((a, b) => b.width * b.height - a.width * a.height || a.width + a.height - b.width - b.height) }));
@@ -234,12 +277,10 @@ export function visibleRegion(frame: HTMLIFrameElement, requested: Region, budge
       if (!valid || budget.exhausted) break;
     }
     if (valid) for (const { layer, frontiers } of work) {
-      if (layer.masked) valid = verify(layer, candidate);
-      else {
-        for (const edge of frontiers) if (!verify(layer, edge)) { valid = false; break; }
-        // Fine probes can discover masking that the cheap counterexamples missed.
-        if (valid && layer.masked) valid = verify(layer, candidate);
-      }
+      for (const edge of frontiers) if (!verify(layer, edge)) { valid = false; break; }
+      // Fine frontiers can discover new hidden tools. Expand only those tools'
+      // local support; a masked handle never requests a whole-candidate raster.
+      if (valid) valid = verifyMasks(layer);
       if (!valid || budget.exhausted) break;
     }
     if (budget.exhausted) return;

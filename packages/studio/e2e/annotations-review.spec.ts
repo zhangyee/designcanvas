@@ -136,17 +136,18 @@ test('annotations exclude the active editor resize handle from design pixels', a
   expect(result).toEqual({ point: undefined, region: undefined });
 });
 
-for (const [size, masked] of [[14, false], [100, false], [14, true]] as const) test(`annotations join ownership across a real ${size}px Moveable bbox boundary${masked ? ' beneath overlapping design' : ''}`, async ({ page, design }) => {
+for (const [size, mask] of [[14, false], [100, false], [14, 'element'], [14, 'body'], [14, 'html']] as const) test(`annotations join ownership across a real ${size}px Moveable bbox boundary${mask ? ` beneath overlapping ${mask} design` : ''}`, async ({ page, design }) => {
   await installShim(page); await design.open();
   await page.getByRole('button', { name: 'Layer 1', exact: true }).click();
   const handle = page.frameLocator('.gjs-frame').locator('.moveable-control[data-direction="se"]');
   await expect(handle).toBeVisible();
   await handle.evaluate((element, size) => Object.assign((element as HTMLElement).style, { width: `${size}px`, height: `${size}px`, left: '180px', top: '120px', margin: '0', border: '0', transform: 'none', borderRadius: '50%' }), size);
-  if (masked) await handle.evaluate(element => {
-    const bounds = element.getBoundingClientRect(); const mask = element.ownerDocument.createElement('div');
-    Object.assign(mask.style, { position: 'fixed', left: `${bounds.x + 0.5}px`, top: `${bounds.y - 2}px`, width: '20px', height: '20px', background: 'white', zIndex: '2147483647' });
-    element.ownerDocument.body.append(mask);
-  });
+  if (mask) await handle.evaluate((element, mask) => {
+    const bounds = element.getBoundingClientRect(); const doc = element.ownerDocument;
+    const css = `position:fixed;left:${bounds.x + 0.5}px;top:${bounds.y - 2}px;width:20px;height:20px;background:white;z-index:2147483647`;
+    if (mask === 'element') { const cover = doc.createElement('div'); cover.style.cssText = css; doc.body.append(cover); }
+    else { const style = doc.createElement('style'); style.textContent = `${mask}::after{content:"";${css}}`; doc.head.append(style); }
+  }, mask);
   const bounds = (await handle.boundingBox())!;
   const result = await page.evaluate(({ bounds, size }) => {
     const surface = (window as unknown as { annotationSurface: AnnotationSurface }).annotationSurface;
@@ -176,13 +177,64 @@ for (const [size, masked] of [[14, false], [100, false], [14, true]] as const) t
         if (!owned(x, y)) { invalid = { x, y }; break; }
       }
     }
-    return { hit, invalid, queries, elapsedMs };
+    const stack = inner.elementsFromPoint((bounds.x + 1 - box.x) / scale, (bounds.y + 6 - box.y) / scale).map(element => ({ tag: element.tagName, chrome: root.contains(element) }));
+    return { hit, invalid, queries, elapsedMs, stack };
   }, { bounds, size });
   await test.info().attach('moveable-ownership-proof', { body: JSON.stringify(result), contentType: 'application/json' });
   expect(result.hit?.metadata.artboard).toBe(design.artboard.id);
+  if (mask === 'body' || mask === 'html') {
+    expect(result.stack[0]).toEqual({ tag: mask.toUpperCase(), chrome: false });
+    expect(result.stack.some(item => item.chrome)).toBe(true);
+  }
   expect(result.invalid).toBeUndefined();
   expect(result.queries).toBeLessThanOrEqual(32000);
   if (size === 100) expect(result.hit!.region!.width * result.hit!.region!.height).toBeGreaterThanOrEqual(5.25);
+});
+
+test('annotations prove growing safe requests around a fully masked real Moveable locally', async ({ page, design }) => {
+  await installShim(page); await design.open();
+  await page.getByRole('button', { name: 'Layer 1', exact: true }).click();
+  const handle = page.frameLocator('.gjs-frame').locator('.moveable-control[data-direction="se"]');
+  await expect(handle).toBeVisible();
+  await handle.evaluate(element => {
+    Object.assign((element as HTMLElement).style, { width: '14px', height: '14px', left: '380px', top: '220px', margin: '0', border: '0', transform: 'none', borderRadius: '50%' });
+    const bounds = element.getBoundingClientRect(); const cover = element.ownerDocument.createElement('div');
+    cover.style.cssText = `position:fixed;left:${bounds.x - 1}px;top:${bounds.y - 1}px;width:17px;height:17px;background:white;z-index:2147483647`;
+    element.ownerDocument.body.append(cover);
+  });
+  const bounds = (await handle.boundingBox())!;
+  const results = await page.evaluate(bounds => {
+    const surface = (window as unknown as { annotationSurface: AnnotationSurface }).annotationSurface;
+    const frame = document.querySelector<HTMLIFrameElement>('.gjs-frame')!; const box = frame.getBoundingClientRect();
+    const inner = frame.contentDocument!; const root = inner.querySelector('.moveable-control-box')!;
+    return [20, 30, 200].map(size => {
+      const requested = { x: bounds.x + 7 - size / 2, y: bounds.y + 7 - size / 2, width: size, height: size };
+      // Check every 0.125px sample independently before measuring the resolver.
+      let invalid: { x: number; y: number } | undefined;
+      for (let y = requested.y; y <= requested.y + size && !invalid; y += 0.125) for (let x = requested.x; x <= requested.x + size; x += 0.125) {
+        const top = inner.elementFromPoint(x - box.x, y - box.y);
+        if (document.elementFromPoint(x, y) !== frame || !top || root.contains(top)) { invalid = { x, y }; break; }
+      }
+      let queries = 0;
+      const restore = [document, ...Array.from(document.querySelectorAll('iframe')).flatMap(item => item.contentDocument ? [item.contentDocument] : [])].map(doc => {
+        const original = doc.elementFromPoint; const originalAll = doc.elementsFromPoint;
+        doc.elementFromPoint = function (x, y) { queries++; return original.call(this, x, y); };
+        doc.elementsFromPoint = function (x, y) { queries++; return originalAll.call(this, x, y); };
+        return () => { doc.elementFromPoint = original; doc.elementsFromPoint = originalAll; };
+      });
+      let hit: ReturnType<AnnotationSurface['resolveRegion']>; const started = performance.now();
+      try { hit = surface.resolveRegion(requested); } finally { restore.forEach(fn => fn()); }
+      return { size, invalid, hit, queries, elapsedMs: performance.now() - started, expected: { ...requested, x: requested.x - box.x, y: requested.y - box.y } };
+    });
+  }, bounds);
+  await test.info().attach('moveable-local-mask-proof', { body: JSON.stringify(results), contentType: 'application/json' });
+  for (const result of results) {
+    expect(result.invalid).toBeUndefined();
+    expect(result.hit?.metadata.artboard).toBe(design.artboard.id);
+    expect(result.hit?.region).toEqual(result.expected);
+    expect(result.queries).toBeLessThanOrEqual(32000);
+  }
+  expect(results[2]!.queries).toBeLessThanOrEqual(results[0]!.queries * 2 + 256);
 });
 
 for (const mode of ['normal', 'zoom', 'transformed'] as const) for (const size of [2, 3, 14]) {
