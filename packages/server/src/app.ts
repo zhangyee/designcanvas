@@ -44,7 +44,7 @@ export function createApp(project: ProjectContext, options: AppOptions) {
     c.header('Set-Cookie', `${auth.cookieName}=${redeemed.id}; Path=/; HttpOnly; SameSite=Strict`);
     return c.redirect(`/studio?taskId=${redeemed.session.taskId}`, 303);
   });
-  app.get('/session', c => c.json({ csrf: c.get('session').csrf, taskId: c.get('session').taskId }));
+  app.get('/session', c => c.json({ csrf: c.get('session').csrf, taskId: c.get('session').taskId, projectHash: project.projectHash }));
   const studioRoot = new URL(/* @vite-ignore */ '../../studio/dist/', import.meta.url);
   app.get('/studio', async c => {
     c.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'");

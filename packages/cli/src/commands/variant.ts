@@ -6,6 +6,10 @@ import { Name, RevisionInput, TaskInput } from './schema.js';
 import type { Command } from './index.js';
 
 export const variantCommands: Record<string, Command> = {
+  'variant delete': { async execute(project, input) {
+    const { taskId, baseTaskRevision, variantId } = parseInput(RevisionInput.extend({ variantId: UuidSchema }), input);
+    return applyTransaction(project, { schemaVersion: 1, taskId, baseTaskRevision, operations: [{ type: 'variant.delete', variantId }] });
+  } },
   'variant create': { async execute(project, input) {
     const value = parseInput(RevisionInput.extend({ variantId: UuidSchema.optional(), name: Name.optional(), artboards: z.array(ArtboardDocumentV1Schema).default([]) }), input);
     const variantId = value.variantId ?? randomUUID();

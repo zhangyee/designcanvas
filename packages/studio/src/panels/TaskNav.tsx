@@ -4,7 +4,7 @@ import type { StudioStore, StudioState } from '../state/studio-store.js';
 import { layerCommand, duplicateArtboard } from '../editor/commands.js';
 export function TaskNav({ store, state }: { store: StudioStore; state: StudioState }) {
   const [name, setName] = useState(''); const active = state.active;
-  const variant = state.manifest?.variants.find(item => item.artboards.some(board => board.id === active?.id)) ?? state.manifest?.variants[0];
+  const variant = state.manifest?.variants.find(item => item.id === state.activeVariantId) ?? state.manifest?.variants.find(item => item.artboards.some(board => board.id === active?.id)) ?? state.manifest?.variants[0];
   const count = state.manifest?.variants.reduce((total, item) => total + item.artboards.length, 0) ?? 0;
   const duplicate = () => { if (!active || !variant) return; void store.execute([{ type: 'artboard.create', variantId: variant.id, artboard: duplicateArtboard(active) }]); };
   const create = () => { if (!variant) return; const copy: ArtboardDocumentV1 = { schemaVersion: 1, id: crypto.randomUUID(), taskRevision: state.manifest?.taskRevision ?? 0, artboardRevision: 0, name: 'Untitled artboard', semanticSlot: active?.semanticSlot ?? 'page', width: active?.width ?? 800, height: active?.height ?? 600, nodes: [], interactions: [], projectData: { pages: [{ component: { type: 'wrapper', components: [] } }] } }; void store.execute([{ type: 'artboard.create', variantId: variant.id, artboard: layerCommand(copy, { type: 'create', kind: 'container' }) }]); };

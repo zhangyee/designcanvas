@@ -178,7 +178,16 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
       documents.set(document.id, { ...structuredClone(document), artboardRevision: 0 });
       changed.add(document.id); structural.add(document.id);
     };
-    let automatic = transaction.operations.some(operation => ['artboard.replace', 'artboard.delete', 'variant.create', 'snapshot.restore'].includes(operation.type));
+    const assertNoInboundLinks = async (targets: Set<string>) => {
+      const links: { artboardId: string; triggerNodeId: string }[] = [];
+      for (const ref of refs()) {
+        if (targets.has(ref.id)) continue;
+        for (const interaction of (await load(ref.id)).interactions) if (targets.has(interaction.action.targetArtboardId)) links.push({ artboardId: ref.id, triggerNodeId: interaction.triggerNodeId });
+      }
+      links.sort((a, b) => a.artboardId.localeCompare(b.artboardId) || a.triggerNodeId.localeCompare(b.triggerNodeId));
+      if (links.length) throw new DesignCanvasError('ARTBOARD_HAS_INBOUND_LINKS', 'Resolve inbound navigation links before deleting their targets', { details: { links } });
+    };
+    let automatic = transaction.operations.some(operation => ['artboard.replace', 'artboard.delete', 'variant.create', 'variant.delete', 'snapshot.restore'].includes(operation.type));
     if (transaction.operations.some(operation => operation.type === 'snapshot.restore') && transaction.operations.length !== 1) throw new DesignCanvasError('INVALID_TRANSACTION', 'Snapshot restore must be a standalone transaction');
     for (const operation of transaction.operations) {
       switch (operation.type) {
@@ -192,6 +201,14 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
           const number = next.nextVariantNumber++;
           next.variants.push({ id: operation.variantId, number, name: operation.name ?? `Variant #${number}`, artboards: [] });
           for (const document of operation.artboards) add(operation.variantId, document);
+          break;
+        }
+        case 'variant.delete': {
+          const variant = next.variants.find(candidate => candidate.id === operation.variantId);
+          if (!variant) throw new DesignCanvasError('VARIANT_NOT_FOUND', 'Variant does not exist');
+          await assertNoInboundLinks(new Set(variant.artboards.map(board => board.id)));
+          for (const ref of variant.artboards) { documents.delete(ref.id); changed.add(ref.id); structural.add(ref.id); }
+          next.variants = next.variants.filter(candidate => candidate.id !== variant.id);
           break;
         }
         case 'artboard.create': add(operation.variantId, operation.artboard); break;
@@ -214,6 +231,7 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
         }
         case 'artboard.delete': {
           await load(operation.artboardId);
+          await assertNoInboundLinks(new Set([operation.artboardId]));
           for (const variant of next.variants) variant.artboards = variant.artboards.filter(reference => reference.id !== operation.artboardId);
           documents.delete(operation.artboardId);
           changed.add(operation.artboardId); structural.add(operation.artboardId); break;
@@ -252,6 +270,15 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
     const ids = new Set(refs().map(reference => reference.id));
     for (const ref of refs()) {
       const document = await load(ref.id);
+      const triggers = new Set<string>();
+      for (const interaction of document.interactions) {
+        const pages = document.projectData.pages;
+        const page = Array.isArray(pages) && pages.length === 1 ? pages[0] : undefined;
+        const root = object(page) ? page.component : undefined;
+        if (!document.nodes.some(node => node.id === interaction.triggerNodeId) || !root || !sourceSurvives(root, interaction.triggerNodeId)) throw new DesignCanvasError('INVALID_INTERACTION_TRIGGER', 'Navigation trigger does not exist in the rendered artboard', { details: { artboardId: document.id, triggerNodeId: interaction.triggerNodeId } });
+        if (triggers.has(interaction.triggerNodeId)) throw new DesignCanvasError('DUPLICATE_INTERACTION', 'A node can have only one click action');
+        triggers.add(interaction.triggerNodeId);
+      }
       const dangling = document.interactions.filter(interaction => !ids.has(interaction.action.targetArtboardId));
       if (dangling.length) throw new DesignCanvasError('DANGLING_INTERACTIONS', 'Resolve navigation links before deleting the target', { details: { artboardId: document.id, targetArtboardIds: dangling.map(interaction => interaction.action.targetArtboardId) } });
     }

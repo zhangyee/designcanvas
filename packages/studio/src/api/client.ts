@@ -1,12 +1,12 @@
 import type { ArtboardDocumentV1, TaskManifestV1 } from '@designcanvas/core';
-interface StudioSession { taskId: string; csrf: string }
+interface StudioSession { taskId: string; csrf: string; projectHash?: string }
 export function createStudioClient(fetcher: typeof fetch = fetch) {
   let session: StudioSession | undefined;
   async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const response = await fetcher(path, { ...init, credentials: 'same-origin', redirect: 'error', cache: 'no-store' });
     if (!response.ok) {
-      const body = await response.json().catch(() => ({})) as { error?: { message?: string; code?: string } };
-      throw Object.assign(new Error(body.error?.message ?? `Studio request failed (${response.status})`), { code: body.error?.code ?? (response.status === 409 ? 'REVISION_CONFLICT' : 'NETWORK_ERROR') });
+      const body = await response.json().catch(() => ({})) as { error?: { message?: string; code?: string; details?: unknown } };
+      throw Object.assign(new Error(body.error?.message ?? `Studio request failed (${response.status})`), { code: body.error?.code ?? (response.status === 409 ? 'REVISION_CONFLICT' : 'NETWORK_ERROR'), details: body.error?.details });
     }
     return response.json() as Promise<T>;
   }

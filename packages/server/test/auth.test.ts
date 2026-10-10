@@ -1,6 +1,20 @@
 import { expect, it } from 'vitest';
 import { request } from 'node:http';
 import { service } from './fixture.js';
+import { openProject } from '../../core/src/index.js';
+it('returns only a stable opaque project identity with the authenticated session', async () => {
+  const first = await service(); const second = await service();
+  const identities = [];
+  for (const s of [first, second]) {
+    const browser = await s.browser();
+    const value = await (await fetch(s.origin + '/session', { headers: { cookie: browser.cookie } })).json() as Record<string, unknown>;
+    expect(value).toEqual({ taskId: s.taskId, csrf: browser.csrf, projectHash: openProject(s.project.root).projectHash });
+    expect(JSON.stringify(value)).not.toContain(s.project.root);
+    expect(value.projectHash).toMatch(/^[a-f0-9]{64}$/); identities.push(value.projectHash);
+    expect((await fetch(s.origin + '/session')).status).toBe(401);
+  }
+  expect(identities[0]).not.toBe(identities[1]);
+});
 it('redeems a short-lived token once, strips the URL and uses a strict HttpOnly cookie', async () => {
   const s = await service(); const url = await s.open();
   const response = await fetch(url, { redirect: 'manual' });

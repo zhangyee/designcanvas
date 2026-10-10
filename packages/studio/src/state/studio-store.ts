@@ -8,6 +8,8 @@ export interface StudioState {
   error?: string | undefined; pending: boolean; projectionVersions: Record<string, number>; canUndo: boolean; canRedo: boolean;
   artboards: Record<string, ArtboardDocumentV1>;
   briefConfirmed: boolean;
+  projectHash?: string | undefined;
+  activeVariantId?: string | undefined;
 }
 interface HistoryEntry { undo: Operation[]; redo: Operation[] }
 export class StudioStore {
@@ -27,7 +29,7 @@ export class StudioStore {
   }
   async load() {
     try {
-      await this.client.bootstrap(); const manifest = await this.client.manifest();
+      const session = await this.client.bootstrap(); const manifest = await this.client.manifest();
       this.queue = new TransactionQueue(manifest.taskId, manifest.taskRevision, async tx => {
         const event = await this.client.command<RevisionEvent>('transaction apply', tx);
         this.ownRevision = event.revision; return event;
@@ -36,7 +38,7 @@ export class StudioStore {
       });
       const documents = await Promise.all(manifest.variants.flatMap(variant => variant.artboards).map(board => this.client.artboard(board.id)));
       const brief = manifest.briefObject ? await this.client.command<BriefV1 | null>('brief show', {}) : null;
-      this.update({ manifest, briefConfirmed: brief?.confirmed === true, artboards: Object.fromEntries(documents.map(document => [document.id, document])) }); const first = manifest.variants[0]?.artboards[0]; if (first) await this.activate(first.id);
+      this.update({ manifest, projectHash: session.projectHash, briefConfirmed: brief?.confirmed === true, artboards: Object.fromEntries(documents.map(document => [document.id, document])) }); const first = manifest.variants.flatMap(variant => variant.artboards)[0]; if (first) await this.activate(first.id);
     } catch (error) { this.fail(error); }
   }
   async activate(id: string) {
@@ -44,8 +46,14 @@ export class StudioStore {
     const request = ++this.request;
     // Unmount the old editor before fetching another canonical document.
     this.update({ active: undefined, selected: [] });
-    try { const active = await this.client.artboard(id); if (request === this.request) this.update({ active, artboards: { ...this.state.artboards, [id]: active }, error: undefined }); }
+    try { const active = await this.client.artboard(id); if (request === this.request) this.update({ active, activeVariantId: this.state.manifest?.variants.find(variant => variant.artboards.some(board => board.id === id))?.id, artboards: { ...this.state.artboards, [id]: active }, error: undefined }); }
     catch (error) { this.fail(error); }
+  }
+  async activateVariant(id: string) {
+    if (this.state.pending) return;
+    const variant = this.state.manifest?.variants.find(item => item.id === id); if (!variant) return;
+    ++this.request; this.update({ active: undefined, activeVariantId: id, selected: [] });
+    if (variant.artboards[0]) await this.activate(variant.artboards[0].id);
   }
   select(ids: string[]) { if (!this.state.pending) this.update({ selected: ids }); }
   begin() {
@@ -58,6 +66,7 @@ export class StudioStore {
     this.update({ status: 'saving' });
     try {
       await this.queue.end(operations); await this.updates;
+      if (operations.some(operation => ['snapshot.restore', 'variant.create', 'variant.delete'].includes(operation.type))) { this.history = []; this.future = []; }
       if (remember && !this.concurrent && this.ownRevision === this.gestureBase + 1 && operations.length && this.before) {
         const undo: Operation[] = []; const restored = new Set<string>();
         for (const operation of [...operations].reverse()) {
@@ -82,7 +91,7 @@ export class StudioStore {
       // Remove transient Grapes state even when no remote event accompanied the failure.
       const id = this.state.active?.id;
       if (id) try { this.update({ active: await this.client.artboard(id) }); } catch { /* Offline keeps last canonical state. */ }
-      this.update({ status: this.queue.status, error: error instanceof Error ? error.message : 'Save failed' });
+      this.update({ status: this.queue.status }); this.fail(error);
       return false;
     } finally { this.before = undefined; this.update({ pending: false, canUndo: !!this.history.length, canRedo: !!this.future.length }); }
   }
@@ -120,9 +129,10 @@ export class StudioStore {
     if (active && changed.has(active.id)) {
       active = documents[active.id];
     }
-    if (!active) { const first = manifest.variants[0]?.artboards[0]; if (first) active = await this.client.artboard(first.id); }
+    const variant = manifest.variants.find(item => item.id === this.state.activeVariantId) ?? manifest.variants[0];
+    if (!active) { const first = variant?.artboards[0]; if (first) active = await this.client.artboard(first.id); }
     const available = new Set(active?.nodes.map(node => node.id));
-    this.update({ manifest, active, briefConfirmed, artboards: documents, projectionVersions: versions, status: this.state.status === 'offline' ? 'saved' : this.state.status, selected: this.state.selected.filter(id => available.has(id)), canUndo: !!this.history.length, canRedo: !!this.future.length });
+    this.update({ manifest, active, activeVariantId: variant?.id, briefConfirmed, artboards: documents, projectionVersions: versions, status: this.state.status === 'offline' ? 'saved' : this.state.status, selected: this.state.selected.filter(id => available.has(id)), canUndo: !!this.history.length, canRedo: !!this.future.length });
   }
   async undo() {
     const entry = this.history.at(-1); if (!entry || this.state.pending) return;
@@ -132,5 +142,9 @@ export class StudioStore {
     const entry = this.future.at(-1); if (!entry || this.state.pending) return;
     if (await this.execute(entry.redo, false)) { this.future.pop(); this.history.push(entry); this.update({ canUndo: true, canRedo: !!this.future.length }); }
   }
-  fail(error: unknown) { this.update({ error: error instanceof Error ? error.message : String(error) }); }
+  fail(error: unknown) {
+    const detail = error as { code?: string; details?: { links?: { artboardId: string; triggerNodeId: string }[] } } | null;
+    const message = error instanceof Error ? error.message : String(error);
+    this.update({ error: detail?.code === 'ARTBOARD_HAS_INBOUND_LINKS' ? `${detail.code}: ${message}. ${(detail.details?.links ?? []).map(link => `${link.artboardId} / ${link.triggerNodeId}`).join(', ')}` : message });
+  }
 }
