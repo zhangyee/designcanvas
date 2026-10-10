@@ -1,5 +1,5 @@
 import type { ArtboardDocumentV1 } from '@designcanvas/core';
-import { materializeContextCss, copyRelativeCss, copyRelativeValue, inheritedProperties } from '@designcanvas/core/design-content';
+import { materializeContextCss, copyRelativeCss, copyRelativeValue, inheritedProperties, styleFromRecord } from '@designcanvas/core/design-content';
 import { copyLayers, record } from './commands.js';
 import type { Component, LayerClipboard } from './commands.js';
 import { boundaryInheritance } from './inheritance-context.js';
@@ -19,20 +19,29 @@ export function captureCopyContext(document: ArtboardDocumentV1, ids: string[], 
   const inheritance = boundaryInheritance(dom, clipboard.css ?? '', roots);
   clipboard.inherited = inheritance.defaults;
   const rootFontSize = parseFloat(dom.defaultView!.getComputedStyle(dom.documentElement).fontSize);
+  const variables = Object.fromEntries([...elements].map(([id, element]) => { const computed = dom.defaultView!.getComputedStyle(element); return [id, Object.fromEntries(Array.from(computed).filter(property => property.startsWith('--')).map(property => [property, computed.getPropertyValue(property)]))]; }));
+  for (const style of Object.values(clipboard.inherited)) for (const [property, value] of Object.entries(style)) if (property.startsWith('--')) style[property] = copyRelativeValue(property, value, rootFontSize);
   const expandFont = (value: string): Record<string, string> => { const style = dom.createElement('span').style; style.font = value; return Object.fromEntries([...inheritedProperties].filter(property => property.startsWith('font-') || property === 'line-height').map(property => [property, style.getPropertyValue(property)] as const).filter(([, item]) => item)); };
   const resolveInline = (component: Component) => {
     const id = record(component.attributes) ? component.attributes['data-dc-id'] : undefined;
     const boundary = typeof id === 'string' ? inheritance.inputs[id] : undefined;
     if (record(component.style)) {
-      const style = component.style;
-      const font = style.font;
-      for (const [property, value] of Object.entries(style)) if (typeof value === 'string') style[property] = copyRelativeValue(property, value, rootFontSize, boundary);
-      if (boundary && typeof font === 'string') for (const [property, value] of Object.entries(expandFont(font))) style[property] = copyRelativeValue(property, value, rootFontSize, boundary);
+      // The browser resolves declaration order, shorthands and priority first.
+      // CSS value parsing never receives an !important suffix.
+      const native = dom.createElement('span').style;
+      native.cssText = styleFromRecord(component.style, Array.isArray(component.dcStyleOrder) ? component.dcStyleOrder as string[] : undefined);
+      const style: Record<string, string> = {};
+      for (const property of Array.from(native)) {
+        const value = native.getPropertyValue(property); const priority = native.getPropertyPriority(property);
+        const expanded = boundary && property === 'font' ? Object.entries(expandFont(value)) : [];
+        for (const [name, item] of expanded.length ? expanded : [[property, value]]) style[name!] = copyRelativeValue(name!, item!, rootFontSize, boundary, typeof id === 'string' ? variables[id] : undefined) + (priority ? '!important' : '');
+      }
+      component.style = style; component.dcStyleOrder = Object.keys(style);
     }
     if (Array.isArray(component.components)) component.components.forEach(child => { if (record(child)) resolveInline(child); });
   };
   clipboard.components.forEach(resolveInline);
   const contextual = materializeContextCss(clipboard.css ?? '', selector => [...elements].filter(([, element]) => { try { return element.matches(selector); } catch { return false; } }).map(([id]) => id));
-  clipboard.contextCss = copyRelativeCss(contextual, rootFontSize, inheritance.inputs, expandFont);
+  clipboard.contextCss = copyRelativeCss(contextual, rootFontSize, inheritance.inputs, expandFont, variables);
   return clipboard;
 }

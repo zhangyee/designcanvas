@@ -9,7 +9,7 @@ import { ArtboardDocumentV1Schema, UuidSchema } from './schema.js';
 import type { ArtboardDocumentV1, JsonValue } from './schema.js';
 import { componentHtml, escapeHtml, sanitizeDesignHtml, styleFromRecord, stylesheetFromProject } from './sanitize.js';
 import type { DesignComponent } from './sanitize.js';
-import { readTask } from './tasks.js';
+import { readTaskView } from './tasks.js';
 
 export const projectionCsp = "default-src 'none'; img-src 'self' data: blob:; font-src 'self' data: blob:; style-src 'unsafe-inline'; script-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 function record(value: JsonValue | undefined): value is Record<string, JsonValue> { return !!value && typeof value === 'object' && !Array.isArray(value); }
@@ -50,10 +50,18 @@ export function projectArtboard(input: ArtboardDocumentV1): string {
 export async function ensureArtboardProjection(project: ProjectContext, taskId: string, artboardId: string): Promise<string> {
   UuidSchema.parse(artboardId);
   return withTaskLock(project, taskId, async () => {
-    const manifest = await readTask(project, taskId);
+    const manifest = await readTaskView(project, taskId);
     const reference = manifest.variants.flatMap(variant => variant.artboards).find(artboard => artboard.id === artboardId);
     if (!reference) throw new DesignCanvasError('ARTBOARD_NOT_FOUND', 'Artboard does not exist in the current manifest');
     const task = openTask(project, taskId);
+    if (manifest.readOnly) {
+      // No regeneration or canonical parsing of future documents. Sanitize an
+      // existing projection in memory, retaining its static viewport CSS.
+      const cached = (await readPrivateFile(project, join(task.root, 'projections', `${artboardId}.dc.html`))).toString();
+      const fragment = sanitizeDesignHtml(cached.replaceAll('data-dc-artboard-id', 'data-dc-readonly-artboard-id'));
+      const wrapper = fragment.wrapper ?? { type: 'wrapper', components: fragment.components };
+      return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(reference.name)}</title><style>${fragment.css}</style></head>${componentHtml(wrapper, true)}</html>`;
+    }
     const document = ArtboardDocumentV1Schema.parse(JSON.parse(Buffer.from(await getObject(task, reference.object)).toString()));
     if (document.id !== artboardId || document.taskRevision > manifest.taskRevision) throw new DesignCanvasError('INVALID_ARTBOARD', 'Canonical artboard does not match the current manifest');
     const expected = projectArtboard(document);

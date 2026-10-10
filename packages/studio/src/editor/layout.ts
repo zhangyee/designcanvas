@@ -2,6 +2,11 @@ import type { ArtboardDocumentV1 } from '@designcanvas/core';
 import { layers, rootComponent, record, patchProperties, assertEditable } from './commands.js';
 import type { Component, Operation } from './commands.js';
 export type LayoutMode = 'Free' | 'Row' | 'Column' | 'Grid';
+export interface AlignmentContext {
+  mode: LayoutMode;
+  reverse?: boolean;
+  geometry: Record<string, { x: number; y: number; width: number; height: number; left: number; top: number; position: string }>;
+}
 export function layoutMode(component: Component): LayoutMode {
   const style = record(component.style) ? component.style : {};
   return style.display === 'grid' ? 'Grid' : style.display === 'flex' ? style['flex-direction'] === 'column' ? 'Column' : 'Row' : 'Free';
@@ -33,20 +38,30 @@ export function endDrag(document: ArtboardDocumentV1, id: string, delta: { x: nu
   list.splice(Math.max(0, Math.min(list.length, delta.index ?? from + (mode === 'Row' ? Math.sign(delta.x) : Math.sign(delta.y)))), 0, target.component);
   return [{ type: 'artboard.replace', artboard: next }];
 }
-export function alignLayers(document: ArtboardDocumentV1, ids: string[], alignment: 'left' | 'right' | 'top' | 'bottom' | 'center' | 'distribute'): Operation[] {
+export function alignLayers(document: ArtboardDocumentV1, ids: string[], alignment: 'left' | 'right' | 'top' | 'bottom' | 'center' | 'distribute', context?: AlignmentContext): Operation[] {
   assertEditable(document, ids); const selected = layers(document).filter(layer => ids.includes(layer.id));
   if (selected.length < 2) return [];
   if (new Set(selected.map(layer => layer.parent)).size !== 1) throw new Error('SAME_PARENT_REQUIRED');
   const parent = selected[0]!.parent;
-  if (layoutMode(parent) !== 'Free') {
+  const mode = context?.mode ?? layoutMode(parent);
+  if (mode !== 'Free') {
     const next = structuredClone(document); const target = layers(next).find(layer => layer.id === ids[0])!.parent;
     const style = record(target.style) ? target.style : {}; target.style = style;
-    style[alignment === 'distribute' ? 'justify-content' : 'align-items'] = alignment === 'distribute' ? 'space-between' : alignment === 'center' ? 'center' : alignment === 'bottom' || alignment === 'right' ? 'flex-end' : 'flex-start';
+    const vertical = alignment === 'top' || alignment === 'bottom';
+    const main = mode === 'Row' ? !vertical : vertical;
+    let end = alignment === 'bottom' || alignment === 'right';
+    if (main && context?.reverse) end = !end;
+    const property = mode === 'Grid' ? alignment === 'distribute' ? 'justify-content' : vertical ? 'align-items' : 'justify-items' : alignment === 'distribute' || main ? 'justify-content' : 'align-items';
+    style[property] = alignment === 'distribute' ? 'space-between' : alignment === 'center' ? 'center' : mode === 'Grid' ? end ? 'end' : 'start' : end ? 'flex-end' : 'flex-start';
     return [{ type: 'artboard.replace', artboard: next }];
   }
   const vertical = alignment === 'top' || alignment === 'bottom'; const coordinate = vertical ? 'top' : 'left'; const dimension = vertical ? 'height' : 'width';
-  const geometry = selected.map(layer => { const style = record(layer.component.style) ? layer.component.style : {}; return { id: layer.id, position: parseFloat(String(style[coordinate])) || 0, size: parseFloat(String(style[dimension])) || 0 }; }).sort((a, b) => a.position - b.position);
+  const geometry = selected.map(layer => { const style = record(layer.component.style) ? layer.component.style : {}; const box = context?.geometry[layer.id]; return { id: layer.id, position: box ? vertical ? box.y : box.x : parseFloat(String(style[coordinate])) || 0, size: box ? box[dimension] : parseFloat(String(style[dimension])) || 0, box }; }).sort((a, b) => a.position - b.position);
   const min = Math.min(...geometry.map(item => item.position)); const max = Math.max(...geometry.map(item => item.position + item.size));
   const gap = (max - min - geometry.reduce((sum, item) => sum + item.size, 0)) / (geometry.length - 1); let cursor = min;
-  return geometry.flatMap(item => { const value = alignment === 'distribute' ? cursor : alignment === 'right' || alignment === 'bottom' ? max - item.size : alignment === 'center' ? (min + max - item.size) / 2 : min; cursor += item.size + gap; return patchProperties(document, [item.id], ['style', coordinate], `${value}px`); });
+  return geometry.flatMap(item => {
+    const value = alignment === 'distribute' ? cursor : alignment === 'right' || alignment === 'bottom' ? max - item.size : alignment === 'center' ? (min + max - item.size) / 2 : min; cursor += item.size + gap;
+    const offset = item.box ? item.box[coordinate] + value - item.position : value;
+    return [...(item.box?.position === 'static' ? patchProperties(document, [item.id], ['style', 'position'], 'relative') : []), ...patchProperties(document, [item.id], ['style', coordinate], `${offset}px`)];
+  });
 }

@@ -102,6 +102,38 @@ import PDFKit
         XCTAssertNil(response.manifest)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: output.path), [])
     }
+    func testIncompletePermissionCleanupReturnsHonestJSONDestinations() async throws {
+        let root = try fixture(), boards = try [board(root), board(root), board(root)]
+        var input = request(root, boards: boards)
+        let output = root.appendingPathComponent("output")
+        input.outputDirectory = output.path
+        let changer = Task { @MainActor in
+            for _ in 0..<5000 {
+                if FileManager.default.fileExists(atPath: output.appendingPathComponent("\(boards[0].artboardId).png").path) {
+                    try fileSystemCommand("/bin/chmod", ["0000", output.path])
+                    return true
+                }
+                try await Task.sleep(nanoseconds: 1_000_000)
+            }
+            return false
+        }
+        defer { try? fileSystemCommand("/bin/chmod", ["0700", output.path]) }
+        let response = await Exporter().export(input)
+        let didChange = try await changer.value
+        XCTAssertTrue(didChange)
+        XCTAssertEqual(response.error?.code, "ROLLBACK_FAILED")
+        XCTAssertFalse(response.rolledBack)
+        XCTAssertEqual(response.results.map(\.ok), [false, false, false])
+        let affected = try XCTUnwrap(response.affectedDestinations)
+        XCTAssertEqual(affected.count, 1)
+        XCTAssertEqual(response.results[0].destination, affected[0])
+        XCTAssertTrue(response.results.dropFirst().allSatisfy { $0.destination.isEmpty })
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(response)) as? [String: Any])
+        XCTAssertEqual(json["rolledBack"] as? Bool, false)
+        XCTAssertEqual(json["affectedDestinations"] as? [String], affected)
+        try fileSystemCommand("/bin/chmod", ["0700", output.path])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: affected[0]))
+    }
     func testPDFMixedLogicalPages() async throws {
         let root = try fixture()
         let response = await Exporter().export(request(root, boards: [try board(root), try board(root, width: 39, height: 84)], format: "pdf"))

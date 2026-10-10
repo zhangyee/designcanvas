@@ -1,9 +1,9 @@
-import { ensureArtboardProjection, inspectObject, openTask, projectionReferencesAsset, readTask, streamObject, validateObjectId, verifyObject, assetType, DesignCanvasError } from '@designcanvas/core';
+import { ensureArtboardProjection, inspectObject, openTask, projectionReferencesAsset, readTaskView, streamObject, validateObjectId, verifyObject, assetType, DesignCanvasError } from '@designcanvas/core';
 import type { ProjectContext } from '@designcanvas/core';
 export { assetType, projectionReferencesAsset } from '@designcanvas/core';
 export async function authorizedAsset(project: ProjectContext, taskId: string, sha: string) {
   validateObjectId(sha);
-  const task = await readTask(project, taskId);
+  const task = await readTaskView(project, taskId);
   for (const artboard of task.variants.flatMap(variant => variant.artboards)) {
     const projection = await ensureArtboardProjection(project, taskId, artboard.id);
     if (projectionReferencesAsset(projection, sha)) {

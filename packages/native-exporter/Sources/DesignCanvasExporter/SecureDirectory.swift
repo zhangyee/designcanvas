@@ -125,7 +125,9 @@ final class SecureDirectory {
     private let parent: SecureDirectory?
     private var published: [PublishedFile] = []
     private var rollbackFailure: ExportFailure?
-    var rolledBack: Bool { rollbackFailure != nil }
+    private(set) var affectedDestinations: [String] = []
+    var aborted: Bool { rollbackFailure != nil }
+    var rolledBack: Bool { aborted && affectedDestinations.isEmpty && rollbackFailure?.code != "ROLLBACK_FAILED" }
 
     private init(handle: Descriptor, canonical: SecureDirectory?, parent: SecureDirectory? = nil) throws {
         let info = try handle.info()
@@ -185,12 +187,31 @@ final class SecureDirectory {
         do { return try operation() } catch { throw rollback(error) }
     }
     private func rollback(_ error: Error) -> ExportFailure {
-        let failure = rollbackFailure ?? (error as? ExportFailure) ?? ExportFailure("WRITE_FAILED", error.localizedDescription)
-        rollbackFailure = failure
-        for item in published where matches(descriptor, item.name, item.identity) { unlinkat(descriptor, item.name, 0) }
-        published.removeAll()
-        _ = fsync(descriptor)
-        return failure
+        if let rollbackFailure { return rollbackFailure }
+        let failure = (error as? ExportFailure) ?? ExportFailure("WRITE_FAILED", error.localizedDescription)
+        let path = (try? handle.path()) ?? displayPath
+        var retained: [PublishedFile] = []
+        for item in published {
+            var info = stat()
+            if fstatat(descriptor, item.name, &info, AT_SYMLINK_NOFOLLOW) == 0 {
+                // Never unlink a user replacement. Only batch-owned inodes may
+                // be cleaned, using the retained directory capability.
+                if FileIdentity(info) != item.identity { continue }
+                if unlinkat(descriptor, item.name, 0) == 0 { continue }
+            } else if errno == ENOENT { continue }
+            retained.append(item)
+        }
+        affectedDestinations = retained.map { "\(path)/\($0.name)" }
+        var synced: Int32
+        repeat { synced = fsync(descriptor) } while synced != 0 && errno == EINTR
+        if synced != 0 {
+            // Deleted names are not durably removed when directory fsync
+            // fails. Retain their destinations as uncertain, not empty success.
+            affectedDestinations = Array(Set(affectedDestinations + published.map { "\(path)/\($0.name)" })).sorted()
+        }
+        published = retained
+        rollbackFailure = retained.isEmpty && synced == 0 ? failure : ExportFailure("ROLLBACK_FAILED", "Export aborted (\(failure.code)); cleanup was incomplete. Inspect the affected destinations.")
+        return rollbackFailure!
     }
     func descend(_ name: String, create: Bool = false) throws -> SecureDirectory {
         try Self.validateName(name)

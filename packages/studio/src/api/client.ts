@@ -1,4 +1,4 @@
-import type { ArtboardDocumentV1, TaskManifestV1 } from '@designcanvas/core';
+import type { ArtboardDocumentV1, TaskReadView } from '@designcanvas/core';
 interface StudioSession { taskId: string; csrf: string; projectHash?: string }
 export function createStudioClient(fetcher: typeof fetch = fetch) {
   let session: StudioSession | undefined;
@@ -16,16 +16,16 @@ export function createStudioClient(fetcher: typeof fetch = fetch) {
   }
   async function command<T>(name: string, input: Record<string, unknown>): Promise<T> {
     const current = authenticated();
-    const envelope = await request<{ ok: boolean; data: T; error?: { message: string } }>('/commands', {
+    const envelope = await request<{ ok: boolean; data: T; error?: { message: string; code?: string; details?: unknown } }>('/commands', {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': current.csrf },
       body: JSON.stringify({ command: name, input: { schemaVersion: 1, ...input, taskId: current.taskId } }),
     });
-    if (!envelope.ok) throw new Error(envelope.error?.message ?? 'Studio command failed');
+    if (!envelope.ok) throw Object.assign(new Error(envelope.error?.message ?? 'Studio command failed'), { code: envelope.error?.code, details: envelope.error?.details });
     return envelope.data;
   }
   return {
     async bootstrap() { session = await request<StudioSession>('/session'); return session; },
-    async manifest() { return request<TaskManifestV1>(`/tasks/${encodeURIComponent(authenticated().taskId)}/manifest`); },
+    async manifest() { return request<TaskReadView>(`/tasks/${encodeURIComponent(authenticated().taskId)}/manifest`); },
     async artboard(id: string) { return (await command<{ artboard: ArtboardDocumentV1 }>('context', { artboardId: id })).artboard; },
     projectionUrl(id: string) { return `/tasks/${encodeURIComponent(authenticated().taskId)}/artboards/${encodeURIComponent(id)}/projection`; },
     eventsUrl(revision: number) { return `/events?taskId=${encodeURIComponent(authenticated().taskId)}&afterRevision=${revision}`; },

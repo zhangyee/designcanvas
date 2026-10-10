@@ -1,4 +1,4 @@
-import { readTask } from '@designcanvas/core';
+import { readTaskView } from '@designcanvas/core';
 import type { ProjectContext } from '@designcanvas/core';
 import type { Context } from 'hono';
 import { streamSSE } from 'hono/streaming';
@@ -17,7 +17,7 @@ export function eventStream(c: Context, project: ProjectContext, session: Sessio
     const expiry = setTimeout(() => { subscription.close(); stream.abort(); }, Math.max(0, session.expires - Date.now()));
     try {
       // Subscribe before reading the manifest, then discard queued revisions already in it.
-      const manifest = await readTask(project, session.taskId);
+      const manifest = await readTaskView(project, session.taskId);
       if (subscription.ended) return;
       if (last !== manifest.taskRevision) await stream.writeSSE({ event: 'manifest', id: String(manifest.taskRevision), data: JSON.stringify(manifest) });
       else await stream.write(': connected\n\n');

@@ -32,6 +32,9 @@ export interface TransactionOptions {
   onCommitPhase?: (phase: CommitFault) => void | Promise<void>;
   /** Optional precommit renderer hook. Output must match the safe deterministic core projection. */
   projectArtboard?: (document: ArtboardDocumentV1) => string | Promise<string>;
+  /** Internal command response capture, detached while the task lock is held.
+   * This does not change the public transaction result envelope. */
+  captureCommittedManifest?: (manifest: TaskManifestV1) => void;
 }
 type Operation = TransactionV1['operations'][number];
 type History = { revision: number; paths: string[] }[];
@@ -355,6 +358,7 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
     await atomicWrite(project, join(task.root, 'task.json'), jsonBytes(next), () => fail('before-manifest-rename'));
     publishCommit(project, { taskId: result.taskId, revision, changedArtboards: result.changedArtboards });
     await fail('after-manifest-rename');
+    options.captureCommittedManifest?.(structuredClone(next));
     return result;
   }); } finally { await disposePreparedAssets(transaction); }
 }

@@ -31,7 +31,7 @@ export function boundaryInheritance(dom: Document, css: string, roots: Map<strin
     // No resources are needed to resolve the inherited declaration cascade.
     tree.querySelectorAll('img,source,video,audio').forEach(element => { element.removeAttribute('src'); element.removeAttribute('srcset'); });
     probe.replaceChild(tree, probe.documentElement);
-    const sheet = probe.createElement('style'); sheet.textContent = inheritanceProbeCss(css, prefix, attribute, selector => sourceElements.filter(element => { try { return element.matches(selector); } catch { return false; } }).map(element => tokens.get(element)!)); probe.head.appendChild(sheet);
+    const sheet = probe.createElement('style'); sheet.textContent = inheritanceProbeCss(css, prefix, attribute, selector => sourceElements.filter(element => { try { return element.matches(selector); } catch { return false; } }).map(element => tokens.get(element)!), (property, value) => dom.defaultView!.CSS.supports(property, value)); probe.head.appendChild(sheet);
     const rootFontSize = parseFloat(dom.defaultView!.getComputedStyle(dom.documentElement).fontSize);
     for (const [id, root] of roots) {
       const parent = root.parentElement ?? dom.documentElement;

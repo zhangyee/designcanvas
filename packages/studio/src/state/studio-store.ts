@@ -1,10 +1,10 @@
-import type { ArtboardDocumentV1, TaskManifestV1, BriefV1 } from '@designcanvas/core';
+import type { ArtboardDocumentV1, TaskReadView, BriefV1 } from '@designcanvas/core';
 import type { StudioClient } from '../api/client.js';
 import type { Operation } from '../editor/commands.js';
 import { TransactionQueue } from '../sync/transaction-queue.js';
 import type { RevisionEvent, SaveStatus } from '../sync/transaction-queue.js';
 export interface StudioState {
-  manifest?: TaskManifestV1; active?: ArtboardDocumentV1 | undefined; selected: string[]; status: SaveStatus;
+  manifest?: TaskReadView; active?: ArtboardDocumentV1 | undefined; selected: string[]; status: SaveStatus;
   error?: string | undefined; pending: boolean; projectionVersions: Record<string, number>; canUndo: boolean; canRedo: boolean;
   artboards: Record<string, ArtboardDocumentV1>;
   briefConfirmed: boolean;
@@ -23,13 +23,14 @@ export class StudioStore {
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   snapshot = () => this.state;
   private update(change: Partial<StudioState>) { this.state = { ...this.state, ...change }; for (const listener of this.listeners) listener(); }
-  private schedule(event: RevisionEvent, manifest?: TaskManifestV1) {
+  private schedule(event: RevisionEvent, manifest?: TaskReadView) {
     this.refreshes++; this.update({ pending: true });
     this.updates = this.updates.then(() => this.refresh(event, manifest)).catch(error => { this.update({ status: 'offline' }); this.fail(error); }).finally(() => { this.refreshes--; if (!this.refreshes && !this.queue?.pending) this.update({ pending: false }); });
   }
   async load() {
     try {
       const session = await this.client.bootstrap(); const manifest = await this.client.manifest();
+      if (manifest.readOnly) { this.update({ manifest, projectHash: session.projectHash }); return; }
       this.queue = new TransactionQueue(manifest.taskId, manifest.taskRevision, async tx => {
         const event = await this.client.command<RevisionEvent>('transaction apply', tx);
         this.ownRevision = event.revision; return event;
@@ -42,6 +43,7 @@ export class StudioStore {
     } catch (error) { this.fail(error); }
   }
   async activate(id: string) {
+    if (this.state.manifest?.readOnly) return;
     if (this.state.pending) return;
     const request = ++this.request;
     // Unmount the old editor before fetching another canonical document.
@@ -57,6 +59,7 @@ export class StudioStore {
   }
   select(ids: string[]) { if (!this.state.pending) this.update({ selected: ids }); }
   begin() {
+    if (this.state.manifest?.readOnly) throw new Error('SCHEMA_TOO_NEW: Upgrade DesignCanvas before editing this task');
     if (this.state.pending || this.refreshes || this.state.manifest?.taskRevision !== this.queue?.revision) throw new Error('CONTEXT_REFRESHING');
     this.queue?.begin(); this.gestureBase = this.queue?.revision ?? 0; this.concurrent = false; this.before = structuredClone(this.state); this.update({ pending: true, error: undefined });
   }
@@ -112,7 +115,7 @@ export class StudioStore {
       this.connection('saved');
     } catch { this.connection('offline'); }
   }
-  private async refresh(event: RevisionEvent, supplied?: TaskManifestV1) {
+  private async refresh(event: RevisionEvent, supplied?: TaskReadView) {
     const manifest = supplied ?? await this.client.manifest(); const versions = { ...this.state.projectionVersions };
     if (event.revision !== this.ownRevision || manifest.taskRevision > (this.state.manifest?.taskRevision ?? 0) + 1 || manifest.taskRevision > event.revision) { this.concurrent = true; this.history = []; this.future = []; }
     const briefConfirmed = manifest.briefObject === this.state.manifest?.briefObject ? this.state.briefConfirmed : manifest.briefObject ? (await this.client.command<BriefV1 | null>('brief show', {}))?.confirmed === true : false;

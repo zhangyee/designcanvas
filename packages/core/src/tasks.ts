@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import { DesignCanvasError } from './errors.js';
 import { assertSafePath, isFsError, privateDirectory, readPrivateFile, syncDirectory, syncParent, taskDirectory, validateTaskId } from './paths.js';
 import type { ProjectContext } from './project.js';
-import { parseWritableManifest } from './schema.js';
-import type { TaskManifestV1 } from './schema.js';
+import { parseWritableManifest, parseTaskReadView } from './schema.js';
+import type { TaskManifestV1, TaskReadView } from './schema.js';
 import { UuidSchema } from './schema.js';
 import { withTaskLock } from './lock.js';
 import { atomicWrite, jsonBytes } from './fsync.js';
@@ -31,6 +31,14 @@ async function readAt(project: ProjectContext, taskId: string, trashed = false):
   return manifest;
 }
 export async function readTask(project: ProjectContext, taskId: string): Promise<TaskManifestV1> { return readAt(project, taskId); }
+export async function readTaskView(project: ProjectContext, taskId: string): Promise<TaskReadView> {
+  let bytes: Buffer;
+  try { bytes = await readPrivateFile(project, join(taskDirectory(project, taskId), 'task.json')); }
+  catch (error) { if (isFsError(error, 'ENOENT')) throw new DesignCanvasError('TASK_NOT_FOUND', 'Task does not exist'); throw error; }
+  const view = parseTaskReadView(JSON.parse(bytes.toString()));
+  if (view.taskId !== taskId) throw new DesignCanvasError('INVALID_TASK', 'Task manifest identity does not match its directory');
+  return view;
+}
 export async function createTask(project: ProjectContext, input: { name: string }): Promise<TaskManifestV1> {
   const name = taskName(input.name);
   const taskId = randomUUID();
@@ -47,16 +55,17 @@ export async function createTask(project: ProjectContext, input: { name: string 
     } catch (error) { await rm(root, { recursive: true, force: true }); throw error; }
   });
 }
-export async function listTasks(project: ProjectContext): Promise<TaskManifestV1[]> {
+export async function listTasks(project: ProjectContext): Promise<TaskReadView[]> {
   const root = assertSafePath(project, join(project.dataRoot, 'tasks'));
   const ids = (await readdir(root)).filter(id => UuidSchema.safeParse(id).success);
-  return Promise.all(ids.sort().map(id => readAt(project, id)));
+  return Promise.all(ids.sort().map(id => readTaskView(project, id)));
 }
 export async function renameTask(project: ProjectContext, taskId: string, name: string, baseTaskRevision: number): Promise<TaskManifestV1> {
   taskName(name);
   validateTaskId(taskId);
-  await applyTransaction(project, { schemaVersion: 1, taskId, baseTaskRevision, operations: [{ type: 'task.rename', name }] });
-  return readTask(project, taskId);
+  let committed: TaskManifestV1 | undefined;
+  await applyTransaction(project, { schemaVersion: 1, taskId, baseTaskRevision, operations: [{ type: 'task.rename', name }] }, { captureCommittedManifest: manifest => { committed = manifest; } });
+  return committed!;
 }
 function validTime(now: Date): number {
   const time = now.getTime();

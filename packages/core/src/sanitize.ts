@@ -3,6 +3,7 @@ import type { DefaultTreeAdapterMap } from 'parse5';
 import { clone as cloneCss, generate, ident, parse as parseCss, walk } from 'css-tree';
 import type { CssNode, List, ListItem } from 'css-tree';
 import type { JsonValue } from './schema.js';
+import { DesignCanvasError } from './errors.js';
 
 export interface DesignComponent {
   type?: string;
@@ -26,8 +27,8 @@ export function isDesignTag(tag: string): boolean { return tags.has(tag); }
 /** A resource cannot select an arbitrary project path or an authenticated API route. */
 export function isSafeResourceUrl(input: string): boolean {
   if (/^\/assets\/[a-f0-9]{64}$/.test(input)) return true;
-  if (/^data:(?:image\/(?:png|jpeg|gif|webp|avif|bmp)|font\/(?:woff2?|ttf|otf));base64,[a-zA-Z0-9+/]*={0,2}$/.test(input)) return true;
-  return /^blob:http:\/\/127\.0\.0\.1:[0-9]+\/[a-f0-9-]{36}$/.test(input);
+  if (/^(?:data|blob):/i.test(input.trim().replace(/[\t\r\n]/g, ''))) throw new DesignCanvasError('UNIMPORTED_RESOURCE', 'Import binary resources as validated local assets before using them');
+  return false;
 }
 const decoded = (input: string) => ident.decode(input).toLowerCase();
 function safeCssTree(ast: CssNode): boolean {
@@ -35,6 +36,7 @@ function safeCssTree(ast: CssNode): boolean {
   walk(ast, node => {
     if (node.type === 'Raw') safe = false;
     if (node.type === 'Url' && !isSafeResourceUrl(node.value) && !/^#[\w-]+$/.test(node.value)) safe = false;
+    if (node.type === 'Function' && ['url', 'image-set', '-webkit-image-set', 'image', 'src'].includes(decoded(node.name))) walk(node, child => { if (child.type === 'String') isSafeResourceUrl(child.value); });
     if (node.type === 'Function' && ['expression', 'url', 'image-set', '-webkit-image-set', 'image', 'src', 'paint', 'element', '-moz-element', 'attr'].includes(decoded(node.name))) safe = false;
     if (node.type === 'Declaration' && ['behavior', '-moz-binding'].includes(decoded(node.property))) safe = false;
   });
@@ -66,7 +68,7 @@ export const inheritedProperties = new Set('color cursor direction visibility qu
  * authored inherited values. Unlike resolved RGB, these retain currentColor.
  * Freeze source matches, not specificity/order/layers, so mirror focus or added
  * probe attributes cannot change which source declarations participate. */
-export function inheritanceProbeCss(input: string, prefix: string, attribute: string, matches: (selector: string) => string[]): string {
+export function inheritanceProbeCss(input: string, prefix: string, attribute: string, matches: (selector: string) => string[], accepts: (property: string, value: string) => boolean = () => true): string {
   const ast = parseCss(sanitizeDesignCss(input));
   walk(ast, (node, item, list) => {
     if (node.type !== 'Rule' || node.prelude.type !== 'SelectorList' || !item || !list) return;
@@ -78,6 +80,9 @@ export function inheritanceProbeCss(input: string, prefix: string, attribute: st
         rule.block.children.forEach((declaration, declarationItem) => {
           if (declaration.type !== 'Declaration') return;
           const property = ident.decode(declaration.property).toLowerCase(); if (!inheritedProperties.has(property)) return;
+          // Custom aliases accept arbitrary tokens; the real property does not.
+          // Ask the source browser before letting an invalid fallback win an alias.
+          if (!accepts(property, generate(declaration.value))) return;
           const alias = cloneCss(declaration); if (alias.type !== 'Declaration') return;
           alias.property = prefix + property; rule.block.children.insertData(alias, declarationItem);
           const owner = cloneCss(alias); if (owner.type !== 'Declaration') return;
@@ -107,9 +112,40 @@ export function inheritedSemanticValue(value: string, fontSize: number, rootFont
 }
 /** A copied root no longer has its source parent/root font context. Resolve only
  * those external units; descendants' em/% relationships stay native and live. */
-export function copyRelativeValue(property: string, value: string, rootFontSize: number, boundary?: Record<string, string>): string {
+function variableValue(value: string, variables: Record<string, string>, seen = new Set<string>()): string | undefined {
+  let ast: CssNode;
+  try { ast = parseCss(value, { context: 'value', parseCustomProperty: true }); } catch { return; }
+  let valid = true;
+  walk(ast, (node, item, list) => {
+    if (node.type !== 'Function' || decoded(node.name) !== 'var' || !item || !list) return;
+    const parts = node.children.toArray(); const name = parts[0];
+    if (name?.type !== 'Identifier') { valid = false; return walk.skip; }
+    const key = ident.decode(name.name); const next = new Set(seen).add(key);
+    const supplied = !seen.has(key) && seen.size < 128 && variables[key]?.trim() ? variableValue(variables[key]!, variables, next) : undefined;
+    const fallback = parts.findIndex(part => part.type === 'Operator' && part.value === ',');
+    const resolved = supplied ?? (fallback >= 0 ? variableValue(parts.slice(fallback + 1).map(part => generate(part)).join(''), variables, next) : undefined);
+    if (resolved === undefined) { valid = false; return walk.skip; }
+    const replacement = parseCss(resolved, { context: 'value', parseCustomProperty: true });
+    if (replacement.type === 'Value') list.replace(item, replacement.children);
+    return walk.skip;
+  });
+  return valid ? generate(ast) : undefined;
+}
+export function copyRelativeValue(property: string, value: string, rootFontSize: number, boundary?: Record<string, string>, variables: Record<string, string> = boundary ?? {}): string {
   if (boundary && inheritedProperties.has(property) && (['inherit', 'unset'].includes(value.toLowerCase()) || (property === 'color' && value.toLowerCase() === 'currentcolor'))) return boundary[property] ?? value;
-  const ast = parseCss(value, { context: 'value' });
+  // Resolve only consumers that actually depend on the discarded parent/root
+  // font context. Other variables and internal em/% inheritance stay live.
+  let ast = parseCss(value, { context: 'value', parseCustomProperty: true });
+  if (boundary && property === 'font-size') {
+    const resolved = variableValue(value, variables);
+    if (resolved !== undefined) {
+      const candidate = parseCss(resolved, { context: 'value', parseCustomProperty: true }); let external = false;
+      // rem tokens in copied custom-property declarations/defaults are already
+      // normalized. Keep their var() consumers live instead of freezing them.
+      walk(candidate, node => { if (node.type === 'Dimension' && node.unit.toLowerCase() === 'em' || node.type === 'Percentage') external = true; });
+      if (external) ast = candidate;
+    }
+  }
   walk(ast, (node, item, list) => {
     if (node.type === 'Dimension' && node.unit.toLowerCase() === 'rem') { node.value = String(Number(node.value) * rootFontSize); node.unit = 'px'; }
     else if (boundary && property === 'font-size') {
@@ -120,8 +156,8 @@ export function copyRelativeValue(property: string, value: string, rootFontSize:
   });
   return generate(ast);
 }
-export function copyRelativeCss(input: string, rootFontSize: number, boundaries: Record<string, Record<string, string>>, expandFont: (value: string) => Record<string, string>): string {
-  const ast = parseCss(sanitizeDesignCss(input));
+export function copyRelativeCss(input: string, rootFontSize: number, boundaries: Record<string, Record<string, string>>, expandFont: (value: string) => Record<string, string>, variables: Record<string, Record<string, string>> = boundaries): string {
+  const ast = parseCss(sanitizeDesignCss(input), { parseCustomProperty: true });
   walk(ast, node => { if (node.type === 'Dimension' && node.unit.toLowerCase() === 'rem') { node.value = String(Number(node.value) * rootFontSize); node.unit = 'px'; } });
   const generated = new WeakSet<CssNode>();
   walk(ast, (node, item, list) => {
@@ -137,7 +173,7 @@ export function copyRelativeCss(input: string, rootFontSize: number, boundaries:
         if (!inheritedProperties.has(property)) continue;
         const expanded = property === 'font' ? Object.entries(expandFont(previous)) : [];
         for (const [name, value] of expanded.length ? expanded : [[property, previous]]) {
-          const resolved = copyRelativeValue(name!, value!, rootFontSize, boundary);
+          const resolved = copyRelativeValue(name!, value!, rootFontSize, boundary, variables[id]);
           if (resolved !== value) changed = true;
           const parsed = parseCss(resolved, { context: 'value' }); if (parsed.type !== 'Value') continue;
           const adjusted = cloneCss(declaration); if (adjusted.type !== 'Declaration') continue;
@@ -329,7 +365,7 @@ export function stylesheetFromProject(value: unknown): string {
       }
       // The complete stylesheet passes the same declaration/resource checks as raw CSS.
       return sanitizeDesignCss(css);
-    } catch { return ''; }
+    } catch (error) { if (error instanceof DesignCanvasError) throw error; return ''; }
   }).join('');
 }
 function declarations(input: string, removeProjectedHiddenOverride = false): Pick<DesignComponent, 'style' | 'dcStyleOrder'> {
@@ -360,7 +396,7 @@ export function sanitizeAttributes(input: Record<string, unknown>, tag: string):
     else if (attributes.has(key) || /^aria-[\w-]+$/.test(key) || /^data-dc-(?:id|locked|hidden|role)$/.test(key)) {
       // SVG paint resources are CSS values; they cannot introduce remote fetches.
       if (['fill', 'stroke', 'clip-path', 'mask'].includes(key)) {
-        try { if (!safeCssTree(parseCss(text, { context: 'value' }))) continue; } catch { continue; }
+        try { if (!safeCssTree(parseCss(text, { context: 'value' }))) continue; } catch (error) { if (error instanceof DesignCanvasError) throw error; continue; }
       }
       result[key] = text;
     }

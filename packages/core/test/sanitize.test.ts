@@ -31,11 +31,11 @@ it('uses the CSS parser to remove escaped remote URLs, imports, image-set and ex
   expect(output).toContain('padding:3.125px');
 });
 
-it('allows only task-object resource URLs and safe raster data, without authorizing paths or arbitrary service routes', () => {
+it('allows only task-object resource URLs, without authorizing paths or arbitrary service routes', () => {
   const hash = 'a'.repeat(64);
-  const html = `<img src="/assets/${hash}"><img src="data:image/png;base64,aGVsbG8="><img src="/api/secret"><img src="../private.png"><img src="file:///private.png"><img src="/assets/${hash}/../secret"><img src="data:image/svg+xml,&lt;svg&gt;"><img srcset="https://remote.test/a 1x">`;
+  const html = `<img src="/assets/${hash}"><img src="/api/secret"><img src="../private.png"><img src="file:///private.png"><img src="/assets/${hash}/../secret"><img srcset="https://remote.test/a 1x">`;
   const output = core.projectArtboard(core.importArtboardHtml({ html, name: 'Assets', semanticSlot: 'assets', width: 800, height: 600 }));
-  expect(elements(output).filter(node => node.tagName === 'img').flatMap(node => node.attrs.filter(attr => attr.name === 'src').map(attr => attr.value))).toEqual([`/assets/${hash}`, 'data:image/png;base64,aGVsbG8=']);
+  expect(elements(output).filter(node => node.tagName === 'img').flatMap(node => node.attrs.filter(attr => attr.name === 'src').map(attr => attr.value))).toEqual([`/assets/${hash}`]);
   expect(elements(output).some(node => node.attrs.some(attr => attr.name === 'srcset'))).toBe(false);
 });
 

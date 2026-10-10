@@ -4,6 +4,22 @@ import Darwin
 @testable import DesignCanvasExporter
 
 final class SecureDirectoryTests: XCTestCase {
+    func testFailedCleanupNeverClaimsThePublishedFileWasRolledBack() throws {
+        let (root, canonical) = try fixture(), path = root.appendingPathComponent("output")
+        let output = try SecureDirectory.open(path.path, create: true, excluding: SecureDirectory.open(canonical.path))
+        try output.publish(Data("success".utf8), named: "success.png")
+        XCTAssertEqual(chmod(path.path, 0o000), 0)
+        defer { _ = chmod(path.path, 0o700) }
+        XCTAssertThrowsError(try output.finish()) { error in
+            XCTAssertEqual((error as? ExportFailure)?.code, "ROLLBACK_FAILED")
+        }
+        XCTAssertFalse(output.rolledBack)
+        XCTAssertTrue(output.aborted)
+        XCTAssertEqual(output.affectedDestinations, [output.displayPath + "/success.png"])
+        XCTAssertEqual(chmod(path.path, 0o700), 0)
+        XCTAssertEqual(try Data(contentsOf: path.appendingPathComponent("success.png")), Data("success".utf8))
+        XCTAssertThrowsError(try output.publish(Data(), named: "later.png"))
+    }
     func fixture() throws -> (URL, URL) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let canonical = root.appendingPathComponent(".designcanvas")

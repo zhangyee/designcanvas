@@ -1,6 +1,24 @@
 import type { UngroupGeometry } from '../editor/commands.js';
+import type { AlignmentContext } from '../editor/layout.js';
 export interface BoardRect { x: number; y: number; width: number; height: number }
 export interface SnapGuide { axis: 'x' | 'y'; position: number }
+/** Geometry is captured before the transaction in the iframe's CSS pixels, so
+ * percent offsets, stylesheet layout and Studio zoom do not become guessed px. */
+export function measureAlignment(document: Document, ids: string[]): AlignmentContext {
+  const elements = ids.map(id => document.querySelector<HTMLElement>(`[data-dc-id="${id}"]`));
+  const parent = elements[0]?.parentElement;
+  if (!parent || elements.some(element => !element || element.parentElement !== parent)) throw new Error('ALIGN_GEOMETRY_UNAVAILABLE');
+  const computed = document.defaultView!.getComputedStyle(parent);
+  const column = computed.flexDirection.startsWith('column');
+  const mode = computed.display.includes('grid') ? 'Grid' : computed.display.includes('flex') ? column ? 'Column' : 'Row' : 'Free';
+  const rect = parent.getBoundingClientRect(); const scaleX = parent.offsetWidth ? rect.width / parent.offsetWidth : 1; const scaleY = parent.offsetHeight ? rect.height / parent.offsetHeight : 1;
+  const geometry: AlignmentContext['geometry'] = {};
+  elements.forEach((element, index) => {
+    const box = element!.getBoundingClientRect(); const style = document.defaultView!.getComputedStyle(element!);
+    geometry[ids[index]!] = { x: (box.x - rect.x) / scaleX - parent.clientLeft + parent.scrollLeft, y: (box.y - rect.y) / scaleY - parent.clientTop + parent.scrollTop, width: box.width / scaleX, height: box.height / scaleY, left: parseFloat(style.left) || 0, top: parseFloat(style.top) || 0, position: style.position };
+  });
+  return { mode, reverse: computed.flexDirection.endsWith('reverse') !== (!column && computed.direction === 'rtl'), geometry };
+}
 export function snapArtboard(moving: BoardRect, others: BoardRect[], tolerance: number) {
   const result = { x: moving.x, y: moving.y, guides: [] as SnapGuide[] };
   for (const axis of ['x', 'y'] as const) {

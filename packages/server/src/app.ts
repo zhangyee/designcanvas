@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { readFile } from 'node:fs/promises';
 import { bodyLimit } from 'hono/body-limit';
-import { disposePreparedAssets, ensureArtboardProjection, MAX_JSON_INPUT_BYTES, parseJsonStream, projectionCsp, readTask, DesignCanvasError } from '@designcanvas/core';
+import { disposePreparedAssets, ensureArtboardProjection, MAX_JSON_INPUT_BYTES, parseJsonStream, projectionCsp, readTaskView, DesignCanvasError } from '@designcanvas/core';
 import type { ProjectContext } from '@designcanvas/core';
 import { successEnvelope, toEnvelope } from '../../cli/src/envelope.js';
 import { Auth, equalSecret } from './auth.js';
@@ -35,6 +35,7 @@ export function createApp(project: ProjectContext, options: AppOptions) {
       if (write && (c.req.header('origin') !== options.origin() || !equalSecret(c.req.header('x-csrf-token'), session.csrf))) return c.json({ error: 'Forbidden' }, 403);
       c.set('session', session);
     }
+    if (path === '/open') return next();
     options.activity(); options.busy(1);
     try { await next(); } finally { options.busy(-1); options.activity(); }
   });
@@ -52,6 +53,7 @@ export function createApp(project: ProjectContext, options: AppOptions) {
   app.post('/internal/stop', c => { setTimeout(options.stop, 10); return c.json({ stopped: true }); });
   app.get('/open', c => {
     const redeemed = auth.redeem(c.req.query('t') ?? ''); if (!redeemed) return c.json({ error: 'Invalid or expired token' }, 401);
+    options.activity();
     c.header('Set-Cookie', `${auth.cookieName}=${redeemed.id}; Path=/; HttpOnly; SameSite=Strict`);
     return c.redirect(`/studio?taskId=${redeemed.session.taskId}`, 303);
   });
@@ -84,7 +86,7 @@ export function createApp(project: ProjectContext, options: AppOptions) {
   });
   app.get('/tasks/:taskId/manifest', async c => {
     if (c.req.param('taskId') !== c.get('session').taskId) return c.json({ error: 'Forbidden' }, 403);
-    return c.json(await readTask(project, c.req.param('taskId')));
+    return c.json(await readTaskView(project, c.req.param('taskId')));
   });
   app.get('/tasks/:taskId/artboards/:artboardId/projection', async c => {
     if (c.req.param('taskId') !== c.get('session').taskId) return c.json({ error: 'Forbidden' }, 403);
