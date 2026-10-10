@@ -7,15 +7,24 @@ struct ExportBoard: Codable { var artboardId: String; var artboardRevision: Int;
 struct ExportAsset: Codable { var file: String; var mimeType: String }
 struct ExportRequest: Codable {
     var schemaVersion: Int; var taskId: String; var taskRevision: Int
-    var inputRoot: String; var outputDirectory: String; var format: String; var scale: Int
+    var inputRoot: String; var canonicalRoot: String; var outputDirectory: String; var format: String; var scale: Int
     var timeoutMs: Int; var artboards: [ExportBoard]; var assets: [String: ExportAsset]
+    var preparationResults: [ExportResult]? = nil
+    var artboardOrder: [String]? = nil
 }
 struct ExportFailure: Error, Codable { var code: String; var message: String; init(_ code: String, _ message: String) { self.code = code; self.message = message } }
 struct ExportResult: Codable {
-    var artboardId: String; var taskRevision: Int; var artboardRevision: Int; var destination: String
+    var artboardId: String; var taskRevision: Int; var artboardRevision: Int?; var destination: String
     var logicalSize: ExportSize?; var pixelSize: ExportSize?; var ok: Bool; var error: ExportFailure?
 }
-struct ExportResponse: Codable { var schemaVersion = 1; var results: [ExportResult]; var error: ExportFailure? }
+struct ExportResponse: Codable {
+    var schemaVersion = 1; var results: [ExportResult]; var error: ExportFailure?
+    var manifest: String? = nil; var manifestError: ExportFailure? = nil
+}
+struct ExportManifest: Codable {
+    var schemaVersion = 1; var taskId: String; var taskRevision: Int; var format: String; var scale: Int
+    var results: [ExportResult]; var manifest: String
+}
 
 func safeURL(_ path: String) throws -> URL {
     guard path.hasPrefix("/"), !path.contains("\0") else { throw ExportFailure("UNSAFE_PATH", "Absolute local paths required") }
@@ -37,29 +46,26 @@ func inputFile(_ root: URL, _ name: String) throws -> URL {
     guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { throw ExportFailure("UNSAFE_PATH", "Input must be a regular file") }
     return url
 }
-func publish(_ data: Data, _ destination: URL) throws {
-    let parent = try safeURL(destination.deletingLastPathComponent().path)
-    let temporary = parent.appendingPathComponent(".export-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: temporary) }
-    try data.write(to: temporary, options: .withoutOverwriting)
-    let handle = try FileHandle(forWritingTo: temporary); try handle.synchronize(); try handle.close()
-    guard Darwin.link(temporary.path, destination.path) == 0 else { throw ExportFailure(errno == EEXIST ? "DESTINATION_EXISTS" : "WRITE_FAILED", "Cannot publish output without overwriting") }
-}
-
 @MainActor final class Exporter {
     func export(_ request: ExportRequest) async -> ExportResponse {
         var response = ExportResponse(results: [])
         do {
+            let prepared = request.preparationResults ?? []
+            let ids = request.artboards.map(\.artboardId) + prepared.map(\.artboardId)
+            let order = request.artboardOrder ?? ids
             guard request.schemaVersion == 1, UUID(uuidString: request.taskId) != nil, (0...9_007_199_254_740_991).contains(request.taskRevision),
                   [1, 2, 3].contains(request.scale), ["png", "pdf"].contains(request.format),
-                  (1...30).contains(request.artboards.count), (100...60000).contains(request.timeoutMs),
-                  Set(request.artboards.map(\.artboardId)).count == request.artboards.count else { throw ExportFailure("INVALID_INPUT", "Invalid schema, scale, batch, or timeout") }
-            let root = try safeURL(request.inputRoot), output = try safeURL(request.outputDirectory)
+                  (1...30).contains(ids.count), (100...60000).contains(request.timeoutMs),
+                  Set(ids).count == ids.count, Set(order) == Set(ids), order.count == ids.count,
+                  prepared.allSatisfy({ !$0.ok && $0.error != nil && $0.taskRevision == request.taskRevision && UUID(uuidString: $0.artboardId) != nil }) else { throw ExportFailure("INVALID_INPUT", "Invalid schema, scale, batch, or timeout") }
+            let root = try safeURL(request.inputRoot)
+            let canonical = try SecureDirectory.open(request.canonicalRoot)
+            let output = try SecureDirectory.open(request.outputDirectory, create: true, excluding: canonical)
             var pages: [(CGImage, ExportSize)] = []
             for board in request.artboards {
                 let scale = request.format == "pdf" ? 2 : request.scale
                 let logicalSize = board.width.isFinite && board.height.isFinite ? ExportSize(width: board.width, height: board.height) : nil
-                var result = ExportResult(artboardId: board.artboardId, taskRevision: request.taskRevision, artboardRevision: board.artboardRevision, destination: output.appendingPathComponent(request.format == "pdf" ? "export.pdf" : "\(board.artboardId).png").path, logicalSize: logicalSize, pixelSize: nil, ok: false)
+                var result = ExportResult(artboardId: board.artboardId, taskRevision: request.taskRevision, artboardRevision: board.artboardRevision, destination: "\(output.displayPath)/\(request.format == "pdf" ? "export.pdf" : "\(board.artboardId).png")", logicalSize: logicalSize, pixelSize: nil, ok: false)
                 do {
                     guard UUID(uuidString: board.artboardId) != nil, (0...9_007_199_254_740_991).contains(board.artboardRevision) else { throw ExportFailure("INVALID_INPUT", "Invalid artboard identity or revision") }
                     let pixelWidth = (board.width * Double(scale)).rounded(.up), pixelHeight = (board.height * Double(scale)).rounded(.up)
@@ -80,7 +86,7 @@ func publish(_ data: Data, _ destination: URL) throws {
                     let image = try await Renderer().render(board, scale: scale, timeoutMs: request.timeoutMs, resources: resources)
                     guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { throw ExportFailure("PNG_FAILED", "Cannot encode PNG") }
                     if request.format == "png" {
-                        try publish(png, URL(fileURLWithPath: result.destination))
+                        try output.publish(png, named: "\(board.artboardId).png")
                     } else {
                         guard let raster = NSBitmapImageRep(data: png)?.cgImage else { throw ExportFailure("PNG_FAILED", "Cannot decode PDF page raster") }
                         pages.append((raster, ExportSize(width: board.width, height: board.height)))
@@ -90,9 +96,22 @@ func publish(_ data: Data, _ destination: URL) throws {
                 response.results.append(result)
             }
             if request.format == "pdf", !pages.isEmpty {
-                do { try publish(assemblePDF(pages), output.appendingPathComponent("export.pdf")) }
+                do { try output.publish(assemblePDF(pages), named: "export.pdf") }
                 catch { for index in response.results.indices where response.results[index].ok { response.results[index].ok = false; response.results[index].error = error as? ExportFailure ?? ExportFailure("WRITE_FAILED", error.localizedDescription) } }
             }
+            let allResults = response.results + prepared.map { item -> ExportResult in
+                var item = item
+                item.destination = "\(output.displayPath)/\(request.format == "pdf" ? "export.pdf" : "\(item.artboardId).png")"
+                return item
+            }
+            response.results = order.compactMap { id in allResults.first(where: { $0.artboardId == id }) }
+            response.manifest = "\(output.displayPath)/manifest.json"
+            let manifest = ExportManifest(taskId: request.taskId, taskRevision: request.taskRevision, format: request.format, scale: request.format == "pdf" ? 2 : request.scale, results: response.results, manifest: response.manifest!)
+            do {
+                let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                var data = try encoder.encode(manifest); data.append(10)
+                try output.publish(data, named: "manifest.json")
+            } catch { response.manifestError = ExportFailure("MANIFEST_WRITE_FAILED", "Export files were retained but the manifest could not be published") }
         } catch { response.error = error as? ExportFailure ?? ExportFailure("INVALID_INPUT", error.localizedDescription) }
         return response
     }

@@ -1,9 +1,8 @@
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, link, lstat, mkdir, mkdtemp, open, realpath, rm, unlink, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { ArtboardDocumentV1Schema, DesignCanvasError, ensureArtboardProjection, getObject, openTask, projectArtboard, readTask, UuidSchema } from '@designcanvas/core';
@@ -16,44 +15,12 @@ import type { Command } from './index.js';
 const Input = TaskInput.extend({ artboardIds: z.array(UuidSchema).min(1).max(30).refine(ids => new Set(ids).size === ids.length).optional(), outputDirectory: z.string().min(1), scale: z.union([z.literal(1), z.literal(2), z.literal(3)]).default(1) });
 const Size = z.object({ width: z.number().finite().positive(), height: z.number().finite().positive() });
 const Failure = z.object({ code: z.string(), message: z.string() });
-const Result = z.object({ artboardId: UuidSchema, taskRevision: z.number().int().nonnegative(), artboardRevision: z.number().int().nonnegative(), destination: z.string(), logicalSize: Size.nullish(), pixelSize: Size.nullish(), ok: z.boolean(), error: Failure.optional() }).superRefine((result, context) => {
+const Result = z.object({ artboardId: UuidSchema, taskRevision: z.number().int().nonnegative(), artboardRevision: z.number().int().nonnegative().nullish(), destination: z.string(), logicalSize: Size.nullish(), pixelSize: Size.nullish(), ok: z.boolean(), error: Failure.optional() }).superRefine((result, context) => {
   if (result.ok && (!result.logicalSize || !result.pixelSize || result.error)) context.addIssue({ code: z.ZodIssueCode.custom, message: 'Successful exports require finite sizes and no error' });
   if (!result.ok && !result.error) context.addIssue({ code: z.ZodIssueCode.custom, message: 'Failed exports require an error' });
 });
-const Response = z.object({ schemaVersion: z.literal(1), results: z.array(Result), error: Failure.optional() });
+const Response = z.object({ schemaVersion: z.literal(1), results: z.array(Result), error: Failure.optional(), manifest: z.string().optional(), manifestError: Failure.optional() });
 type ItemResult = Omit<z.infer<typeof Result>, 'artboardRevision' | 'logicalSize' | 'pixelSize'> & { artboardRevision: number | null; logicalSize: z.infer<typeof Size> | null; pixelSize: z.infer<typeof Size> | null };
-
-async function safeDirectory(path: string, forbiddenRoot?: string): Promise<string> {
-  const forbidden = forbiddenRoot === undefined ? undefined : await realpath(forbiddenRoot);
-  const check = (candidate: string) => {
-    if (forbidden === undefined) return;
-    const inside = relative(forbidden, candidate);
-    if (inside === '' || (!isAbsolute(inside) && inside !== '..' && !inside.startsWith(`..${sep}`))) throw new DesignCanvasError('UNSAFE_PATH', 'Export destination must be outside canonical storage');
-  };
-  const inspect = async (target: string) => {
-    let current = parse(target).root;
-    for (const component of relative(current, target).split(sep)) {
-      const candidate = join(current, component);
-      try {
-        const stats = await lstat(candidate);
-        // Only fixed macOS system aliases are normalized. All user links are rejected.
-        if (stats.isSymbolicLink() && candidate !== '/var' && candidate !== '/tmp') throw new DesignCanvasError('UNSAFE_PATH', 'Export destination may not contain symbolic links');
-        // Resolve every existing component, including filesystem case aliases, before
-        // comparing containment or appending a child which does not exist yet.
-        current = await realpath(candidate);
-      } catch (error) {
-        if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error;
-        current = candidate;
-      }
-      check(current);
-    }
-    return current;
-  };
-  const destination = await inspect(resolve(path));
-  await mkdir(destination, { recursive: true, mode: 0o700 });
-  // Recheck the actual created path before any file publication.
-  return inspect(destination);
-}
 
 async function nativeHelper(): Promise<string> {
   if (process.platform !== 'darwin') throw new DesignCanvasError('UNSUPPORTED_PLATFORM', 'Native export requires macOS');
@@ -86,21 +53,11 @@ async function runHelper(request: unknown, count: number): Promise<z.infer<typeo
   });
 }
 
-async function publishManifest(destination: string, value: unknown): Promise<void> {
-  await safeDirectory(dirname(destination));
-  const temporary = join(dirname(destination), `.manifest-${randomUUID()}`);
-  const file = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-  try {
-    await file.writeFile(`${JSON.stringify(value, null, 2)}\n`); await file.sync(); await file.close();
-    await link(temporary, destination);
-    const directory = await open(dirname(destination), constants.O_RDONLY); try { await directory.sync(); } finally { await directory.close(); }
-  } finally { await file.close(); await unlink(temporary); }
-}
-
 async function exportDesign(project: ProjectContext, input: unknown, format: 'png' | 'pdf') {
   const value = parseInput(Input, input);
   if (!isAbsolute(value.outputDirectory)) throw new DesignCanvasError('INVALID_INPUT', 'Export outputDirectory must be absolute');
-  const outputDirectory = await safeDirectory(value.outputDirectory, project.dataRoot);
+  // The native helper owns every output mutation through directory descriptors.
+  const outputDirectory = value.outputDirectory;
   const manifest = await readTask(project, value.taskId);
   const references = manifest.variants.flatMap(variant => variant.artboards);
   const ids = value.artboardIds ?? references.map(board => board.id);
@@ -135,18 +92,16 @@ async function exportDesign(project: ProjectContext, input: unknown, format: 'pn
       }
     }
     if ((await readTask(project, value.taskId)).taskRevision !== manifest.taskRevision) throw new DesignCanvasError('REVISION_CONFLICT', 'Task changed while preparing export');
-    const response: z.infer<typeof Response> = artboards.length ? await runHelper({ schemaVersion: 1, taskId: value.taskId, taskRevision: manifest.taskRevision, inputRoot: staging, outputDirectory, format, scale: value.scale, timeoutMs: 15000, artboards, assets }, artboards.length) : { schemaVersion: 1, results: [] };
+    const response = await runHelper({ schemaVersion: 1, taskId: value.taskId, taskRevision: manifest.taskRevision, inputRoot: staging, canonicalRoot: project.dataRoot, outputDirectory, format, scale: value.scale, timeoutMs: 15000, artboards, assets, preparationResults: [...preparationErrors.values()], artboardOrder: ids }, ids.length);
     if (response.error) throw new DesignCanvasError(response.error.code, response.error.message);
-    if (response.results.length !== artboards.length || response.results.some((result, index) => result.artboardId !== artboards[index]!.artboardId || result.taskRevision !== manifest.taskRevision || result.artboardRevision !== artboards[index]!.artboardRevision)) throw new DesignCanvasError('INVALID_EXPORTER_RESPONSE', 'Native response does not match the captured revision');
-    const results = ids.map(id => {
-      const preparedError = preparationErrors.get(id);
-      if (preparedError) return preparedError;
-      const rendered = response.results.find(result => result.artboardId === id)!;
-      return { ...rendered, logicalSize: rendered.logicalSize ?? null, pixelSize: rendered.pixelSize ?? null };
+    if (!response.manifest || response.results.length !== ids.length || response.results.some((result, index) => {
+      const expectedRevision = artboards.find(board => board.artboardId === ids[index])?.artboardRevision ?? preparationErrors.get(ids[index]!)?.artboardRevision ?? null;
+      return result.artboardId !== ids[index] || result.taskRevision !== manifest.taskRevision || (result.artboardRevision ?? null) !== expectedRevision;
+    })) throw new DesignCanvasError('INVALID_EXPORTER_RESPONSE', 'Native response does not match the captured revision');
+    const results = response.results.map(rendered => {
+      return { ...rendered, artboardRevision: rendered.artboardRevision ?? null, logicalSize: rendered.logicalSize ?? null, pixelSize: rendered.pixelSize ?? null };
     });
-    const report: { schemaVersion: number; taskId: string; taskRevision: number; format: string; scale: number; results: ItemResult[]; manifest: string; manifestError?: { code: string; message: string } } = { schemaVersion: 1, taskId: value.taskId, taskRevision: manifest.taskRevision, format, scale: format === 'pdf' ? 2 : value.scale, results, manifest: join(outputDirectory, 'manifest.json') };
-    try { await publishManifest(report.manifest, report); }
-    catch { report.manifestError = { code: 'MANIFEST_WRITE_FAILED', message: 'Export files were retained but the manifest destination is occupied or unwritable' }; }
+    const report = { schemaVersion: 1, taskId: value.taskId, taskRevision: manifest.taskRevision, format, scale: format === 'pdf' ? 2 : value.scale, results, manifest: response.manifest, ...(response.manifestError ? { manifestError: response.manifestError } : {}) };
     if (report.manifestError || report.results.some(result => !result.ok)) throw new DesignCanvasError('PARTIAL_FAILURE', 'Some export outputs could not be written; successful files were retained', { details: report as unknown as JsonValue });
     return report;
   } finally { await rm(staging, { recursive: true, force: true }); }

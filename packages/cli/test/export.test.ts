@@ -111,7 +111,7 @@ it('keeps helper stdout JSON across malformed requests and blocks real remote im
     const id = randomUUID(); const inputRoot = await realpath(f.root);
     await writeFile(join(inputRoot, `${id}.dc.html`), `<body><img src='http://127.0.0.1:${address.port}/image'><script>fetch('http://127.0.0.1:${address.port}/script')</script></body>`);
     const outputDirectory = join(inputRoot, 'protocol'); await mkdir(outputDirectory);
-    const request = { schemaVersion: 1, taskId: f.taskId, taskRevision: 3, inputRoot, outputDirectory, format: 'png', scale: 1, timeoutMs: 2000, assets: {}, artboards: [{ artboardId: id, artboardRevision: 1, projection: `${id}.dc.html`, width: 80, height: 60 }] };
+    const request = { schemaVersion: 1, taskId: f.taskId, taskRevision: 3, inputRoot, canonicalRoot: join(await realpath(f.project), '.designcanvas'), outputDirectory, format: 'png', scale: 1, timeoutMs: 2000, assets: {}, artboards: [{ artboardId: id, artboardRevision: 1, projection: `${id}.dc.html`, width: 80, height: 60 }] };
     const helper = ['packages/native-exporter/.build/debug/designcanvas-exporter', 'packages/native-exporter/.build/out/Products/Debug/designcanvas-exporter'].map(path => resolve(path)).find(path => existsSync(path));
     if (!helper) throw new Error('Build the native exporter before running export integration tests');
     const child = spawn(helper, [], { stdio: ['pipe', 'pipe', 'pipe'] });

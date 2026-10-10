@@ -7,6 +7,7 @@ import PDFKit
     func fixture() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(".designcanvas"), withIntermediateDirectories: false)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         return root.resolvingSymlinksInPath()
     }
@@ -16,7 +17,7 @@ import PDFKit
         return ExportBoard(artboardId: id, artboardRevision: 2, projection: "\(id).dc.html", width: width, height: height)
     }
     func request(_ root: URL, boards: [ExportBoard], format: String = "png", scale: Int = 1) -> ExportRequest {
-        ExportRequest(schemaVersion: 1, taskId: UUID().uuidString, taskRevision: 3, inputRoot: root.path, outputDirectory: root.path, format: format, scale: scale, timeoutMs: 5000, artboards: boards, assets: [:])
+        ExportRequest(schemaVersion: 1, taskId: UUID().uuidString, taskRevision: 3, inputRoot: root.path, canonicalRoot: root.appendingPathComponent(".designcanvas").path, outputDirectory: root.path, format: format, scale: scale, timeoutMs: 5000, artboards: boards, assets: [:])
     }
     func testSnapshotExactScalesAndBusinessScriptDisabled() async throws {
         for scale in [1, 2, 3] {
