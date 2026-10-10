@@ -1,5 +1,5 @@
 import type { StudioState } from '../state/studio-store.js';
-import { logicalRegion, nearestStableNode, pointInFrame, visibleRegion } from './hit-test.js';
+import { isDesignPixel, logicalRegion, nearestStableNode, pointInFrame, visibleRegion } from './hit-test.js';
 import type { Region } from './hit-test.js';
 import { renderedFrame } from './rendered-frame.js';
 export interface AnnotationMetadata { project: string; task: string; variant: string; artboard: string; node?: string; revision: number; label: string }
@@ -42,7 +42,8 @@ export function registerAnnotationSurface(shell: HTMLElement, state: () => Studi
       const board = element.closest('[data-dc-artboard]'); const id = board?.getAttribute('data-dc-artboard');
       if (!id || !board) return;
       const frame = board.tagName === 'IFRAME' ? board as HTMLIFrameElement : board.querySelector('iframe');
-      return target(id, frame ?? undefined, frame ? pointInFrame(frame, x, y) ?? undefined : element);
+      if (!frame || !isDesignPixel(frame, x, y)) return;
+      return target(id, frame, pointInFrame(frame, x, y) ?? undefined);
     },
     resolveRegion(region) {
       if (![region.x, region.y, region.width, region.height].every(Number.isFinite) || region.width <= 0 || region.height <= 0) return;

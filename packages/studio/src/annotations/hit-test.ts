@@ -1,4 +1,14 @@
+import { editorChromeElements, isEditorChrome } from './editor-chrome.js';
 export interface Region { x: number; y: number; width: number; height: number }
+/** Passive previews ignore pointer events, so only their exact host counts as pixels.
+ * An arbitrary same-board descendant (Edit button, toolbar, etc.) is Studio chrome. */
+export function isDesignPixel(frame: HTMLIFrameElement, x: number, y: number): boolean {
+  const top = frame.ownerDocument.elementFromPoint(x, y);
+  const passiveHost = top === frame.parentElement && top?.classList.contains('virtual-artboard') && frame.ownerDocument.defaultView?.getComputedStyle(frame).pointerEvents === 'none';
+  if (top !== frame && !passiveHost) return false;
+  const inner = pointInFrame(frame, x, y);
+  return !!inner && !isEditorChrome(inner);
+}
 export function intersectRegions(a: Region, b: Region): Region | undefined {
   const x = Math.max(a.x, b.x); const y = Math.max(a.y, b.y);
   const width = Math.min(a.x + a.width, b.x + b.width) - x; const height = Math.min(a.y + a.height, b.y + b.height) - y;
@@ -24,19 +34,29 @@ export function visibleFrameRect(frame: HTMLIFrameElement): Region | undefined {
 export function visibleRegion(frame: HTMLIFrameElement, requested: Region): Region | undefined {
   const clip = visibleFrameRect(frame); if (!clip) return;
   const region = intersectRegions(clip, requested); if (!region) return;
-  const document = frame.ownerDocument; const board = frame.closest('[data-dc-artboard]'); if (!board) return;
+  const document = frame.ownerDocument;
   const xs = new Set([region.x, region.x + region.width]); const ys = new Set([region.y, region.y + region.height]);
+  const addEdges = (bounds: Region) => {
+    const rect = intersectRegions(bounds, region); if (!rect) return;
+    xs.add(rect.x); xs.add(rect.x + rect.width); ys.add(rect.y); ys.add(rect.y + rect.height);
+  };
   for (const element of document.body.querySelectorAll('*')) {
     if (element === frame || element.contains(frame)) continue;
-    const rect = intersectRegions(element.getBoundingClientRect(), region); if (!rect) continue;
-    xs.add(rect.x); xs.add(rect.x + rect.width); ys.add(rect.y); ys.add(rect.y + rect.height);
+    addEdges(element.getBoundingClientRect());
+  }
+  if (frame.contentDocument) {
+    const bounds = frame.getBoundingClientRect(); const sx = bounds.width / frame.clientWidth; const sy = bounds.height / frame.clientHeight;
+    for (const element of editorChromeElements(frame.contentDocument)) {
+      const rect = element.getBoundingClientRect();
+      addEdges({ x: bounds.x + rect.x * sx, y: bounds.y + rect.y * sy, width: rect.width * sx, height: rect.height * sy });
+    }
   }
   const x = [...xs].sort((a, b) => a - b); const y = [...ys].sort((a, b) => a - b);
   const heights = new Array<number>(x.length - 1).fill(0); let best: Region | undefined;
   for (let row = 0; row < y.length - 1; row++) {
     for (let col = 0; col < heights.length; col++) {
-      const top = document.elementFromPoint((x[col]! + x[col + 1]!) / 2, (y[row]! + y[row + 1]!) / 2);
-      heights[col] = top?.closest('[data-dc-artboard]') === board ? heights[col]! + y[row + 1]! - y[row]! : 0;
+      const visible = isDesignPixel(frame, (x[col]! + x[col + 1]!) / 2, (y[row]! + y[row + 1]!) / 2);
+      heights[col] = visible ? heights[col]! + y[row + 1]! - y[row]! : 0;
     }
     const stack: number[] = [];
     for (let col = 0; col <= heights.length; col++) {

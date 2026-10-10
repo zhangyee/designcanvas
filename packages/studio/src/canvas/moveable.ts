@@ -6,6 +6,7 @@ import type { StudioStore } from '../state/studio-store.js';
 import { endDrag, layoutMode } from '../editor/layout.js';
 import { assertEditable, layers, patchProperties, record } from '../editor/commands.js';
 import type { Operation } from '../editor/commands.js';
+import { registerEditorChrome } from '../annotations/editor-chrome.js';
 export function attachGestures(editor: Editor, document: ArtboardDocumentV1, store: StudioStore) {
   let cleanup = () => {}; let updateSelection = (_ids: string[]) => {};
   const mount = () => {
@@ -16,8 +17,12 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
       const element = body.querySelector<HTMLElement>(`[data-dc-id="${node.id}"]`);
       if (element && node.hidden) element.style.display = 'none';
     }
+    // Capture only nodes these synchronous tool constructors append, not similarly
+    // named canonical design elements. Selecto has no public element getter.
+    const existingChildren = new Set(body.children);
     const moveable = new Moveable(body, { target: null, draggable: true, resizable: true, snappable: true, snapThreshold: 5, elementGuidelines: Array.from(body.querySelectorAll<HTMLElement>('[data-dc-id]')), origin: false, container: body });
     const selecto = new Selecto({ container: body, dragContainer: body, selectableTargets: ['[data-dc-id]'], selectByClick: true, selectFromInside: false, hitRate: 0, toggleContinueSelect: 'shift', keyContainer: body.ownerDocument.defaultView! });
+    const unregisterChrome = registerEditorChrome(body.ownerDocument, [moveable.getControlBoxElement(), ...Array.from(body.children).filter(element => !existingChildren.has(element))]);
     let targets: HTMLElement[] = []; let changed = false;
     const originals = new Map<HTMLElement, string>();
     const origins = new Map<HTMLElement, { x: number; y: number }>();
@@ -116,7 +121,7 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
       }
     };
     body.addEventListener('mousedown', down);
-    cleanup = () => { body.removeEventListener('mousedown', down); moveable.destroy(); selecto.destroy(); };
+    cleanup = () => { body.removeEventListener('mousedown', down); unregisterChrome(); moveable.destroy(); selecto.destroy(); };
   };
   editor.on('load', mount);
   return { select: (ids: string[]) => updateSelection(ids), destroy: () => { editor.off('load', mount); cleanup(); } };
