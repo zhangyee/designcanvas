@@ -8,7 +8,7 @@ import { expect, it } from 'vitest';
 import { collectGarbage, getObject, openProject, openTask } from '@designcanvas/core';
 import { startServer, stopServer } from '../../server/src/index.js';
 import { fixture } from './cli-fixture.js';
-import { assetOperation, paddedPng, png, webpAlphaVp8, webpAlphaVp8l, webpAnimation, webpVp8, webpVp8l, woffFont } from '../../../test/fixtures/assets.js';
+import { assetOperation, paddedPng, png, webpAlphaVp8, webpAlphaVp8l, webpAnimation, webpUnknownTail, webpVp8, webpVp8l, woffFont } from '../../../test/fixtures/assets.js';
 
 it('imports real PNG and font bytes through the offline/online CLI and serves only artboard-referenced assets', async () => {
   const f = await fixture(); await f.cli(['init']);
@@ -46,9 +46,9 @@ it('imports real PNG and font bytes through the offline/online CLI and serves on
   } finally { await stopServer(project); }
 }, 60000);
 
-it('imports genuine WebP variants through the CLI and successfully exports every referenced image with the native renderer', async () => {
+it('imports genuine WebP variants and unknown tails through the CLI and exports every referenced image with the native renderer', async () => {
   const f = await fixture(); await f.cli(['init']); const taskId = (await f.cli(['task', 'create'], { schemaVersion: 1, name: 'WebP render regression' })).envelope.data.taskId;
-  const images = [webpVp8, webpVp8l, webpAlphaVp8, webpAlphaVp8l, webpAnimation()];
+  const images = [webpVp8, webpVp8l, webpAlphaVp8, webpAlphaVp8l, webpAnimation(), webpUnknownTail('extended'), webpUnknownTail('frame')];
   const imported = await f.cli(['transaction', 'apply'], { schemaVersion: 1, taskId, baseTaskRevision: 0, operations: images.map(bytes => assetOperation(bytes, 'image/webp')) });
   expect(imported.envelope, imported.stdout).toMatchObject({ ok: true, data: { revision: 1, importedAssets: images.map(bytes => ({ object: createHash('sha256').update(bytes).digest('hex') })) } });
   const variant = await f.cli(['variant', 'create'], { schemaVersion: 1, taskId, baseTaskRevision: 1 });

@@ -21,6 +21,16 @@ export function webpAnimation(): Buffer {
   const frame = Buffer.alloc(16); frame.writeUIntLE(1, 6, 3); frame.writeUIntLE(2, 9, 3); frame.writeUIntLE(100, 12, 3);
   return webpContainer(webpChunk('VP8X', canvas), webpChunk('ANIM', Buffer.alloc(6)), webpChunk('ANMF', Buffer.concat([frame, webpVp8l.subarray(12)])));
 }
+/** RIFF extension data after completed reconstruction, including odd zero padding. */
+export function webpUnknownTail(position: 'extended' | 'frame', payload = Buffer.from([1, 2, 3])): Buffer {
+  const tail = webpChunk('dcZZ', payload);
+  if (position === 'frame') {
+    const animation = webpAnimation();
+    return webpContainer(animation.subarray(12, 30), animation.subarray(30, 44), webpChunk('ANMF', Buffer.concat([animation.subarray(52), tail])));
+  }
+  const canvas = Buffer.from(webpAlphaVp8l.subarray(20, 30)); canvas[0] = 0;
+  return webpContainer(webpChunk('VP8X', canvas), webpVp8l.subarray(12), tail);
+}
 export function assetOperation(bytes = png, mediaType = 'image/png') {
   return { type: 'asset.import', encoding: 'base64', mediaType, data: bytes.toString('base64') };
 }

@@ -50,10 +50,11 @@ async function validateCompressed(file: FileHandle, offset: number, packed: numb
  * fixed-size; container dimensions do not allocate pixel buffers. */
 async function validateWebp(file: FileHandle, total: number, head: Buffer): Promise<void> {
   if (head.readUInt32LE(4) !== total - 8 || total % 2 || head.readUInt32LE(4) > 0xfffffff6) throw invalid();
+  const knownChunks = new Set(['VP8X', 'ICCP', 'ANIM', 'ANMF', 'ALPH', 'VP8 ', 'VP8L', 'EXIF', 'XMP ']);
   const chunkAt = async (offset: number, end: number) => {
-    if (offset > end - 8) throw invalid(); const header = await read(file, offset, 8, total); const size = header.readUInt32LE(4); const next = offset + 8 + size + size % 2;
-    if (!size || next > end || size % 2 && (await read(file, next - 1, 1, total))[0] !== 0) throw invalid();
-    return { type: header.subarray(0, 4).toString(), start: offset + 8, size, next };
+    if (offset > end - 8) throw invalid(); const header = await read(file, offset, 8, total); const type = header.subarray(0, 4).toString(); const size = header.readUInt32LE(4); const next = offset + 8 + size + size % 2;
+    if (!size && knownChunks.has(type) || next > end || size % 2 && (await read(file, next - 1, 1, total))[0] !== 0) throw invalid();
+    return { type, start: offset + 8, size, next };
   };
   type Chunk = Awaited<ReturnType<typeof chunkAt>>;
   const bitstream = async (chunk: Chunk) => {
@@ -77,9 +78,13 @@ async function validateWebp(file: FileHandle, total: number, head: Buffer): Prom
   if (first.size !== 10) throw invalid(); const extended = await read(file, first.start, 10, total); const flags = extended[0]!;
   const width = extended.readUIntLE(4, 3) + 1; const height = extended.readUIntLE(7, 3) + 1;
   if (flags & 0xc1 || extended.subarray(1, 4).some(byte => byte !== 0) || width * height > 0xffffffff) throw invalid();
-  const animation = Boolean(flags & 2); const seen = new Set<string>(); let image: Image | undefined; let alpha: Chunk | undefined; let frames = 0; let hasAlpha = false; let alphaPossible = false; let offset = first.next;
+  const animation = Boolean(flags & 2); const seen = new Set<string>(); let image: Image | undefined; let alpha: Chunk | undefined; let frames = 0; let hasAlpha = false; let alphaPossible = false; let offset = first.next; let unknownTail = false;
   while (offset < total) {
     const chunk = await chunkAt(offset, total); offset = chunk.next;
+    // RIFF extensions may follow completed reconstruction, but cannot split it.
+    // Skip only their bounded payload ranges; do not allocate/read payload bytes.
+    if (!knownChunks.has(chunk.type)) { if (animation ? !frames : !image) throw invalid(); unknownTail = true; continue; }
+    if (unknownTail) throw invalid();
     if (['ICCP', 'EXIF', 'XMP ', 'ANIM'].includes(chunk.type)) {
       if (seen.has(chunk.type)) throw invalid(); seen.add(chunk.type);
       if (chunk.type === 'ICCP' && (image || alpha || frames || seen.has('ANIM'))) throw invalid();
@@ -99,6 +104,7 @@ async function validateWebp(file: FileHandle, total: number, head: Buffer): Prom
         const part = await chunkAt(position, end); position = part.next;
         if (part.type === 'ALPH' && !frameAlpha && !frameImage) { await checkAlpha(part); frameAlpha = part; }
         else if (['VP8 ', 'VP8L'].includes(part.type) && !frameImage) { frameImage = await bitstream(part); if (frameAlpha) await checkAlpha(frameAlpha, frameImage); }
+        else if (!knownChunks.has(part.type) && frameImage) continue;
         else throw invalid();
       }
       if (!frameImage || frameImage.width !== frameWidth || frameImage.height !== frameHeight || position !== end) throw invalid();

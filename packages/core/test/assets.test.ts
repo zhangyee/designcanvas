@@ -6,7 +6,7 @@ import * as core from '../src/index.js';
 import * as sanitizer from '../src/sanitize.js';
 import { fixture } from './storage-fixture.js';
 import { document } from './transaction-fixture.js';
-import { assetOperation, forgedFont, paddedPng, png, webpAlphaVp8, webpAlphaVp8l, webpAnimation, webpChunk, webpContainer, webpVp8, webpVp8l, woff2Font } from '../../../test/fixtures/assets.js';
+import { assetOperation, forgedFont, paddedPng, png, webpAlphaVp8, webpAlphaVp8l, webpAnimation, webpChunk, webpContainer, webpUnknownTail, webpVp8, webpVp8l, woff2Font } from '../../../test/fixtures/assets.js';
 
 async function state() { const root = await fixture(); const project = await core.initializeProject(root); const manifest = await core.createTask(project, { name: 'Binary' }); return { root, project, taskId: manifest.taskId }; }
 function transaction(taskId: string, baseTaskRevision: number, operations: unknown[]) { return { schemaVersion: 1, taskId, baseTaskRevision, operations } as core.TransactionV1; }
@@ -160,4 +160,47 @@ it.each(['vp8-header', 'vp8-no-body', 'vp8-signature', 'vp8-interframe', 'vp8-ve
 it.each([['VP8', webpVp8], ['VP8L', webpVp8l], ['VP8X/ALPH/VP8', webpAlphaVp8], ['VP8X/VP8L', webpAlphaVp8l], ['ANIM/ANMF', webpAnimation()]] as const)('imports genuine WebP encoded image data: %s', async (_kind, bytes) => {
   const f = await state(); const result = await core.applyTransaction(f.project, transaction(f.taskId, 0, [assetOperation(bytes, 'image/webp')]));
   expect(result.importedAssets).toEqual([{ object: createHash('sha256').update(bytes).digest('hex'), mediaType: 'image/webp', byteLength: bytes.length }]);
+});
+it.each([['extended', 0], ['extended', 2], ['extended', 3], ['frame', 0], ['frame', 2], ['frame', 3]] as const)('commits a valid WebP with an unknown chunk at the %s tail, payload bytes=%s', async (position, length) => {
+  const f = await state(); const bytes = webpUnknownTail(position, Buffer.alloc(length, 1));
+  const result = await core.applyTransaction(f.project, transaction(f.taskId, 0, [assetOperation(bytes, 'image/webp')]));
+  const object = createHash('sha256').update(bytes).digest('hex');
+  expect(result).toMatchObject({ revision: 1, importedAssets: [{ object, mediaType: 'image/webp', byteLength: bytes.length }] });
+  expect(Buffer.from(await core.getObject(core.openTask(f.project, f.taskId), object)).equals(bytes)).toBe(true);
+  expect((await core.readTask(f.project, f.taskId)).assets).toEqual([{ object, mediaType: 'image/webp', byteLength: bytes.length }]);
+});
+
+function malformedUnknownWebp(position: 'extended' | 'frame', kind: string): Buffer {
+  const bytes = webpUnknownTail(position); const tail = Buffer.from(bytes.subarray(-12));
+  if (kind === 'nonzero-padding') tail[11] = 1;
+  if (kind === 'excessive-length') tail.writeUInt32LE(0xfffffff0, 4);
+  const unknown = kind === 'truncated-payload' ? tail.subarray(0, 10) : kind === 'truncated-header' ? tail.subarray(0, 6) : tail;
+  if (position === 'frame') {
+    const frameHeader = bytes.subarray(52, 68); const image = bytes.subarray(68, 94);
+    const parts = kind === 'before-image' ? [unknown, image] : kind === 'known-after-tail' ? [image, unknown, webpChunk('EXIF', Buffer.from([1]))] : [image, unknown];
+    return webpContainer(bytes.subarray(12, 30), bytes.subarray(30, 44), webpChunk('ANMF', Buffer.concat([frameHeader, ...parts])));
+  }
+  const extended = Buffer.from(bytes.subarray(12, 30)); const image = bytes.subarray(30, 56);
+  if (kind === 'known-after-tail') { extended[8]! |= 8; return webpContainer(extended, image, unknown, webpChunk('EXIF', Buffer.from([1]))); }
+  return kind === 'before-image' ? webpContainer(extended, unknown, image) : webpContainer(extended, image, unknown);
+}
+it.each(['extended', 'frame'] as const)('atomically rejects unknown WebP chunks before reconstruction or outside a well-formed %s tail', async position => {
+  for (const kind of ['before-image', 'known-after-tail', 'nonzero-padding', 'excessive-length', 'truncated-payload', 'truncated-header']) {
+    const f = await state(); const task = core.openTask(f.project, f.taskId); const before = await readFile(join(task.root, 'task.json'));
+    await expect(core.applyTransaction(f.project, transaction(f.taskId, 0, [assetOperation(malformedUnknownWebp(position, kind), 'image/webp')])), kind).rejects.toMatchObject({ code: 'INVALID_ASSET' });
+    expect(await readFile(join(task.root, 'task.json')), kind).toEqual(before); expect(await readdir(join(task.root, 'objects')), kind).toEqual([]);
+  }
+});
+it('atomically rejects unknown WebP chunks in a simple file or before/between animation frames', async () => {
+  const animation = webpAnimation(); const tail = webpChunk('dcZZ', Buffer.from([1, 2, 3]));
+  for (const bytes of [webpContainer(webpVp8l.subarray(12), tail), webpContainer(animation.subarray(12, 30), animation.subarray(30, 44), tail, animation.subarray(44)), webpContainer(animation.subarray(12, 30), animation.subarray(30, 44), animation.subarray(44), tail, animation.subarray(44))]) {
+    const f = await state(); const task = core.openTask(f.project, f.taskId); const before = await readFile(join(task.root, 'task.json'));
+    await expect(core.applyTransaction(f.project, transaction(f.taskId, 0, [assetOperation(bytes, 'image/webp')]))).rejects.toMatchObject({ code: 'INVALID_ASSET' });
+    expect(await readFile(join(task.root, 'task.json'))).toEqual(before); expect(await readdir(join(task.root, 'objects'))).toEqual([]);
+  }
+});
+it('commits multiple padded unknown chunks after the last animation frame', async () => {
+  const f = await state(); const animation = webpAnimation();
+  const bytes = webpContainer(animation.subarray(12), webpChunk('dcZZ', Buffer.alloc(0)), webpChunk('dcYY', Buffer.from([1, 2, 3])));
+  expect(await core.applyTransaction(f.project, transaction(f.taskId, 0, [assetOperation(bytes, 'image/webp')]))).toMatchObject({ revision: 1, importedAssets: [{ mediaType: 'image/webp', byteLength: bytes.length }] });
 });
