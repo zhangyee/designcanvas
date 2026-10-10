@@ -100,3 +100,11 @@ it('keeps HTML-entity-encoded image references reachable after ownership is rele
   expect(await core.reachableAssetBytes(task, await core.readTask(f.project, f.taskId))).toBe(png.length);
   expect((await core.collectGarbage(f.project, f.taskId)).removedObjects).not.toContain(sha);
 });
+
+it('atomically rejects a 22-byte RIFF WebP containing only a zero VP8L byte', async () => {
+  const f = await state(); const task = core.openTask(f.project, f.taskId); const manifestPath = join(task.root, 'task.json'); const before = await readFile(manifestPath);
+  const bytes = Buffer.alloc(22); bytes.write('RIFF'); bytes.writeUInt32LE(14, 4); bytes.write('WEBP', 8); bytes.write('VP8L', 12); bytes.writeUInt32LE(1, 16);
+  await expect(core.applyTransaction(f.project, transaction(f.taskId, 0, [assetOperation(bytes, 'image/webp')]))).rejects.toMatchObject({ code: 'INVALID_ASSET' });
+  expect(await readFile(manifestPath)).toEqual(before); expect((await core.readTask(f.project, f.taskId)).taskRevision).toBe(0);
+  expect(await readdir(join(task.root, 'objects'))).toEqual([]);
+});

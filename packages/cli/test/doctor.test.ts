@@ -1,7 +1,9 @@
-import { chmod, mkdir, readFile, rename, symlink, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { chmod, mkdir, readFile, rename, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { openProject } from '@designcanvas/core';
+import { applyTransaction, createTask, openProject, readTask } from '@designcanvas/core';
+import { document } from '../../core/test/transaction-fixture.js';
 import { brief, fixture } from './cli-fixture.js';
 import { startServer, stopServer } from '../../server/src/index.js';
 
@@ -95,3 +97,19 @@ it('rejects a symlinked runtime root instead of accepting private files reached 
   expect(result.envelope).toMatchObject({ ok: false, error: { code: 'DOCTOR_FAILED', details: { checks: expect.arrayContaining([expect.objectContaining({ id: 'runtime-directory', status: 'fail', code: 'UNSAFE_RUNTIME_PERMISSIONS' }), expect.objectContaining({ id: 'runtime-token', status: 'skip' })]) } } });
   expect(result.stdout + result.stderr).not.toContain(target);
 });
+
+it('diagnoses a real committed canonical artboard above 32 MiB without treating a read limit as corruption', async () => {
+  const f = await fixture(); await f.cli(['init']);
+  const project = openProject(f.project, { runtimeRoot: f.runtime });
+  const task = await createTask(project, { name: 'Large canonical metadata' });
+  const artboard = document(); artboard.projectData.largeMetadata = '';
+  artboard.projectData.largeMetadata = 'x'.repeat(35_652_146 - Buffer.byteLength(JSON.stringify(artboard)));
+  await applyTransaction(project, { schemaVersion: 1, taskId: task.taskId, baseTaskRevision: 0, operations: [{ type: 'variant.create', variantId: randomUUID(), artboards: [artboard] }] });
+  const manifest = await readTask(project, task.taskId); const object = manifest.variants[0]!.artboards[0]!.object;
+  const path = join(project.root, '.designcanvas/tasks', task.taskId, 'objects', object);
+  expect((await stat(path)).size).toBeGreaterThan(32 * 1024 * 1024);
+  const before = await readFile(path); const result = await f.cli(['doctor']);
+  expect(result.envelope, result.stdout).toMatchObject({ ok: true, data: { checks: expect.arrayContaining([expect.objectContaining({ id: 'canonical-schema', status: 'pass', code: 'SCHEMA_READABLE' })]) } });
+  expect(await readFile(path)).toEqual(before);
+  expect(result.stdout + result.stderr).not.toContain(f.project); expect(result.stdout + result.stderr).not.toContain(object);
+}, 60000);
