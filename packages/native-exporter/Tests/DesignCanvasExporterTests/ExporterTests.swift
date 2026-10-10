@@ -53,7 +53,6 @@ import PDFKit
         let thumbnail = try XCTUnwrap(pdf.page(at: 0)?.thumbnail(of: CGSize(width: 80, height: 60), for: .mediaBox))
         let pixels = try XCTUnwrap(NSBitmapImageRep(data: thumbnail.tiffRepresentation!))
         let color = try XCTUnwrap(pixels.colorAt(x: 40, y: 30)?.usingColorSpace(.deviceRGB))
-        XCTAssertGreaterThan(color.redComponent, 0.9)
         // PDFKit thumbnails apply the display color profile; assert the red raster,
         // distinguishing it from a blank white page or executed blue page script.
         XCTAssertGreaterThan(color.redComponent - color.blueComponent, 0.7)
@@ -87,5 +86,50 @@ import PDFKit
         try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent(item.projection).path, withDestinationPath: "/etc/hosts")
         let symlink = await Exporter().export(input)
         XCTAssertFalse(try XCTUnwrap(symlink.results.first).ok)
+    }
+    func testUnrepresentablePixelsAreIsolatedAndJSONEncodable() async throws {
+        let root = try fixture(), first = try board(root), broken = try board(root, width: 1e308), last = try board(root)
+        let response = await Exporter().export(request(root, boards: [first, broken, last], scale: 3))
+        XCTAssertNil(response.error)
+        XCTAssertEqual(response.results.map(\.ok), [true, false, true])
+        let bad = try XCTUnwrap(response.results.first(where: { $0.artboardId == broken.artboardId }))
+        XCTAssertEqual(bad.error?.code, "INVALID_DIMENSIONS")
+        XCTAssertEqual(bad.taskRevision, 3)
+        XCTAssertEqual(bad.artboardRevision, 2)
+        let encoded = try JSONEncoder().encode(response)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let results = try XCTUnwrap(json["results"] as? [[String: Any]])
+        XCTAssertNil(results[1]["pixelSize"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("\(last.artboardId).png").path))
+    }
+    func testLongHorizontalAndVerticalArtboardsAtThreeTimesAndPDFLogicalPages() async throws {
+        let root = try fixture()
+        var boards: [ExportBoard] = []
+        for (width, height) in [(12000.0, 100.0), (100.0, 12000.0)] {
+            let html = "<style>html,body{margin:0;width:\(width)px;height:\(height)px;background:#f00}div{position:absolute;left:\(width-30)px;top:\(height-30)px;width:30px;height:30px;background:#00ff00}</style><div></div>"
+            let item = try board(root, width: width, height: height, html: html)
+            boards.append(item)
+            let response = await Exporter().export(request(root, boards: [item], scale: 3))
+            XCTAssertTrue(try XCTUnwrap(response.results.first).ok, "\(response)")
+            let pixels = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: root.appendingPathComponent("\(item.artboardId).png"))))
+            XCTAssertEqual(pixels.pixelsWide, Int(width * 3))
+            XCTAssertEqual(pixels.pixelsHigh, Int(height * 3))
+            for (x, y) in [(10, 10), (pixels.pixelsWide / 2, pixels.pixelsHigh / 2)] {
+                let color = try XCTUnwrap(pixels.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
+                XCTAssertGreaterThan(color.redComponent, 0.9)
+                // Large snapshots may carry the display profile; distinguish the red
+                // content from a blank, clipped, or misplaced green region.
+                XCTAssertGreaterThan(color.redComponent - color.greenComponent, 0.7)
+            }
+            let end = try XCTUnwrap(pixels.colorAt(x: pixels.pixelsWide - 10, y: pixels.pixelsHigh - 10)?.usingColorSpace(.deviceRGB))
+            XCTAssertGreaterThan(end.greenComponent, 0.9)
+            XCTAssertLessThan(end.redComponent, 0.1)
+        }
+        let response = await Exporter().export(request(root, boards: boards, format: "pdf"))
+        XCTAssertEqual(response.results.map(\.ok), [true, true])
+        let pdf = try XCTUnwrap(PDFDocument(url: root.appendingPathComponent("export.pdf")))
+        XCTAssertEqual(pdf.pageCount, 2)
+        XCTAssertEqual(pdf.page(at: 0)?.bounds(for: .mediaBox).size, CGSize(width: 12000, height: 100))
+        XCTAssertEqual(pdf.page(at: 1)?.bounds(for: .mediaBox).size, CGSize(width: 100, height: 12000))
     }
 }

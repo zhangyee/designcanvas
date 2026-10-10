@@ -16,22 +16,43 @@ import type { Command } from './index.js';
 const Input = TaskInput.extend({ artboardIds: z.array(UuidSchema).min(1).max(30).refine(ids => new Set(ids).size === ids.length).optional(), outputDirectory: z.string().min(1), scale: z.union([z.literal(1), z.literal(2), z.literal(3)]).default(1) });
 const Size = z.object({ width: z.number().finite().positive(), height: z.number().finite().positive() });
 const Failure = z.object({ code: z.string(), message: z.string() });
-const Result = z.object({ artboardId: UuidSchema, taskRevision: z.number().int().nonnegative(), artboardRevision: z.number().int().nonnegative(), destination: z.string(), logicalSize: Size, pixelSize: Size, ok: z.boolean(), error: Failure.optional() });
+const Result = z.object({ artboardId: UuidSchema, taskRevision: z.number().int().nonnegative(), artboardRevision: z.number().int().nonnegative(), destination: z.string(), logicalSize: Size.nullish(), pixelSize: Size.nullish(), ok: z.boolean(), error: Failure.optional() }).superRefine((result, context) => {
+  if (result.ok && (!result.logicalSize || !result.pixelSize || result.error)) context.addIssue({ code: z.ZodIssueCode.custom, message: 'Successful exports require finite sizes and no error' });
+  if (!result.ok && !result.error) context.addIssue({ code: z.ZodIssueCode.custom, message: 'Failed exports require an error' });
+});
 const Response = z.object({ schemaVersion: z.literal(1), results: z.array(Result), error: Failure.optional() });
 type ItemResult = Omit<z.infer<typeof Result>, 'artboardRevision' | 'logicalSize' | 'pixelSize'> & { artboardRevision: number | null; logicalSize: z.infer<typeof Size> | null; pixelSize: z.infer<typeof Size> | null };
 
 async function safeDirectory(path: string, forbiddenRoot?: string): Promise<string> {
-  const target = resolve(path); let current = parse(target).root;
-  for (const component of relative(current, target).split(sep)) {
-    current = join(current, component);
-    // macOS system aliases /var and /tmp are normalized; user-controlled links are rejected.
-    if (current === '/var' || current === '/tmp') { current = await realpath(current); continue; }
-    try { if ((await lstat(current)).isSymbolicLink()) throw new DesignCanvasError('UNSAFE_PATH', 'Export destination may not contain symbolic links'); }
-    catch (error) { if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error; }
-  }
-  if (forbiddenRoot && (current === forbiddenRoot || current.startsWith(`${forbiddenRoot}${sep}`))) throw new DesignCanvasError('UNSAFE_PATH', 'Export destination must be outside canonical storage');
-  await mkdir(current, { recursive: true, mode: 0o700 });
-  return realpath(current);
+  const forbidden = forbiddenRoot === undefined ? undefined : await realpath(forbiddenRoot);
+  const check = (candidate: string) => {
+    if (forbidden === undefined) return;
+    const inside = relative(forbidden, candidate);
+    if (inside === '' || (!isAbsolute(inside) && inside !== '..' && !inside.startsWith(`..${sep}`))) throw new DesignCanvasError('UNSAFE_PATH', 'Export destination must be outside canonical storage');
+  };
+  const inspect = async (target: string) => {
+    let current = parse(target).root;
+    for (const component of relative(current, target).split(sep)) {
+      const candidate = join(current, component);
+      try {
+        const stats = await lstat(candidate);
+        // Only fixed macOS system aliases are normalized. All user links are rejected.
+        if (stats.isSymbolicLink() && candidate !== '/var' && candidate !== '/tmp') throw new DesignCanvasError('UNSAFE_PATH', 'Export destination may not contain symbolic links');
+        // Resolve every existing component, including filesystem case aliases, before
+        // comparing containment or appending a child which does not exist yet.
+        current = await realpath(candidate);
+      } catch (error) {
+        if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error;
+        current = candidate;
+      }
+      check(current);
+    }
+    return current;
+  };
+  const destination = await inspect(resolve(path));
+  await mkdir(destination, { recursive: true, mode: 0o700 });
+  // Recheck the actual created path before any file publication.
+  return inspect(destination);
 }
 
 async function nativeHelper(): Promise<string> {
@@ -109,14 +130,20 @@ async function exportDesign(project: ProjectContext, input: unknown, format: 'pn
       } catch (error) {
         if (error instanceof DesignCanvasError && error.code === 'REVISION_CONFLICT') throw error;
         const scale = format === 'pdf' ? 2 : value.scale;
-        preparationErrors.set(id, { artboardId: id, taskRevision: manifest.taskRevision, artboardRevision: document?.artboardRevision ?? null, destination: join(outputDirectory, format === 'pdf' ? 'export.pdf' : `${id}.png`), logicalSize: document ? { width: document.width, height: document.height } : null, pixelSize: document ? { width: Math.ceil(document.width * scale), height: Math.ceil(document.height * scale) } : null, ok: false, error: { code: error instanceof DesignCanvasError ? error.code : 'PREPARATION_FAILED', message: error instanceof Error ? error.message : 'Cannot prepare artboard' } });
+        const pixelSize = document && Number.isFinite(document.width * scale) && Number.isFinite(document.height * scale) ? { width: Math.ceil(document.width * scale), height: Math.ceil(document.height * scale) } : null;
+        preparationErrors.set(id, { artboardId: id, taskRevision: manifest.taskRevision, artboardRevision: document?.artboardRevision ?? null, destination: join(outputDirectory, format === 'pdf' ? 'export.pdf' : `${id}.png`), logicalSize: document ? { width: document.width, height: document.height } : null, pixelSize, ok: false, error: { code: error instanceof DesignCanvasError ? error.code : 'PREPARATION_FAILED', message: error instanceof Error ? error.message : 'Cannot prepare artboard' } });
       }
     }
     if ((await readTask(project, value.taskId)).taskRevision !== manifest.taskRevision) throw new DesignCanvasError('REVISION_CONFLICT', 'Task changed while preparing export');
     const response: z.infer<typeof Response> = artboards.length ? await runHelper({ schemaVersion: 1, taskId: value.taskId, taskRevision: manifest.taskRevision, inputRoot: staging, outputDirectory, format, scale: value.scale, timeoutMs: 15000, artboards, assets }, artboards.length) : { schemaVersion: 1, results: [] };
     if (response.error) throw new DesignCanvasError(response.error.code, response.error.message);
     if (response.results.length !== artboards.length || response.results.some((result, index) => result.artboardId !== artboards[index]!.artboardId || result.taskRevision !== manifest.taskRevision || result.artboardRevision !== artboards[index]!.artboardRevision)) throw new DesignCanvasError('INVALID_EXPORTER_RESPONSE', 'Native response does not match the captured revision');
-    const results = ids.map(id => preparationErrors.get(id) ?? response.results.find(result => result.artboardId === id)!);
+    const results = ids.map(id => {
+      const preparedError = preparationErrors.get(id);
+      if (preparedError) return preparedError;
+      const rendered = response.results.find(result => result.artboardId === id)!;
+      return { ...rendered, logicalSize: rendered.logicalSize ?? null, pixelSize: rendered.pixelSize ?? null };
+    });
     const report: { schemaVersion: number; taskId: string; taskRevision: number; format: string; scale: number; results: ItemResult[]; manifest: string; manifestError?: { code: string; message: string } } = { schemaVersion: 1, taskId: value.taskId, taskRevision: manifest.taskRevision, format, scale: format === 'pdf' ? 2 : value.scale, results, manifest: join(outputDirectory, 'manifest.json') };
     try { await publishManifest(report.manifest, report); }
     catch { report.manifestError = { code: 'MANIFEST_WRITE_FAILED', message: 'Export files were retained but the manifest destination is occupied or unwritable' }; }

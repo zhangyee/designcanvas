@@ -1,4 +1,4 @@
-import { readFile, writeFile, mkdir, realpath, symlink } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, realpath, symlink, readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -56,6 +56,45 @@ it('rejects output symlinks without following them', async () => {
   expect(result.envelope).toMatchObject({ ok: false, error: { code: 'UNSAFE_PATH' } });
 });
 
+it('isolates canonical destinations using real filesystem case semantics before creating directories', async () => {
+  const f = await exportFixture();
+  const canonical = join(f.project, '.designcanvas');
+  const before = await readdir(canonical, { recursive: true });
+  const uppercase = join(f.project, '.DESIGNCANVAS');
+  let alias: string | undefined;
+  try { alias = await realpath(uppercase); }
+  catch (error) { if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error; }
+  if (alias === undefined) {
+    // A case-sensitive volume has a distinct directory, so lowercasing would reject
+    // a legitimate destination. Exercise that volume's actual behavior as well.
+    const result = await f.cli(['export', 'png'], { schemaVersion: 1, taskId: f.taskId, outputDirectory: join(uppercase, 'review-export') });
+    expect(result.envelope, result.stdout).toMatchObject({ ok: true });
+    expect(await readdir(canonical, { recursive: true })).toEqual(before);
+    return;
+  }
+  expect(alias).toBe(await realpath(canonical));
+  for (const suffix of ['review-export', `TASKS/${f.taskId}/OBJECTS/review-export`]) {
+    const result = await f.cli(['export', 'png'], { schemaVersion: 1, taskId: f.taskId, outputDirectory: join(f.project, '.DESIGNCANVAS', suffix) });
+    expect(result.envelope, result.stdout).toMatchObject({ ok: false, error: { code: 'UNSAFE_PATH' } });
+  }
+  expect(await readdir(canonical, { recursive: true })).toEqual(before);
+});
+
+it('retains a revision-tagged manifest around unrepresentable artboard pixels', async () => {
+  const f = await exportFixture();
+  const variant = (await f.cli(['variant', 'create'], { schemaVersion: 1, taskId: f.taskId, baseTaskRevision: 3 })).envelope.data;
+  const created = await f.cli(['artboard', 'create'], { schemaVersion: 1, taskId: f.taskId, baseTaskRevision: 4, variantId: variant.id, artboards: [{ name: 'Unrepresentable', semanticSlot: 'oversized', width: 1e308, height: 100, html: '<div>Too large</div>' }] });
+  expect(created.envelope.ok, created.stdout).toBe(true);
+  const bad = created.envelope.data.results[0].data.artboardId;
+  const outputDirectory = join(f.root, 'unrepresentable');
+  const result = await f.cli(['export', 'png'], { schemaVersion: 1, taskId: f.taskId, artboardIds: [f.boards[0].id, bad, f.boards[1].id], scale: 3, outputDirectory });
+  expect(result.envelope, result.stdout).toMatchObject({ ok: false, error: { code: 'PARTIAL_FAILURE', details: { results: [{ ok: true }, { ok: false, artboardId: bad, taskRevision: 5, artboardRevision: 1, error: { code: 'INVALID_DIMENSIONS' } }, { ok: true }] } } });
+  const manifest = JSON.parse(await readFile(join(outputDirectory, 'manifest.json'), 'utf8'));
+  expect(manifest.results.map((r: any) => r.ok)).toEqual([true, false, true]);
+  expect(manifest.results[1].pixelSize ?? null).toBeNull();
+  expect((await readFile(join(outputDirectory, `${f.boards[1].id}.png`))).readUInt32BE(16)).toBe(1170);
+}, 30000);
+
 it('does not interpret plain design text as an asset reference', async () => {
   const f = await exportFixture();
   await f.cli(['artboard', 'replace'], { schemaVersion: 1, taskId: f.taskId, baseTaskRevision: 3, artboard: { id: f.boards[0].id, name: 'Documentation', semanticSlot: 'desktop', width: 800, height: 600, html: `<p>Example asset path: /assets/${'b'.repeat(64)}</p>` } });
@@ -83,7 +122,8 @@ it('keeps helper stdout JSON across malformed requests and blocks real remote im
     const lines = stdout.trim().split('\n').map(line => JSON.parse(line));
     expect(lines).toHaveLength(4);
     expect(lines[0].error.code).toBe('INVALID_INPUT'); expect(lines[1].error.code).toBe('INVALID_INPUT');
-    expect(lines[2].error.code).toBe('INVALID_INPUT');
+    expect(lines[2].error).toBeUndefined();
+    expect(lines[2].results[0]).toMatchObject({ ok: false, error: { code: 'INVALID_DIMENSIONS' } });
     expect(lines[3].results[0].ok).toBe(false);
     expect(hits).toBe(0);
   } finally { await new Promise<void>(done => server.close(() => done())); }

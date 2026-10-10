@@ -13,7 +13,7 @@ struct ExportRequest: Codable {
 struct ExportFailure: Error, Codable { var code: String; var message: String; init(_ code: String, _ message: String) { self.code = code; self.message = message } }
 struct ExportResult: Codable {
     var artboardId: String; var taskRevision: Int; var artboardRevision: Int; var destination: String
-    var logicalSize: ExportSize; var pixelSize: ExportSize; var ok: Bool; var error: ExportFailure?
+    var logicalSize: ExportSize?; var pixelSize: ExportSize?; var ok: Bool; var error: ExportFailure?
 }
 struct ExportResponse: Codable { var schemaVersion = 1; var results: [ExportResult]; var error: ExportFailure? }
 
@@ -53,16 +53,22 @@ func publish(_ data: Data, _ destination: URL) throws {
             guard request.schemaVersion == 1, UUID(uuidString: request.taskId) != nil, (0...9_007_199_254_740_991).contains(request.taskRevision),
                   [1, 2, 3].contains(request.scale), ["png", "pdf"].contains(request.format),
                   (1...30).contains(request.artboards.count), (100...60000).contains(request.timeoutMs),
-                  Set(request.artboards.map(\.artboardId)).count == request.artboards.count,
-                  request.artboards.allSatisfy({ $0.width.isFinite && $0.height.isFinite && $0.width > 0 && $0.height > 0 && $0.width <= Double.greatestFiniteMagnitude / 3 && $0.height <= Double.greatestFiniteMagnitude / 3 && (0...9_007_199_254_740_991).contains($0.artboardRevision) }) else { throw ExportFailure("INVALID_INPUT", "Invalid schema, scale, batch, dimensions, or timeout") }
+                  Set(request.artboards.map(\.artboardId)).count == request.artboards.count else { throw ExportFailure("INVALID_INPUT", "Invalid schema, scale, batch, or timeout") }
             let root = try safeURL(request.inputRoot), output = try safeURL(request.outputDirectory)
             var pages: [(CGImage, ExportSize)] = []
             for board in request.artboards {
                 let scale = request.format == "pdf" ? 2 : request.scale
-                var result = ExportResult(artboardId: board.artboardId, taskRevision: request.taskRevision, artboardRevision: board.artboardRevision, destination: output.appendingPathComponent(request.format == "pdf" ? "export.pdf" : "\(board.artboardId).png").path, logicalSize: ExportSize(width: board.width, height: board.height), pixelSize: ExportSize(width: (board.width * Double(scale)).rounded(.up), height: (board.height * Double(scale)).rounded(.up)), ok: false)
+                let logicalSize = board.width.isFinite && board.height.isFinite ? ExportSize(width: board.width, height: board.height) : nil
+                var result = ExportResult(artboardId: board.artboardId, taskRevision: request.taskRevision, artboardRevision: board.artboardRevision, destination: output.appendingPathComponent(request.format == "pdf" ? "export.pdf" : "\(board.artboardId).png").path, logicalSize: logicalSize, pixelSize: nil, ok: false)
                 do {
-                    guard UUID(uuidString: board.artboardId) != nil, board.artboardRevision >= 0, board.width.isFinite, board.height.isFinite, board.width > 0, board.height > 0,
-                          result.pixelSize.width <= 32768, result.pixelSize.height <= 32768, result.pixelSize.width * result.pixelSize.height <= 100_000_000 else { throw ExportFailure("INVALID_INPUT", "Invalid artboard dimensions or identity") }
+                    guard UUID(uuidString: board.artboardId) != nil, (0...9_007_199_254_740_991).contains(board.artboardRevision) else { throw ExportFailure("INVALID_INPUT", "Invalid artboard identity or revision") }
+                    let pixelWidth = (board.width * Double(scale)).rounded(.up), pixelHeight = (board.height * Double(scale)).rounded(.up)
+                    guard board.width > 0, board.height > 0, pixelWidth.isFinite, pixelHeight.isFinite,
+                          let width = Int(exactly: pixelWidth), let height = Int(exactly: pixelHeight), width > 0, height > 0 else { throw ExportFailure("INVALID_DIMENSIONS", "Artboard pixel dimensions cannot be represented") }
+                    let (pixels, pixelOverflow) = width.multipliedReportingOverflow(by: height)
+                    let (_, byteOverflow) = pixels.multipliedReportingOverflow(by: 4)
+                    guard !pixelOverflow, !byteOverflow else { throw ExportFailure("INVALID_DIMENSIONS", "Artboard raster byte count cannot be represented") }
+                    result.pixelSize = ExportSize(width: pixelWidth, height: pixelHeight)
                     guard board.projection == "\(board.artboardId).dc.html" else { throw ExportFailure("UNSAFE_PATH", "Projection identity mismatch") }
                     let html = try Data(contentsOf: inputFile(root, board.projection))
                     var resources: [String: (Data, String)] = ["/index.html": (html, "text/html")]
@@ -77,7 +83,7 @@ func publish(_ data: Data, _ destination: URL) throws {
                         try publish(png, URL(fileURLWithPath: result.destination))
                     } else {
                         guard let raster = NSBitmapImageRep(data: png)?.cgImage else { throw ExportFailure("PNG_FAILED", "Cannot decode PDF page raster") }
-                        pages.append((raster, result.logicalSize))
+                        pages.append((raster, ExportSize(width: board.width, height: board.height)))
                     }
                     result.ok = true
                 } catch { result.error = error as? ExportFailure ?? ExportFailure("RENDER_FAILED", error.localizedDescription) }
