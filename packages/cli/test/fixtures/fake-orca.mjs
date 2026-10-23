@@ -14,7 +14,8 @@ const statePath = log + '.state';
 let state = {}; try { state = JSON.parse(readFileSync(statePath, 'utf8')); } catch {}
 const writeState = () => { writeFileSync(statePath, JSON.stringify(state), { mode: 0o600 }); chmodSync(statePath, 0o600); };
 const tabUrl = () => state.pendingOpen ? state.origin + '/open?t=REDACTED' : state.url;
-if (args.includes('--help')) { process.stdout.write(mode === 'unsupported' ? 'Usage: orca command --json' : 'Options: --page <id> --json'); }
+if (args[0] === '--version') process.stdout.write('1.4.237\n');
+else if (args.includes('--help')) { process.stdout.write(mode === 'unsupported' ? 'Usage: orca command --json' : 'Options: --page <id> --json'); }
 else if (mode === 'dead') fail('browser_host_unavailable');
 else if (mode === 'malformed') process.stdout.write('http://127.0.0.1:5100/open?t=SECRET_FROM_ERROR');
 else if (mode === 'hang') await new Promise(() => setInterval(() => {}, 1000));

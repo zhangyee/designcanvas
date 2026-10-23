@@ -2,12 +2,13 @@ import { initializeProject } from '@designcanvas/core';
 import { parseInput } from '../io.js';
 import { CommandInput } from './schema.js';
 import type { Command } from './index.js';
-import { manageSkill } from './skill.js';
+import { ensureClaudeSkillLink, manageSkill } from './skill.js';
 
 export const projectCommands: Record<string, Command> = {
   init: { async execute(project, input) {
     parseInput(CommandInput, input);
     await manageSkill(project, 'install');
+    await ensureClaudeSkillLink(project.root);
     return initializeProject(project.root, { runtimeRoot: project.runtimeRoot });
   } },
 };

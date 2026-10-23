@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readdir, readlink, realpath, rename, rmdir, symlink, unlink } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { DesignCanvasError, isFsError, openProject, withTaskLock } from '@designcanvas/core';
@@ -136,6 +136,50 @@ async function workspaceSource(): Promise<string> {
   throw new DesignCanvasError('SKILL_WORKSPACE_REQUIRED', 'skill link requires the DesignCanvas development workspace');
 }
 
+async function existingDirectory(path: string) {
+  const stat = await lstat(path);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw unsafe();
+}
+export async function validateManagedSkill(projectRoot: string): Promise<void> {
+  for (const path of ['.agents', '.agents/skills']) await existingDirectory(join(projectRoot, path));
+  await owned(join(projectRoot, '.agents/skills/designcanvas'));
+}
+const claudeTarget = '../../.agents/skills/designcanvas';
+const claudeLinkFailed = () => new DesignCanvasError('SKILL_CLAUDE_LINK_FAILED', 'Canonical skill is preserved; repair the Claude skill alias without replacing user files');
+function correctClaudeTarget(projectRoot: string, target: string): boolean {
+  if (target === claudeTarget) return true;
+  // Windows junction readlink returns an absolute, sometimes namespaced path.
+  const normalize = (path: string) => win32.normalize(path.replace(/^\\\\\?\\/, '')).toLowerCase();
+  return process.platform === 'win32' && win32.isAbsolute(target) && normalize(target) === normalize(join(projectRoot, '.agents/skills/designcanvas'));
+}
+export async function inspectClaudeSkillLink(projectRoot: string): Promise<'linked' | 'missing'> {
+  await validateManagedSkill(projectRoot);
+  for (const path of ['.claude', '.claude/skills']) {
+    if (!(await exists(join(projectRoot, path)))) return 'missing';
+    await existingDirectory(join(projectRoot, path));
+  }
+  const path = join(projectRoot, '.claude/skills/designcanvas'); const stat = await exists(path);
+  if (!stat) return 'missing';
+  if (!stat.isSymbolicLink() || !correctClaudeTarget(projectRoot, await readlink(path))) throw claudeLinkFailed();
+  return 'linked';
+}
+export async function ensureClaudeSkillLink(projectRoot: string): Promise<'linked' | 'unchanged'> {
+  try {
+    await validateManagedSkill(projectRoot);
+    await directory(join(projectRoot, '.claude')); await directory(join(projectRoot, '.claude/skills'));
+    if (await inspectClaudeSkillLink(projectRoot) === 'linked') return 'unchanged';
+    const path = join(projectRoot, '.claude/skills/designcanvas');
+    try { await symlink(claudeTarget, path, 'dir'); }
+    catch (error) {
+      if (isFsError(error, 'EEXIST') && await inspectClaudeSkillLink(projectRoot) === 'linked') return 'unchanged';
+      if (process.platform !== 'win32') throw error;
+      await symlink(join(projectRoot, '.agents/skills/designcanvas'), path, 'junction');
+    }
+    await syncDirectory(dirname(path));
+    return 'linked';
+  } catch { throw claudeLinkFailed(); }
+}
+
 export type SkillAction = 'install' | 'upgrade' | 'link' | 'unlink';
 /** Hooks expose failure boundaries to tests; they are not CLI input or environment controls. */
 export async function manageSkill(project: ProjectContext, action: SkillAction, options: { source?: string; beforeCommit?: () => Promise<void> } = {}) {
@@ -200,7 +244,9 @@ export async function manageSkill(project: ProjectContext, action: SkillAction, 
   });
 }
 
-const lifecycle = (action: Exclude<SkillAction, 'link'>): Command => ({ async execute(project, input) { parseInput(CommandInput, input); return manageSkill(project, action); } });
+const lifecycle = (action: Exclude<SkillAction, 'link'>): Command => ({ async execute(project, input) {
+  parseInput(CommandInput, input); const result = await manageSkill(project, action); await ensureClaudeSkillLink(project.root); return result;
+} });
 export const skillCommands: Record<string, Command> = {
   'skill install': lifecycle('install'),
   'skill upgrade': lifecycle('upgrade'),
@@ -213,6 +259,6 @@ export const skillCommands: Record<string, Command> = {
     try { target = openProject(targetProject, { runtimeRoot: project.runtimeRoot }); } catch { throw new DesignCanvasError('INVALID_PROJECT', 'External test project must exist'); }
     const inside = relative(workspace, target.root);
     if (!inside || (!inside.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) && inside !== '..' && !isAbsolute(inside))) throw new DesignCanvasError('INVALID_INPUT', 'skill link requires an external test project outside the DesignCanvas workspace');
-    return manageSkill(target, 'link', { source });
+    const result = await manageSkill(target, 'link', { source }); await ensureClaudeSkillLink(target.root); return result;
   } },
 };

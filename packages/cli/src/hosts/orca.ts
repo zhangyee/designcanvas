@@ -49,6 +49,11 @@ export async function checkOrcaHost(): Promise<void> {
     if (help.code !== 0 || !/(?:^|\s)--page(?:\s|[=<])/.test(help.stdout)) throw new OrcaHostError('ORCA_UNSUPPORTED_VERSION');
   }
 }
+export async function checkOrcaCli(): Promise<void> {
+  const version = await run('--version', []);
+  if (version.code !== 0 || !/\d+\.\d+\.\d+/.test(version.stdout)) throw new OrcaHostError('ORCA_UNAVAILABLE');
+  await checkOrcaHost();
+}
 interface Worktree { hostId?: string; identity?: { executionHostId?: string }; path?: string }
 function requireLocal(worktree: Worktree | undefined): void {
   if (!worktree) throw new OrcaHostError('OPEN_FAILED');

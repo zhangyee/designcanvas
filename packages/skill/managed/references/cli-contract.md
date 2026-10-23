@@ -26,7 +26,20 @@ An HTML artboard contains `name`, `semanticSlot`, `width`, `height`, `html`, and
 
 Read the published versioned schema before constructing other operations. On `REVISION_CONFLICT` or `STALE_TARGET`, read current minimal context and resolve the conflict; never silently force or retarget a write. On `PARTIAL_FAILURE`, inspect `error.details.results`; successes persist, retry only failures using the current revision. `doctor` is read-only and returns redacted checks: `skip` is not `pass`.
 
-`open` returns an IAB URL: open it in the current Codex conversation. It does not launch an external browser. Do not persist browser tokens or annotation bodies. Exports support PNG 1×/2×/3× and PDF, using the current task/artboard revisions.
+`open` opens Studio automatically in the Orca per-worktree browser and prints no URL. Its result identifies the task, port, browser page, and reuse state. Never print or persist one-time URLs or browser tokens. `status` lists open task sessions; it does not select a current task. Exports support PNG 1×/2×/3× and PDF, using the current task/artboard revisions.
+
+The task-scoped feedback contract uses an explicit `--task <taskId>` on every `comments` and `view` command; there is no implicit current task:
+
+| Command | Input beyond schemaVersion |
+| --- | --- |
+| `comments list --task <taskId> --json` | none; returns comments and their independent sidecar revision |
+| `comments resolve --task <taskId> --json --input -` | `baseRevision` plus `commentIds` or `all: true` |
+| `comments clear --task <taskId> --json --input -` | `baseRevision`; clears only resolved comments |
+| `view --task <taskId> --json` | none; returns live active artboard, selected node IDs, visible artboards, and dirty state |
+
+These feedback commands describe the planned contract; if the installed CLI reports an unavailable command, report that limitation rather than fabricating live state or editing a sidecar. `context` remains the existing node-context command. Read view and comments before applying feedback, then resolve only addressed comments with the current comments revision. Stale comment anchors and revision conflicts require fresh context, never guessed targets.
+
+Comment bodies are plain text, at most 4096 characters. Studio owns canvas comments in `.designcanvas/tasks/<taskId>/comments.json`; the core sidecar API owns private atomic revisioned writes. Comments never enter canonical task manifests, snapshots, or exports. Bodies may appear only on `comments list --json` stdout, never in logs, diagnostics, runtime descriptors, or telemetry. Orca owns real application-page annotations and their lifecycle; use Orca to read them. Element-level Studio comments apply only inside the Studio canvas.
 
 ## Workflow evidence
 

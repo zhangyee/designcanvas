@@ -10,6 +10,8 @@ import type { JsonValue, ProcessIdentity, ProjectContext, TaskManifestV1 } from 
 import { nativeHelper } from '../packaged-assets.js';
 import { CommandInput } from './schema.js';
 import type { Command } from './index.js';
+import { checkOrcaCli, OrcaHostError, selectLocalWorktree } from '../hosts/orca.js';
+import { inspectClaudeSkillLink, validateManagedSkill } from './skill.js';
 
 interface Check { id: string; status: 'pass' | 'warn' | 'fail' | 'skip'; code: string; action: string; readOnly?: boolean; source?: 'packaged' | 'development' }
 const Runtime = z.object({ schemaVersion: z.literal(1), host: z.literal('127.0.0.1'), port: z.number().int().min(1).max(65535), pid: z.number().int().min(1).max(0x7fffffff), startedAt: z.string().datetime(), projectHash: z.string().regex(/^[a-f0-9]{64}$/), instanceId: z.string().regex(/^[A-Za-z0-9_-]{43}$/), processIdentity: z.custom<ProcessIdentity>(validProcessIdentity).optional() }).strict();
@@ -35,6 +37,18 @@ async function privateRead(path: string, maximum?: number): Promise<Buffer> {
 /** Never pass arbitrary filesystem/schema/network error text to the report. */
 export async function diagnose(project: ProjectContext) {
   const checks: Check[] = []; const add = (id: string, status: Check['status'], code: string, action: string, extra: Partial<Check> = {}) => checks.push({ id, status, code, action, ...extra });
+  let orcaCli = false;
+  try { await checkOrcaCli(); orcaCli = true; add('orca-cli', 'pass', 'ORCA_CLI_AVAILABLE', 'No action needed'); }
+  catch (error) { add('orca-cli', 'fail', error instanceof OrcaHostError && error.code === 'ORCA_UNSUPPORTED_VERSION' ? error.code : 'ORCA_UNAVAILABLE', 'Install or update Orca, or set ORCA_CLI_COMMAND'); }
+  if (!orcaCli) add('orca-runtime', 'skip', 'ORCA_CLI_UNAVAILABLE', 'Resolve the Orca CLI check first');
+  else {
+    try { await selectLocalWorktree(project.root); add('orca-runtime', 'pass', 'ORCA_RUNTIME_AVAILABLE', 'No action needed'); }
+    catch { add('orca-runtime', 'fail', 'ORCA_RUNTIME_UNAVAILABLE', 'Start Orca and open this project in a local worktree'); }
+  }
+  try { await validateManagedSkill(project.root); add('canonical-skill', 'pass', 'SKILL_MANAGED', 'No action needed'); }
+  catch { add('canonical-skill', 'fail', 'SKILL_UNAVAILABLE', 'Install the managed design skill without replacing user files'); }
+  try { if (await inspectClaudeSkillLink(project.root) !== 'linked') throw new Error('Missing alias'); add('claude-skill-link', 'pass', 'SKILL_CLAUDE_LINKED', 'No action needed'); }
+  catch { add('claude-skill-link', 'fail', 'SKILL_CLAUDE_LINK_FAILED', 'Run init or repair the Claude skill alias without replacing user files'); }
   let storage = false;
   try { await directory(project.dataRoot); for (const name of ['tasks', 'trash']) await directory(join(project.dataRoot, name)); const metadata: unknown = JSON.parse((await privateRead(join(project.dataRoot, 'project.json'))).toString());
     if (!metadata || typeof metadata !== 'object' || !('root' in metadata) || metadata.root !== project.root || !('projectHash' in metadata) || metadata.projectHash !== project.projectHash) throw new Error('Invalid project');
@@ -86,6 +100,25 @@ export async function diagnose(project: ProjectContext) {
     else if (limited) add('canonical-schema', 'skip', 'CANONICAL_CHECK_LIMIT', 'Retry doctor with more Node diagnostic memory; canonical data was not fully checked', { readOnly: true });
     else if (newer) add('canonical-schema', 'warn', 'SCHEMA_TOO_NEW', 'Upgrade DesignCanvas; newer canonical data is read-only', { readOnly: true });
     else add('canonical-schema', 'pass', 'SCHEMA_READABLE', 'No action needed');
+  }
+  if (!storage) add('comments-sidecar', 'skip', 'STORAGE_UNAVAILABLE', 'Resolve the storage check first');
+  else {
+    try {
+      let found = false;
+      for (const name of await readdir(join(project.dataRoot, 'tasks'))) {
+        if (!UuidSchema.safeParse(name).success) continue;
+        const task = join(project.dataRoot, 'tasks', name); await directory(task);
+        const path = join(task, 'comments.json');
+        if (!(await exists(path))) continue;
+        // Sidecar contents are intentionally never read into diagnostic memory.
+        const entry = await lstat(path); if (!entry.isFile() || entry.isSymbolicLink()) throw new Error('Unsafe sidecar');
+        const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try { const stat = await file.stat(); if (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o7777) !== 0o600) throw new Error('Unsafe sidecar'); }
+        finally { await file.close(); }
+        found = true;
+      }
+      add('comments-sidecar', 'pass', found ? 'COMMENTS_PRIVATE' : 'COMMENTS_EMPTY', 'No action needed');
+    } catch { add('comments-sidecar', 'fail', 'UNSAFE_COMMENTS_SIDECAR', 'Repair owned private comments storage without exposing comment bodies'); }
   }
   const runtime = join(project.runtimeRoot, project.projectHash); const descriptorPath = join(runtime, 'server.json'); const tokenPath = join(runtime, 'cli-token');
   let descriptor: z.infer<typeof Runtime> | undefined; let token: string | undefined; let runtimeSafe = true;

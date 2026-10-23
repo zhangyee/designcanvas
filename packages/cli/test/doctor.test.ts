@@ -2,11 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { chmod, mkdir, readFile, rename, stat, symlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { applyTransaction, createTask, openProject, openTask, putObject, readTask } from '@designcanvas/core';
 import { document } from '../../core/test/transaction-fixture.js';
 import { brief, fixture } from './cli-fixture.js';
 import { startServer, stopServer } from '../../server/src/index.js';
+
+beforeEach(() => { vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs')); vi.stubEnv('FAKE_ORCA_MODE', 'create'); });
+afterEach(() => vi.unstubAllEnvs());
 
 it('returns a redacted offline diagnosis with skipped health checks and an executable helper check', async () => {
   const f = await fixture(); await f.cli(['init']); const result = await f.cli(['doctor']);
@@ -138,3 +141,70 @@ it('still rejects a large malformed canonical object, preserving the evidence an
   expect((await readFile(join(f.context.root, '.designcanvas/tasks', f.taskId, 'objects', object))).equals(bytes)).toBe(true);
   for (const forbidden of [object, f.project, '"private"']) expect(result.stdout + result.stderr).not.toContain(forbidden);
 }, 60000);
+
+it('reports missing Orca independently of healthy managed skill and empty comments checks', async () => {
+  const f = await fixture(); await f.cli(['init']); vi.stubEnv('ORCA_CLI_COMMAND', join(f.root, 'missing-orca'));
+  const result = await f.cli(['doctor']);
+  expect(result.envelope).toMatchObject({ ok: false, error: { code: 'DOCTOR_FAILED', details: { checks: expect.arrayContaining([
+    expect.objectContaining({ id: 'orca-cli', status: 'fail', code: 'ORCA_UNAVAILABLE' }),
+    expect.objectContaining({ id: 'orca-runtime', status: 'skip' }),
+    expect.objectContaining({ id: 'canonical-skill', status: 'pass' }),
+    expect.objectContaining({ id: 'claude-skill-link', status: 'pass' }),
+    expect.objectContaining({ id: 'comments-sidecar', status: 'pass', code: 'COMMENTS_EMPTY' }),
+  ]) } } });
+  expect(result.stdout + result.stderr).not.toContain(f.root);
+});
+
+it('separates an available CLI from an unavailable Orca runtime and redacts host failures', async () => {
+  const f = await fixture(); await f.cli(['init']); vi.stubEnv('FAKE_ORCA_MODE', 'dead');
+  const result = await f.cli(['doctor']);
+  expect(result.envelope).toMatchObject({ ok: false, error: { code: 'DOCTOR_FAILED', details: { checks: expect.arrayContaining([
+    expect.objectContaining({ id: 'orca-cli', status: 'pass' }),
+    expect.objectContaining({ id: 'orca-runtime', status: 'fail', code: 'ORCA_RUNTIME_UNAVAILABLE' }),
+  ]) } } });
+  expect(result.stdout + result.stderr).not.toContain('SECRET_FROM_ERROR');
+});
+
+it.each(['remote', 'malformed', 'unsupported'])('rejects an unusable %s Orca host without exposing subprocess output', async mode => {
+  const f = await fixture(); await f.cli(['init']); vi.stubEnv('FAKE_ORCA_MODE', mode);
+  const result = await f.cli(['doctor']);
+  expect(result.envelope).toMatchObject({ ok: false, error: { code: 'DOCTOR_FAILED', details: { checks: expect.arrayContaining([
+    expect.objectContaining({ id: mode === 'unsupported' ? 'orca-cli' : 'orca-runtime', status: 'fail' }),
+  ]) } } });
+  expect(result.stdout + result.stderr).not.toContain('SECRET_FROM_ERROR');
+});
+
+it('reports a missing canonical skill and its dangling Claude alias without repairing either', async () => {
+  const f = await fixture(); await f.cli(['init']);
+  await rename(join(f.project, '.agents/skills/designcanvas'), join(f.root, 'kept-skill'));
+  const result = await f.cli(['doctor']);
+  expect(result.envelope).toMatchObject({ ok: false, error: { details: { checks: expect.arrayContaining([
+    expect.objectContaining({ id: 'canonical-skill', status: 'fail' }), expect.objectContaining({ id: 'claude-skill-link', status: 'fail' }),
+  ]) } } });
+  expect(await readFile(join(f.root, 'kept-skill/SKILL.md'), 'utf8')).toContain('name: design');
+});
+
+it.each(['private', 'public', 'symlink', 'parent-symlink'])('checks %s comments sidecar ownership without reading or exposing comment bodies', async mode => {
+  const f = await fixture(); await f.cli(['init']); const created = await f.cli(['task', 'create'], { schemaVersion: 1, name: 'Private' });
+  const task = join(f.project, '.designcanvas/tasks', created.envelope.data.taskId); const path = join(task, 'comments.json');
+  const secret = 'PRIVATE-COMMENT-BODY-DO-NOT-PRINT'; const target = join(f.root, 'private-comment-target');
+  await writeFile(target, secret, { mode: 0o600 });
+  if (mode === 'symlink') await symlink(target, path);
+  else { await writeFile(path, secret, { mode: mode === 'public' ? 0o644 : 0o600 }); }
+  if (mode === 'parent-symlink') { await rename(task, join(f.root, 'private-task-target')); await symlink(join(f.root, 'private-task-target'), task); }
+  const result = await f.cli(['doctor']); const report = result.envelope.ok ? result.envelope.data : result.envelope.error.details;
+  expect(report.checks).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'comments-sidecar', status: mode === 'private' ? 'pass' : 'fail', code: mode === 'private' ? 'COMMENTS_PRIVATE' : 'UNSAFE_COMMENTS_SIDECAR' })]));
+  for (const forbidden of [secret, target, f.project]) expect(result.stdout + result.stderr).not.toContain(forbidden);
+  expect(await readFile(target, 'utf8')).toBe(secret);
+});
+
+it('rejects a named-pipe sidecar promptly without opening it as a readable comments file', async () => {
+  const f = await fixture(); await f.cli(['init']); const created = await f.cli(['task', 'create'], { schemaVersion: 1, name: 'Private' });
+  const path = join(f.project, '.designcanvas/tasks', created.envelope.data.taskId, 'comments.json');
+  expect(spawnSync('mkfifo', ['-m', '600', path]).status).toBe(0);
+  const result = spawnSync(process.execPath, [resolve('packages/cli/dist/bin.js'), 'doctor', '--json'], { cwd: f.project, env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: f.runtime }, encoding: 'utf8', timeout: 5000 });
+  expect(result.error).toBeUndefined();
+  expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { details: { checks: expect.arrayContaining([
+    expect.objectContaining({ id: 'comments-sidecar', status: 'fail', code: 'UNSAFE_COMMENTS_SIDECAR' }),
+  ]) } } });
+});
