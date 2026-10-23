@@ -17,11 +17,11 @@ export function ArtboardFrame({ id, name, x, y, width, height, selected, pending
     <div className="dc-header" onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
       <div className="dc-labelrow"><button className="dc-grip" aria-label={`Move artboard ${name}`} title="Drag to reorder" disabled={pending && !dragging} onPointerDown={onMoveStart} onPointerMove={onMove} onPointerUp={onMoveEnd} onPointerCancel={onMoveCancel} onLostPointerCapture={onMoveCancel}><Icon name="grip" /></button><div className="dc-labeltext" onClick={onFocus} title="Click to focus"><InlineLabel name={name} label={`Artboard title ${name}`} pending={pending} currentName={currentName} onCommit={onRename} /></div></div>
       <div className="dc-btns">
-        {selected && onPreview && <button className="dc-play-button" aria-label={`Play ${name}`} aria-expanded={menu === 'play'} onClick={event => open('play', event.currentTarget)}><Icon name="play" />PLAY</button>}
+        {selected && onPreview && <button disabled={pending} className="dc-play-button" aria-label={`Play ${name}`} aria-expanded={menu === 'play'} onClick={event => open('play', event.currentTarget)}><Icon name="play" />PLAY</button>}
         <button className="dc-kebab" aria-label={`More ${name}`} aria-expanded={menu === 'actions'} onClick={event => open('actions', event.currentTarget)}><Icon name="more" /></button>
         <button disabled={pending} className="dc-expand" aria-label={`Focus ${name}`} title="Focus" onClick={onFocus}><Icon name="expand" /></button>
         {menu && <div ref={panel} className="dc-menu" role="menu" aria-label={`${name} ${menu}`}>
-          {menu === 'play' ? <><button onClick={() => { close(); onPreview?.('canvas'); }}>Play on canvas</button><button onClick={() => { close(); onPreview?.('fullscreen'); }}>Play full screen</button></> : <>
+          {menu === 'play' ? <><button disabled={pending} onClick={() => { close(); onPreview?.('canvas'); }}>Play on canvas</button><button disabled={pending} onClick={() => { close(); onPreview?.('fullscreen'); }}>Play full screen</button></> : <>
             {onOpenProperties && <button aria-label={`Properties ${name}`} onClick={() => { close(); onOpenProperties(); }}>Properties</button>}
             {onExport && <button aria-label={`Export ${name}`} onClick={() => { close(); onExport(); }}>Export</button>}
             <hr /><button disabled={pending} className="dc-danger" aria-label={armed ? 'Click again to delete' : `Delete ${name}`} onClick={() => { if (armed) { close(); onDelete(); } else setArmed(true); }}>{armed ? 'Click again to delete' : 'Delete'}</button>

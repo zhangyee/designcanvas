@@ -72,7 +72,7 @@ test('task actions and both static Play modes remain reachable without revisions
   await page.keyboard.press('Escape');
   for (const mode of ['Play on canvas', 'Play full screen']) {
     await (await taskAction(page, 'Preview prototype')).click(); await page.getByRole('button', { name: mode, exact: true }).click();
-    const preview = page.getByRole('region', { name: 'Prototype preview', exact: true }); await expect(preview).toBeVisible();
+    const preview = page.getByRole('dialog', { name: 'Prototype preview', exact: true }); await expect(preview).toBeVisible();
     await expect(preview).toHaveAttribute('data-mode', mode === 'Play full screen' ? 'fullscreen' : 'canvas');
     await page.getByRole('button', { name: 'Close preview', exact: true }).click();
   }

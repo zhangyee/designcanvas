@@ -53,7 +53,7 @@ export function useViewport(host: RefObject<HTMLDivElement | null>, world: RefOb
     const x = frame && frameRect ? frameRect.x + clientX * frameRect.width / Math.max(1, frame.clientWidth) : clientX;
     const y = frame && frameRect ? frameRect.y + clientY * frameRect.height / Math.max(1, frame.clientHeight) : clientY;
     const before = current.current; const next = zoomAt(before, { x: x - rect.x, y: y - rect.y }, nextZoom);
-    const hit = frame ?? document.elementFromPoint(x, y); const marker = hit?.closest('[data-dc-artboard]');
+    const hit = frame ?? document.elementFromPoint(x, y); const marker = hit?.closest('[data-dc-artboard],[data-dc-section]');
     if (marker && next.zoom !== before.zoom) anchor.current = { element: marker, top: marker.getBoundingClientRect().top, clientY: y, ratio: next.zoom / before.zoom };
     setView(next);
   }, [host, setView]);
