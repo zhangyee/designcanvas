@@ -11,15 +11,17 @@ Source parity evidence is recorded in the ignored `.superpowers/sdd/2026-10-23-s
 | Sequential Studio + CLI build | Passed, exit0 |
 | Typecheck | Passed, exit0 |
 | Full unit suite | 526 passed in63 files, exit0 |
-| Full browser suite, prebuilt packaged assets | 242 passed, exit0 |
+| Full browser suite, prebuilt packaged assets | 243 passed, exit0 |
 | License audit | Passed, exit0 |
 | CLI package dry run | 57 files, exit0 |
 | Installed package verification | Passed, exit0; offline install, smoke and universal native checks |
 | Reference-cache exclusion | 0 tracked private files,0 packaged cache files,0 runtime references |
 
+The stable production sequence runs full units first, then `NODE_ENV=production npm run build`, typecheck, the full browser suite with `DESIGNCANVAS_TEST_PREBUILT=1`, and license/package checks. Unit globalSetup rebuilds under `NODE_ENV=test`; the explicit production build afterward prevents those test assets becoming the final artifact. Fix-round1 evidence records matching generated SHA256 maps after the production build and every subsequent gate.
+
 - Viewport coverage includes world-space grid, source wheel/trackpad classification, restored UI view, multiple sections, note bounds, and canonical refresh preserving the chosen view. Physical trackpad and Safari acceptance remain separate.
 - Ordinary board selection opens the editor dock. Focus is a separate body-level preview overlay with a passive projection; the single editor stays mounted and inert below it. Closing restores the same overview view, selection and dock. Focus navigation never activates peer editors or writes canonical data.
-- The 300px Properties/Code/Tweaks dock uses one nested board/layer hierarchy. Containers start collapsed, canvas-selected descendants reveal their ancestors, and row visibility/lock actions use canonical transactions and Undo. Grouping, Shift selection, clipboard and advanced actions remain reachable.
+- The 300px Properties/Code/Tweaks dock uses one nested board/layer hierarchy. Containers start collapsed, canvas-selected descendants reveal their ancestors, including after external reparenting that retains selected IDs; unrelated style refresh preserves manual disclosure, and row visibility/lock actions use canonical transactions and Undo. Grouping, Shift selection, clipboard and advanced actions remain reachable.
 - Background, radius and inherited text styles display current effective values from the proven active editor. These DOM reads never write canonical data. Invalid/rejected edits and external refresh cancel drafts; clearing an override reveals the current stylesheet value. Rapid selection, property edits and external refresh are exercised against real components without changing transaction guards.
 - Selected editing retains task/Select/Hand on the left and Play/panel/percentage controls on the right. Undo/Redo/Export are in the task menu. The percent trigger announces its current value. Native controls follow the shell theme; iframe elements reset color-scheme without recoloring authored content.
 - Code remains escaped read-only projection HTML. Tweaks retains existing advanced layout and transforms. Unsupported Print/Paper/Layout-guide controls are omitted.

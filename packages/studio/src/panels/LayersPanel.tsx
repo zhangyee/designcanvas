@@ -12,9 +12,17 @@ export function LayersPanel({ document, selected, select, execute, fail, disable
   const all = layers(document); const available = groupAvailability(all.filter(layer => selected.includes(layer.id)));
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(all.filter(layer => all.some(child => child.parentId === layer.id)).map(layer => layer.id)));
   const selectionKey = JSON.stringify(selected);
+  const ancestry = selected.map(id => {
+    const parents: string[] = []; let layer = all.find(item => item.id === id);
+    while (layer?.parentId) { parents.push(layer.parentId); layer = all.find(item => item.id === layer!.parentId); }
+    return parents;
+  });
+  // Canonical reparenting can retain selection. Only changed ancestry or
+  // selection reveals it again; style refreshes preserve manual disclosure.
+  const ancestryKey = JSON.stringify(ancestry);
   useEffect(() => {
-    setCollapsed(previous => { const next = new Set(previous); for (const id of selected) { let layer = all.find(item => item.id === id); while (layer?.parentId) { next.delete(layer.parentId); layer = all.find(item => item.id === layer!.parentId); } } return next; });
-  }, [selectionKey, document.id]);
+    setCollapsed(previous => { const next = new Set(previous); for (const parents of ancestry) for (const id of parents) next.delete(id); return next; });
+  }, [selectionKey, ancestryKey, document.id]);
   const [entered, setEntered] = useState<string>();
   const parentId = all.some(layer => layer.id === entered) ? entered : undefined;
   const selectedLayer = all.find(layer => layer.id === selected[0]);

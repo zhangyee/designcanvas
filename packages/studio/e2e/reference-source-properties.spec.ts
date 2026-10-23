@@ -117,3 +117,32 @@ test('clearing a layer override reveals current CSS after refresh and rejected l
   await expect(radius).toHaveValue('16px'); await radius.blur();
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(manifest.taskRevision + 1);
 });
+
+test('external reparenting reveals a retained selected child without undoing unrelated manual disclosure', async ({ page, design }) => {
+  const next = structuredClone(design.artboard); const root = rootComponent(next);
+  const children = root.components as core.JsonValue[]; const other = crypto.randomUUID();
+  root.components = [
+    { tagName: 'section', attributes: { 'data-dc-id': ids[2]! }, components: [children[0]!] },
+    { tagName: 'section', attributes: { 'data-dc-id': other }, components: [children[1]!] },
+  ];
+  next.nodes.push({ id: ids[2]!, hidden: false, locked: false, semanticRole: 'Container A' }, { id: other, hidden: false, locked: false, semanticRole: 'Container B' });
+  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard: next }] });
+  await design.open({ layersExpanded: false });
+  const row = page.locator(`[data-layer-id="${ids[0]}"]`);
+  await expect(page.getByRole('button', { name: 'Expand Container A', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Expand Container B', exact: true })).toBeVisible();
+  await page.frameLocator('.gjs-frame').locator(`[data-dc-id="${ids[0]}"]`).click();
+  await expect(row).toHaveAttribute('aria-pressed', 'true');
+  const current = await readBoard(design);
+  const groups = rootComponent(current).components as { components: core.JsonValue[] }[];
+  groups[1]!.components.push(...groups[0]!.components); groups[0]!.components = [];
+  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 2, operations: [{ type: 'artboard.replace', artboard: current }] });
+  await expect(page.frameLocator('.gjs-frame').locator(`[data-dc-id="${other}"] > [data-dc-id="${ids[0]}"]`)).toBeVisible();
+  await expect(row).toBeVisible(); await expect(row).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByLabel('Text content', { exact: true })).toHaveValue('Layer 1');
+  await page.getByRole('button', { name: 'Collapse Container B', exact: true }).click(); await expect(row).not.toBeVisible();
+  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 3, operations: [{ type: 'node.patch', artboardId: next.id, nodeId: ids[1]!, path: ['style', 'color'], value: 'red' }] });
+  await expect(page.frameLocator('.gjs-frame').locator(`[data-dc-id="${ids[1]}"]`)).toHaveCSS('color', 'rgb(255, 0, 0)');
+  await expect(page.getByRole('button', { name: 'Expand Container B', exact: true })).toBeVisible(); await expect(row).not.toBeVisible();
+  expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(4);
+});
