@@ -24,12 +24,14 @@ it('resolves the override verbatim and uses the safe Linux executable', () => {
 it('creates a new Studio tab and passes shell metacharacters as literal arguments', async () => {
   const f = await setup(); const url = 'http://127.0.0.1:5100/open;$(touch%20bad)?t=secret';
   expect(await openInOrca({ url, worktree: 'current', port: 5100 })).toEqual({ browserPageId: 'page-1', reused: false });
-  expect(await f.calls()).toContainEqual(['tab', 'create', '--url', 'http://127.0.0.1:5100/open;$(touch%20bad)?t=REDACTED', '--worktree', 'current', '--json']);
+  expect(await f.calls()).toContainEqual(['tab', 'create', '--url', 'about:blank', '--worktree', 'current', '--json']);
+  expect(await f.calls()).toContainEqual(['goto', '--page', 'page-1', '--url', 'http://127.0.0.1:5100/open;$(touch%20bad)?t=REDACTED', '--worktree', 'current', '--json']);
 });
 it('reuses only a matching loopback port tab and navigates by stable page id', async () => {
   const f = await setup('reuse'); const url = 'http://127.0.0.1:5100/open?t=secret';
   expect(await openInOrca({ url, worktree: 'current', port: 5100 })).toEqual({ browserPageId: 'page-1', reused: true });
   expect(await f.calls()).toContainEqual(['goto', '--page', 'page-1', '--url', 'http://127.0.0.1:5100/open?t=REDACTED', '--worktree', 'current', '--json']);
+  expect((await f.calls()).filter(call => call[0] === 'goto' && !call.includes('--help'))).toHaveLength(1);
 });
 it('preserves a tab when token redemption times out', async () => {
   const f = await setup('timeout');
@@ -39,7 +41,7 @@ it('preserves a tab when token redemption times out', async () => {
 it.each(['current-fails', 'wrong-current', 'list-current-fails'])('retries the explicit local project path when current selection is unusable (%s)', async mode => {
   const f = await setup(mode);
   await openInOrca({ url: 'http://127.0.0.1:5100/open?t=secret', worktree: f.project, port: 5100 });
-  expect(await f.calls()).toContainEqual(['tab', 'create', '--url', 'http://127.0.0.1:5100/open?t=REDACTED', '--worktree', `path:${f.project}`, '--json']);
+  expect(await f.calls()).toContainEqual(['goto', '--page', 'page-1', '--url', 'http://127.0.0.1:5100/open?t=REDACTED', '--worktree', `path:${f.project}`, '--json']);
 });
 it('rejects a remote worktree before exposing a localhost token', async () => {
   const f = await setup('remote');
@@ -138,7 +140,7 @@ it('never closes a recorded page after it navigates away from the project server
 it('opens a nested local project in its enclosing current Orca worktree', async () => {
   const f = await setup('nested-project');
   await openInOrca({ url: 'http://127.0.0.1:5100/open?t=secret', worktree: f.project, port: 5100 });
-  expect(await f.calls()).toContainEqual(['tab', 'create', '--url', 'http://127.0.0.1:5100/open?t=REDACTED', '--worktree', 'current', '--json']);
+  expect(await f.calls()).toContainEqual(['tab', 'create', '--url', 'about:blank', '--worktree', 'current', '--json']);
 });
 
 it.each(['create', 'reuse', 'timeout'])('never persists a real one-time credential in fake artifacts (%s)', async mode => {
@@ -162,4 +164,26 @@ it.each(['create', 'reuse', 'timeout'])('never persists a real one-time credenti
     expect((await stat(f.log + '.state')).mode & 0o777).toBe(0o600);
     if (mode !== 'timeout') expect(JSON.parse(await readFile(f.log + '.state', 'utf8')).redemption).toEqual({ status: 303, replayStatus: 401 });
   } finally { await stopServer(f.context); }
+});
+
+it('opens with blank creation and one explicit navigation despite duplicate create navigation', async () => {
+  const f = await setup(); vi.stubEnv('FAKE_ORCA_REDEEM', '1'); await f.cli(['init']);
+  const taskId = (await f.cli(['task', 'create'], { schemaVersion: 1, name: 'Lazy browser' })).envelope.data.taskId;
+  const runtime = await startServer(f.context);
+  try {
+    const response = await internalRequest(f.context, '/internal/open', { taskId });
+    const { url } = await response.json() as { url: string };
+    expect(await openInOrca({ url, worktree: f.project, port: runtime.port, timeoutMs: 100 })).toEqual({ browserPageId: 'page-1', reused: false });
+    const navigation = (await f.calls()).filter(call => call.includes('--url'));
+    expect(navigation).toEqual([
+      ['tab', 'create', '--url', 'about:blank', '--worktree', 'current', '--json'],
+      ['goto', '--page', 'page-1', '--url', `http://127.0.0.1:${runtime.port}/open?t=REDACTED`, '--worktree', 'current', '--json'],
+    ]);
+    expect(JSON.parse(await readFile(f.log + '.state', 'utf8')).redemption).toEqual({ status: 303, replayStatus: 401 });
+  } finally { await stopServer(f.context); }
+});
+it('does not retry a token-bearing navigation after Orca reports a navigation error', async () => {
+  const f = await setup('goto-fails');
+  await expect(openInOrca({ url: 'http://127.0.0.1:5100/open?t=secret', worktree: f.project, port: 5100, timeoutMs: 100 })).rejects.toMatchObject({ code: 'OPEN_FAILED' });
+  expect((await f.calls()).filter(call => call[0] === 'goto' && !call.includes('--help'))).toHaveLength(1);
 });

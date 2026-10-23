@@ -87,7 +87,8 @@ async function worktreeClient(projectRoot: string) {
   return async <T>(command: string, args: string[], options: { timeoutMs?: number } = {}): Promise<T> => {
     try { return await orcaJson<T>(command, [...args, '--worktree', selector], options); }
     catch (error) {
-      if (selector !== 'current' || projectRoot === 'current' || !(error instanceof OrcaHostError) || error.code !== 'OPEN_FAILED') throw error;
+      // A failed navigation may already have redeemed its one-time token.
+      if (command === 'goto' || selector !== 'current' || projectRoot === 'current' || !(error instanceof OrcaHostError) || error.code !== 'OPEN_FAILED') throw error;
       selector = await explicitWorktree(projectRoot);
       return orcaJson<T>(command, [...args, '--worktree', selector], options);
     }
@@ -106,12 +107,12 @@ export async function openInOrca(input: { url: string; worktree: string; port: n
   let browserPageId: string;
   if (match) {
     browserPageId = match.browserPageId;
-    await request('goto', ['--page', browserPageId, '--url', input.url]);
   } else {
-    const created = await request<{ browserPageId?: unknown }>('tab create', ['--url', input.url]);
+    const created = await request<{ browserPageId?: unknown }>('tab create', ['--url', 'about:blank']);
     if (typeof created?.browserPageId !== 'string' || created.browserPageId.length === 0) throw new OrcaHostError('OPEN_FAILED');
     browserPageId = created.browserPageId;
   }
+  await request('goto', ['--page', browserPageId, '--url', input.url]);
   const deadline = Date.now() + (input.timeoutMs ?? 15_000);
   while (Date.now() < deadline) {
     const shown = await request<{ tab?: unknown }>('tab show', ['--page', browserPageId], { timeoutMs: deadline - Date.now() });

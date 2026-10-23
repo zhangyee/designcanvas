@@ -5,7 +5,7 @@ const args = process.argv.slice(2);
 const log = process.env.FAKE_ORCA_LOG;
 const mode = process.env.FAKE_ORCA_MODE ?? 'create';
 // Navigation credentials belong only to the child process memory/pipe.
-const redactUrl = value => { const url = new URL(value); url.username = ''; url.password = ''; url.search = '?t=REDACTED'; url.hash = ''; return url.href; };
+const redactUrl = value => { const url = new URL(value); if (!url.search && !url.hash && !url.username && !url.password) return url.href; url.username = ''; url.password = ''; url.search = '?t=REDACTED'; url.hash = ''; return url.href; };
 if (log) appendFileSync(log, JSON.stringify(args.map((arg, index) => args[index - 1] === '--url' ? redactUrl(arg) : arg)) + '\n', { mode: 0o600 });
 const flag = name => args[args.indexOf(name) + 1];
 const emit = result => { process.stdout.write(JSON.stringify({ ok: true, result })); };
@@ -26,8 +26,28 @@ else if (args[0] === 'tab' && args[1] === 'list') emit({ tabs: [
   { index: 0, browserPageId: 'unrelated-page', title: 'Unrelated', url: 'http://127.0.0.1:1/studio', active: false, worktreeId: 'worktree-1' },
   ...(tabUrl() || mode === 'reuse' ? [{ index: 1, browserPageId: 'page-1', title: 'DesignCanvas', url: tabUrl() ?? 'http://127.0.0.1:5100/studio', active: true, worktreeId: 'worktree-1' }] : []),
 ] });
-else if ((args[0] === 'tab' && args[1] === 'create') || args[0] === 'goto') {
-  if (mode === 'failed') { fail('browser_navigation_failed'); }
+else if (args[0] === 'tab' && args[1] === 'create') {
+  if (mode === 'failed') fail('browser_navigation_failed');
+  else {
+    const url = flag('--url');
+    if (url === 'about:blank') state = { url };
+    else {
+      state = { pendingOpen: true, origin: new URL(url).origin };
+      // Installed Orca create navigates /open -> /studio -> /open again.
+      // Reproduce that actual server/auth behavior without persisting the URL.
+      if (process.env.FAKE_ORCA_REDEEM === '1') {
+        const first = await fetch(url, { redirect: 'manual' });
+        const cookie = first.headers.get('set-cookie')?.split(';')[0];
+        const studio = await fetch(new URL(first.headers.get('location'), url), { headers: { cookie }, redirect: 'manual' });
+        const repeated = await fetch(url, { redirect: 'manual' });
+        state.createNavigation = { redemptionStatus: first.status, studioStatus: studio.status, revisitStatus: repeated.status };
+      }
+    }
+    writeState(); emit({ browserPageId: 'page-1' });
+  }
+}
+else if (args[0] === 'goto') {
+  if (mode === 'failed' || mode === 'goto-fails') { fail('browser_navigation_failed'); }
   else {
     const url = flag('--url');
     if (mode !== 'timeout' && process.env.FAKE_ORCA_REDEEM === '1') {
