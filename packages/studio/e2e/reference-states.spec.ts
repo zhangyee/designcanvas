@@ -136,3 +136,26 @@ test('real resize fits the latest canonical dimensions without refitting an exte
   await expect.poll(async () => { const box = (await card.boundingBox())!; return box.x + box.width; }).toBeLessThanOrEqual(681);
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(2); await expect(page.locator('.gjs-editor')).toHaveCount(1);
 });
+
+for (const kind of ['tall stack', 'long wrapped text'] as const) test(`initial overview and Fit all include every actual note bound for ${kind}`, async ({ page, design }) => {
+  await page.setViewportSize({ width: 1097, height: 850 });
+  const assumptions = kind === 'tall stack' ? Array.from({ length: 20 }, (_, index) => `Assumption ${index + 1}`) : [0, 1].map(index => `Wrapped assumption ${index + 1}: ${'Local editorial copy with deliberately long wrapping content. '.repeat(30)}`);
+  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'brief.set', brief: { ...confirmedBrief, contentAssumptions: assumptions } }] });
+  await design.open({ properties: false, view: 'initial' });
+  const notes = page.getByRole('note'); await expect(notes).toHaveCount(assumptions.length);
+  expect(await page.locator('.dc-brief-notes').evaluate(element => element.scrollHeight)).toBeGreaterThan(600);
+  const visibleScene = async () => {
+    for (const item of [...await page.locator('.dc-card').all(), ...await notes.all()]) {
+      const box = (await item.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(16); expect(box.x + box.width).toBeLessThanOrEqual(1081);
+      expect(box.y).toBeGreaterThan(100); expect(box.y + box.height).toBeLessThanOrEqual(834);
+    }
+  };
+  await visibleScene();
+  const zoom = page.getByRole('spinbutton', { name: 'Canvas zoom percent', exact: true }); await zoom.fill('90'); await zoom.press('Enter');
+  await page.getByRole('button', { name: 'Fit all', exact: true }).click(); await visibleScene();
+  const before = await page.locator('.canvas-world').getAttribute('style');
+  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 2, operations: [{ type: 'brief.set', brief: { ...confirmedBrief, contentAssumptions: [...assumptions, 'A later assumption must not refit the chosen view.'] } }] });
+  await expect(notes).toHaveCount(assumptions.length + 1); await expect(page.locator('.canvas-world')).toHaveAttribute('style', before!);
+  expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(3);
+});

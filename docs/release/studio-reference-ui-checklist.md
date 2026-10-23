@@ -9,13 +9,14 @@ Task 3 evidence is recorded in the ignored `.superpowers/sdd/2026-10-23-studio-r
 | Gate | Result |
 | --- | --- |
 | Typecheck | Passed |
-| Full unit suite | 523 passed in63 files |
+| Full unit suite | Baseline523 passed in63 files; note-bounds follow-up Studio69/69 |
 | Build | Passed |
-| Full browser suite | 197 passed |
+| Full browser suite | Baseline197 passed; note-bounds follow-up reference13/13 |
 | License audit | Passed |
 | CLI package dry run | 57 files |
 | Reference-cache exclusion | 0 cache files,0 runtime references |
 
+- The note-bounds follow-up measures every rendered, wrapped and rotated note in world coordinates. Initial overview and Fit all cover20-note stacks and long content; later canonical changes preserve the chosen view. No note quota or omission was added.
 - Reference browser coverage: initial mixed-size overview fits once; chrome/title/header/note composition; screen-sized headers at34%/90%; focused board fits beside the300px dock; native select arrows preserve focus target; notes refresh from real brief transactions and disappear when assumptions are removed.
 - States: unconfirmed empty task offers one centered Review brief action; the dialog reads existing data and never confirms or generates; generation stays disabled. Offline status remains readable. Future-schema Versions mutation buttons are disabled and canonical/projection bytes stay unchanged.
 - Existing editing, prototype, export, annotation geometry, transaction conflict/recovery, quotas and packaging suites remain required.
@@ -38,6 +39,7 @@ For real Orca opening, keep the demo under the current tracked Orca worktree (as
 ## Human / platform gates
 
 - Real Orca screenshots and side-by-side comparisons with grok1/2/3: **pending controller verification**. Automated screenshots are intermediate behavior-fixture evidence, not a claim of pixel identity.
+- Minor follow-up tracked for final review: contain brief-dialog keyboard focus and restore its invoker; inherited build/expected-negative diagnostic noise remains deferred.
 - Real active-conversation IAB annotation lifecycle: remains a separate release gate; synthetic adapter coverage does not establish it.
 - Real Claude session: unavailable in this environment (`loggedIn=false`, `authMethod=none`, controller observation); no authentication attempt was made by this task.
 - Intel hardware run and final native/Orca migration tasks remain outside this UI pass. Existing native contract tests do not substitute for hardware acceptance.

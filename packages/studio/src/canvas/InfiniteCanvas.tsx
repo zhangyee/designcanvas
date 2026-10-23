@@ -32,12 +32,25 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
   const layoutsRef = useRef(layouts); layoutsRef.current = layouts;
   const selected = selectedArtboardId ?? state.active?.id;
   const initiallyFitted = useRef(false);
+  const notes = useRef<HTMLDivElement>(null);
+  const noteOrigin = layouts.length ? { x: Math.max(...layouts.map(board => board.x + board.width)) + 32, y: Math.min(...layouts.map(board => board.y)) } : undefined;
   const fit = (all: boolean) => {
     const candidates = all ? layouts : layouts.filter(board => board.id === selected);
     if (!host.current || !candidates.length) return;
-    const x = Math.min(...candidates.map(board => board.x)); const y = Math.min(...candidates.map(board => board.y));
-    const notesWidth = all && state.brief?.contentAssumptions.length ? 214 : 0;
-    const bounds = { x, y, width: Math.max(...candidates.map(board => board.x + board.width)) - x + notesWidth, height: Math.max(...candidates.map(board => board.y + board.height)) - y };
+    const scene: CanvasBounds[] = [...candidates];
+    if (all && notes.current && noteOrigin) {
+      const anchor = notes.current.getBoundingClientRect();
+      // Wrapping, stack height and rotation determine the actual note extents.
+      // Undo only the current world scale; never estimate or omit assumptions.
+      for (const note of notes.current.querySelectorAll<HTMLElement>('.dc-postit')) {
+        const rect = note.getBoundingClientRect();
+        scene.push({ x: noteOrigin.x + (rect.x - anchor.x) / view.zoom, y: noteOrigin.y + (rect.y - anchor.y) / view.zoom, width: rect.width / view.zoom, height: rect.height / view.zoom });
+      }
+    }
+    const bounds = scene.reduce<CanvasBounds>((bounds, item) => {
+      const x = Math.min(bounds.x, item.x); const y = Math.min(bounds.y, item.y);
+      return { x, y, width: Math.max(bounds.x + bounds.width, item.x + item.width) - x, height: Math.max(bounds.y + bounds.height, item.y + item.height) - y };
+    }, scene[0]!);
     // Keep screen-sized section/header and notes clear of floating chrome.
     const fitted = fitBounds(bounds, { width: host.current.clientWidth, height: Math.max(1, host.current.clientHeight - 216) }, 32);
     setView({ ...fitted, y: fitted.y + 216 });
@@ -139,7 +152,7 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
             {state.active?.id === board.id ? <ArtboardEditor document={state.active} store={store} selected={state.selected} /> : <VirtualArtboard document={document} name={board.name} width={layout.width} height={layout.height} url={`${store.client.projectionUrl(board.id)}?revision=${state.projectionVersions[board.id] ?? 0}`} activate={() => select(board.id)} />}
           </ArtboardFrame>;
         })}
-        {!focus && layouts.length > 0 && <div className="dc-notes-anchor" style={{ left: Math.max(...layouts.map(board => board.x + board.width)) + 32, top: Math.min(...layouts.map(board => board.y)) }}><BriefNotes assumptions={state.brief?.contentAssumptions ?? []} /></div>}
+        {!focus && noteOrigin && <div ref={notes} className="dc-notes-anchor" style={{ left: noteOrigin.x, top: noteOrigin.y }}><BriefNotes assumptions={state.brief?.contentAssumptions ?? []} /></div>}
         {guides.map(guide => <div key={guide.axis} data-testid="artboard-snap-guide" aria-hidden="true" style={{ position: 'absolute', pointerEvents: 'none', background: '#e348a0', zIndex: 5, ...(guide.axis === 'x' ? { left: guide.position, top: -1000, width: 1 / view.zoom, height: 4000 } : { top: guide.position, left: -1000, height: 1 / view.zoom, width: 4000 }) }} />)}
       </div>
     </div>
