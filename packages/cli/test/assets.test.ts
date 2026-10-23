@@ -7,6 +7,7 @@ import { resolve } from 'node:path';
 import { expect, it } from 'vitest';
 import { collectGarbage, getObject, openProject, openTask } from '@designcanvas/core';
 import { startServer, stopServer } from '../../server/src/index.js';
+import { internalRequest } from '../src/server-client.js';
 import { fixture } from './cli-fixture.js';
 import { assetOperation, paddedPng, png, webpAlphaVp8, webpAlphaVp8l, webpAnimation, webpUnknownTail, webpVp8, webpVp8l, woffFont } from '../../../test/fixtures/assets.js';
 
@@ -25,7 +26,7 @@ it('imports real PNG and font bytes through the offline/online CLI and serves on
     const fontBytes = await woffFont(); const font = createHash('sha256').update(fontBytes).digest('hex');
     const importedFont = await f.cli(['transaction', 'apply'], { schemaVersion: 1, taskId, baseTaskRevision: 1, operations: [assetOperation(fontBytes, 'font/woff')] });
     expect(importedFont.envelope, importedFont.stdout).toMatchObject({ ok: true, data: { revision: 2, importedAssets: [{ object: font, mediaType: 'font/woff', byteLength: fontBytes.length }] } });
-    const open = await f.cli(['open'], { schemaVersion: 1, taskId }); const url = new URL(open.envelope.data.url);
+    const opening = await internalRequest(project, '/internal/open', { taskId }); const url = new URL((await opening.json() as { url: string }).url);
     const response = await fetch(url, { redirect: 'manual' }); const cookie = response.headers.get('set-cookie')!.split(';')[0]!;
     expect((await fetch(url.origin + '/assets/' + image, { headers: { cookie } })).status).toBe(400);
     const variant = await f.cli(['variant', 'create'], { schemaVersion: 1, taskId, baseTaskRevision: 2 });

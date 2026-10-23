@@ -30,7 +30,7 @@ export async function execute(command: string, input: unknown, root: string): Pr
 }
 export async function ensureServer(project: ProjectContext): Promise<RuntimeDescriptor> {
   const existing = await getRuntime(project); if (existing) return existing;
-  const child = spawn(process.execPath, [process.argv[1]!, '__serve', project.root], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: project.runtimeRoot } });
+  const child = spawn(process.execPath, [process.argv[1]!, '__serve', project.root], { shell: false, detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: project.runtimeRoot } });
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => { child.disconnect(); reject(new DesignCanvasError('SERVER_START_TIMEOUT', 'Local service did not start in time')); }, 10_000);
     child.once('error', error => { clearTimeout(timer); reject(error); });

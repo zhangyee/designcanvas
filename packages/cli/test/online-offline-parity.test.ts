@@ -1,11 +1,11 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { executeOffline } from '../src/offline-client.js';
 import { executeOnline } from '../src/server-client.js';
 import { toEnvelope } from '../src/envelope.js';
 import { service } from '../../server/test/fixture.js';
 import { brief, fixture } from './cli-fixture.js';
 import { cp, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { readTask } from '@designcanvas/core';
 function normalize(value: unknown): unknown {
@@ -51,15 +51,18 @@ it('produces matching successful writes and manifests from identical canonical s
   const input = { ...task, artboardId: s.artboard.id };
   expect(await executeOnline(s.project, 'context', input)).toEqual(await executeOffline('context', input, s.project.root));
 });
-it('open --json spawns a reusable daemon, returns a one-use IAB URL and stop ends it', async () => {
-  const { cli } = await fixture(); await cli(['init']);
+it('open --json spawns a reusable daemon in Orca and stop ends it', async () => {
+  const { cli, root } = await fixture();
+  vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs'));
+  vi.stubEnv('FAKE_ORCA_LOG', join(root, 'orca.jsonl')); vi.stubEnv('FAKE_ORCA_MODE', 'create'); vi.stubEnv('FAKE_ORCA_REDEEM', '1');
+  await cli(['init']);
   const taskId = (await cli(['task', 'create'], { schemaVersion: 1, name: 'Open' })).envelope.data.taskId;
   try {
     const opened = await cli(['open'], { schemaVersion: 1, taskId }); expect(opened.exitCode).toBe(0); expect(opened.stderr).toBe('');
-    const url = opened.envelope.data.url; expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/open\?t=/);
-    expect((await fetch(url, { redirect: 'manual' })).status).toBe(303);
+    expect(opened.envelope.data).toMatchObject({ schemaVersion: 1, taskId, browserPageId: 'page-1', port: expect.any(Number), reused: false });
+    expect(opened.stdout).not.toContain('/open?t=');
     expect((await cli(['status'])).envelope.data.running).toBe(true);
     expect((await cli(['task', 'show'], { schemaVersion: 1, taskId })).envelope.data.name).toBe('Open');
-  } finally { expect((await cli(['stop'])).exitCode).toBe(0); }
+  } finally { try { expect((await cli(['stop'])).exitCode).toBe(0); } finally { vi.unstubAllEnvs(); } }
   expect((await cli(['status'])).envelope.data.running).toBe(false);
 });

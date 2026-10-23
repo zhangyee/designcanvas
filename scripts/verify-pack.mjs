@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rename, rm, writeFile, lstat } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rename, rm, writeFile, lstat, cp, realpath } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -49,7 +49,9 @@ async function verify() {
     for (const architecture of architectures) assert(/minos 14\.0(?:\s|$)/.test(run('otool', ['-arch', architecture, '-l', helper]).stdout), 'PACK_DEPLOYMENT_TARGET_INVALID');
     const installation = join(temporary, 'install'); const project = join(temporary, 'project'); const runtime = join(temporary, 'runtime'); await Promise.all([mkdir(installation), mkdir(project), mkdir(runtime)]);
     run('npm', ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false', tarball], { cwd: installation });
-    const installed = join(installation, 'node_modules/designcanvas-cli'); const bin = join(installed, 'dist/bin.js'); const env = { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: runtime }; delete env.DESIGNCANVAS_DEV_ASSETS; delete env.NODE_OPTIONS;
+    const fakeOrca = join(temporary, 'fake-orca.mjs'); const orcaLog = join(temporary, 'orca.jsonl');
+    await cp(join(root, 'packages/cli/test/fixtures/fake-orca.mjs'), fakeOrca);
+    const installed = join(installation, 'node_modules/designcanvas-cli'); const bin = join(installed, 'dist/bin.js'); const env = { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: runtime, ORCA_CLI_COMMAND: fakeOrca, FAKE_ORCA_LOG: orcaLog, FAKE_ORCA_MODE: 'create', FAKE_ORCA_REDEEM: '1', FAKE_ORCA_PROJECT: await realpath(project) }; delete env.DESIGNCANVAS_DEV_ASSETS; delete env.NODE_OPTIONS;
     cli = (words, input, expected = 0) => {
       const result = spawnSync(process.execPath, [bin, ...words, '--json', '--input', '-'], { cwd: project, env, input: JSON.stringify(input ?? { schemaVersion: 1 }), encoding: 'utf8', timeout: 60000, maxBuffer: 2 * 1024 * 1024 });
       assert(result.status === expected, 'PACK_SMOKE_FAILED: ' + words.join(' ')); let value; try { value = JSON.parse(result.stdout); } catch { throw new Error('PACK_SMOKE_NOT_MACHINE_CLEAN'); }
@@ -66,9 +68,13 @@ async function verify() {
     const asset = cli(['transaction', 'apply'], { schemaVersion: 1, taskId, baseTaskRevision: 0, operations: [{ type: 'asset.import', encoding: 'base64', mediaType: 'image/png', data: png.toString('base64') }] }).value.data.importedAssets[0].object;
     const variant = cli(['variant', 'create'], { schemaVersion: 1, taskId, baseTaskRevision: 1 }).value.data.id;
     const board = cli(['artboard', 'create'], { schemaVersion: 1, taskId, baseTaskRevision: 2, variantId: variant, artboards: [{ name: 'Smoke', semanticSlot: 'smoke', width: 80, height: 60, html: '<main><img width="10" height="10" src="/assets/' + asset + '"><p>Pack</p></main>' }] }).value.data.results[0].data.artboardId;
-    opened = true; const opening = cli(['open'], { schemaVersion: 1, taskId }); smoke.open = opening.status; const url = new URL(opening.value.data.url); assert(url.hostname === '127.0.0.1', 'PACK_NOT_LOOPBACK');
-    const redeemed = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(5000) }); assert(redeemed.status === 303 && (await fetch(url, { redirect: 'manual' })).status === 401, 'PACK_OPEN_TOKEN_INVALID'); const cookie = redeemed.headers.get('set-cookie')?.split(';')[0]; assert(cookie, 'PACK_NO_SESSION');
-    const studio = await fetch(url.origin + redeemed.headers.get('location'), { headers: { cookie } }); const html = await studio.text(); assert(studio.status === 200, 'PACK_STUDIO_UNAVAILABLE');
+    opened = true; const opening = cli(['open'], { schemaVersion: 1, taskId }); smoke.open = opening.status;
+    assert(opening.value.data.browserPageId === 'page-1' && Number.isInteger(opening.value.data.port) && !JSON.stringify(opening.value).includes('/open?t='), 'PACK_OPEN_CONTRACT_INVALID');
+    const browser = JSON.parse(await readFile(orcaLog + '.state', 'utf8')); const url = new URL(browser.url); const cookie = browser.cookie;
+    assert(url.hostname === '127.0.0.1' && url.port === String(opening.value.data.port), 'PACK_NOT_LOOPBACK'); assert(cookie, 'PACK_NO_SESSION');
+    const navigation = (await readFile(orcaLog, 'utf8')).trim().split('\n').map(line => JSON.parse(line)).find(args => args.includes('--url'));
+    assert(navigation && (await fetch(navigation[navigation.indexOf('--url') + 1], { redirect: 'manual', signal: AbortSignal.timeout(5000) })).status === 401, 'PACK_OPEN_TOKEN_INVALID');
+    const studio = await fetch(url, { headers: { cookie } }); const html = await studio.text(); assert(studio.status === 200, 'PACK_STUDIO_UNAVAILABLE');
     const script = html.match(/src="(\/studio-assets\/assets\/[A-Za-z0-9_-]+\.js)"/)?.[1]; assert(script && (await fetch(url.origin + script, { headers: { cookie } })).status === 200, 'PACK_STUDIO_SCRIPT_UNAVAILABLE');
     const response = await fetch(url.origin + '/assets/' + asset, { headers: { cookie } }); assert(response.status === 200 && createHash('sha256').update(Buffer.from(await response.arrayBuffer())).digest('hex') === asset, 'PACK_LOCAL_ASSET_UNAVAILABLE');
     const studioIndex = join(installed, 'dist/studio/index.html'); await rename(studioIndex, studioIndex + '.hidden'); try { assert((await fetch(url.origin + '/studio?taskId=' + taskId, { headers: { cookie } })).status === 400, 'PACK_SOURCE_FALLBACK'); } finally { await rename(studioIndex + '.hidden', studioIndex); }
