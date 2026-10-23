@@ -17,13 +17,7 @@ export function FocusOverlay({ store, state, focusedId, onFocus, onClose, onRoot
   const section = sections.find(section => section.boards.some(board => board.id === focusedId));
   const active = state.artboards[focusedId]; const peers = section?.boards ?? []; const index = peers.findIndex(board => board.id === focusedId);
   const version = `${focusedId}:${active?.artboardRevision}:${active?.taskRevision}:${state.projectionVersions[focusedId] ?? 0}`;
-  const revision = state.manifest?.taskRevision ?? 0;
-  const [failedRevision, setFailedRevision] = useState<number | undefined>(() => state.error ? revision : undefined);
-  // Refresh errors can outlive a successful later snapshot in StudioStore.
-  // Keep the failed snapshot closed even if the connection reopens; only a
-  // newer canonical revision (or cleared error) releases the passive preview.
-  useLayoutEffect(() => { if (!state.error) setFailedRevision(undefined); else if (state.status === 'offline') setFailedRevision(revision); }, [state.error, state.status, revision]);
-  const unavailable = !!state.error && (state.status === 'offline' || (failedRevision !== undefined && revision <= failedRevision));
+  const unavailable = state.refreshFailed === true;
   useLayoutEffect(() => { if (state.pending || unavailable) setLoaded(''); }, [state.pending, unavailable]);
   const ready = !!active && loaded === version && !state.pending && !unavailable;
   useEffect(() => { if (!section) { const first = sections[0]?.boards[0]; if (first) onFocus(first.id); else onClose(); } }, [state.manifest, focusedId]);

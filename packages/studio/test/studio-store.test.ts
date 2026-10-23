@@ -44,3 +44,25 @@ it('blocks gestures while an SSE revision is loading so old state cannot use a n
   await vi.waitFor(() => expect(store.state.active!.name).toBe('Remote name'));
   expect(store.state.pending).toBe(false);
 });
+it('keeps refresh failure separate from connection and historical errors until canonical refresh succeeds', async () => {
+  let document = board(); let revision = 1; let rejectContext = false; let gate: Promise<void> | undefined; let release = () => {};
+  const client = createStudioClient(async url => {
+    if (String(url).endsWith('/manifest') && gate) await gate;
+    if (String(url) === '/commands' && rejectContext) return new Response(JSON.stringify({ error: { message: 'Refresh unavailable' } }), { status: 503 });
+    const value = url === '/session' ? { taskId: 'task', csrf: 'csrf' } : String(url).endsWith('/manifest') ? { schemaVersion: 1, taskId: 'task', taskRevision: revision, name: 'Task', variants: [{ id: 'variant', number: 1, name: 'Variant', artboards: [{ id: document.id, name: document.name, object: String(revision) }] }] } : { ok: true, data: { artboard: document } };
+    return new Response(JSON.stringify(value));
+  });
+  const store = new StudioStore(client); await store.load();
+  revision = 2; document = { ...document, name: 'Recovered', taskRevision: 2 }; rejectContext = true;
+  store.receive({ revision, changedArtboards: [document.id] }); await vi.waitFor(() => expect(store.state.pending).toBe(false));
+  expect(store.state.refreshFailed).toBe(true); expect(store.state.active!.name).toBe('Page');
+  store.connection('saved'); expect(store.state.status).toBe('saved'); expect(store.state.refreshFailed).toBe(true);
+  // A failed retry of the very same event must remain unavailable.
+  await store.reconnect(); await vi.waitFor(() => expect(store.state.pending).toBe(false)); expect(store.state.refreshFailed).toBe(true);
+  rejectContext = false; gate = new Promise<void>(resolve => { release = resolve; });
+  const reconnect = store.reconnect(); expect(store.state.refreshFailed).toBe(true); release(); await reconnect;
+  await vi.waitFor(() => expect(store.state.active!.name).toBe('Recovered'));
+  expect(store.state.refreshFailed).toBe(false); expect(store.state.artboards[document.id]!.taskRevision).toBe(2); expect(store.state.error).toBe('Refresh unavailable');
+  store.connection('offline'); expect(store.state.refreshFailed).toBe(false); store.connection('saved'); expect(store.state.refreshFailed).toBe(false);
+  await store.reconnect(); expect(store.state.refreshFailed).toBe(false);
+});

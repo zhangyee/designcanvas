@@ -5,6 +5,8 @@ import { TransactionQueue } from '../sync/transaction-queue.js';
 import type { RevisionEvent, SaveStatus } from '../sync/transaction-queue.js';
 export interface StudioState {
   manifest?: TaskReadView; active?: ArtboardDocumentV1 | undefined; selected: string[]; status: SaveStatus;
+  /** Canonical refresh outcome; transport status and diagnostic text are independent. */
+  refreshFailed?: boolean;
   error?: string | undefined; pending: boolean; projectionVersions: Record<string, number>; canUndo: boolean; canRedo: boolean;
   artboards: Record<string, ArtboardDocumentV1>;
   briefConfirmed: boolean;
@@ -26,7 +28,7 @@ export class StudioStore {
   private update(change: Partial<StudioState>) { this.state = { ...this.state, ...change }; for (const listener of this.listeners) listener(); }
   private schedule(event: RevisionEvent, manifest?: TaskReadView) {
     this.refreshes++; this.update({ pending: true });
-    this.updates = this.updates.then(() => this.refresh(event, manifest)).catch(error => { this.update({ status: 'offline' }); this.fail(error); }).finally(() => { this.refreshes--; if (!this.refreshes && !this.queue?.pending) this.update({ pending: false }); });
+    this.updates = this.updates.then(() => this.refresh(event, manifest)).catch(error => { this.update({ status: 'offline', refreshFailed: true }); this.fail(error); }).finally(() => { this.refreshes--; if (!this.refreshes && !this.queue?.pending) this.update({ pending: false }); });
   }
   async load() {
     try {
@@ -40,7 +42,7 @@ export class StudioStore {
       });
       const documents = await Promise.all(manifest.variants.flatMap(variant => variant.artboards).map(board => this.client.artboard(board.id)));
       const brief = manifest.briefObject ? await this.client.command<BriefV1 | null>('brief show', {}) : null;
-      this.update({ manifest, projectHash: session.projectHash, brief: brief ?? undefined, briefConfirmed: brief?.confirmed === true, artboards: Object.fromEntries(documents.map(document => [document.id, document])) }); const first = manifest.variants.flatMap(variant => variant.artboards)[0]; if (first) await this.activate(first.id);
+      this.update({ manifest, refreshFailed: false, projectHash: session.projectHash, brief: brief ?? undefined, briefConfirmed: brief?.confirmed === true, artboards: Object.fromEntries(documents.map(document => [document.id, document])) }); const first = manifest.variants.flatMap(variant => variant.artboards)[0]; if (first) await this.activate(first.id);
     } catch (error) { this.fail(error); }
   }
   async activate(id: string) {
@@ -138,7 +140,7 @@ export class StudioStore {
     const variant = manifest.variants.find(item => item.id === this.state.activeVariantId) ?? manifest.variants[0];
     if (!active) { const first = variant?.artboards[0]; if (first) active = await this.client.artboard(first.id); }
     const available = new Set(active?.nodes.map(node => node.id));
-    this.update({ manifest, active, activeVariantId: variant?.id, brief, briefConfirmed, artboards: documents, projectionVersions: versions, status: this.state.status === 'offline' ? 'saved' : this.state.status, selected: this.state.selected.filter(id => available.has(id)), canUndo: !!this.history.length, canRedo: !!this.future.length });
+    this.update({ manifest, refreshFailed: false, active, activeVariantId: variant?.id, brief, briefConfirmed, artboards: documents, projectionVersions: versions, status: this.state.status === 'offline' ? 'saved' : this.state.status, selected: this.state.selected.filter(id => available.has(id)), canUndo: !!this.history.length, canRedo: !!this.future.length });
   }
   async undo() {
     const entry = this.history.at(-1); if (!entry || this.state.pending) return;
