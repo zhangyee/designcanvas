@@ -9,8 +9,8 @@ test('compact overview has quiet selection, working hand tool and reachable view
     const left = await page.locator('.studio-title-capsule').boundingBox(); const right = await page.locator('.canvas-tools').boundingBox();
     expect(left!.height).toBeLessThanOrEqual(32); expect(right!.height).toBeLessThanOrEqual(32); expect(left!.x + left!.width).toBeLessThan(right!.x);
   }
-  await page.getByRole('button', { name: 'View options' }).click(); await expect(page.getByRole('button', { name: 'Fit all', exact: true })).toBeVisible(); await page.keyboard.press('Escape');
-  await expect(page.getByRole('button', { name: 'View options' })).toBeFocused();
+  await page.getByRole('button', { name: /^Zoom: \d+%$/ }).click(); await expect(page.getByRole('button', { name: 'Fit all', exact: true })).toBeVisible(); await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: /^Zoom: \d+%$/ })).toBeFocused();
   await page.getByRole('button', { name: 'Hand', exact: true }).click();
   for (const card of await page.locator('.dc-card').all()) {
     const box = await card.boundingBox(); const before = await page.locator('.canvas-world').getAttribute('style');
@@ -70,7 +70,7 @@ test('Hand preserves selected layer while panning active and passive boards and 
 });
 test('whole zoom readout opens source radio presets and numeric entry inside the popover', async ({ page, design }) => {
   await design.open({ properties: false, view: 'initial' });
-  const zoom = page.getByRole('button', { name: 'View options', exact: true });
+  const zoom = page.getByRole('button', { name: /^Zoom: \d+%$/ });
   await expect(zoom).toHaveText(/\d+%/); await expect(page.getByRole('spinbutton', { name: 'Canvas zoom percent' })).toHaveCount(0);
   await zoom.click(); await page.getByRole('radio', { name: '75%', exact: true }).click(); await expect(zoom).toHaveText('75%');
   await expect(page.getByRole('radio', { name: '75%', exact: true })).toHaveAttribute('aria-checked', 'true');
@@ -86,7 +86,7 @@ test('source headers keep SVG dimensions, hide tiny labels and render overview a
   await expect(page.locator('.dc-selection')).toHaveCount(0);
   for (const grip of await page.locator('.dc-grip svg').all()) { await expect(grip).toHaveAttribute('width', '9'); await expect(grip).toHaveAttribute('height', '13'); await expect(grip.locator('circle')).toHaveCount(6); }
   await page.locator('.canvas-viewport').click({ position: { x: 10, y: 100 } });
-  await expect(page.getByRole('button', { name: 'View options', exact: true })).not.toBeFocused();
+  await expect(page.getByRole('button', { name: /^Zoom: \d+%$/ })).not.toBeFocused();
   await page.screenshot({ path: '.superpowers/sdd/2026-10-23-studio-source-parity/task-2-overview-34.png' });
   await page.locator('.canvas-artboard').nth(1).locator('.dc-card').click({ position: { x: 100, y: 100 } });
   await viewOptions(page); await page.getByLabel('Canvas theme', { exact: true }).selectOption('light'); await page.getByRole('button', { name: 'Fit', exact: true }).click(); await page.keyboard.press('Escape');

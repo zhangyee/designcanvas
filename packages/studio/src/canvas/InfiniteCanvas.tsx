@@ -14,11 +14,11 @@ import { useViewport, viewportPreferenceKey } from './useViewport.js';
 export interface InfiniteCanvasProps {
   store: StudioStore; state: StudioState; selectedArtboardId?: string | undefined;
   onSelectArtboard?: ((id: string) => void) | undefined; onOpenProperties?: (() => void) | undefined;
-  dockOpen?: boolean | undefined; tool?: 'select' | 'hand'; onExport?: ((id: string) => void) | undefined;
+  onToggleProperties?: (() => void) | undefined; dockOpen?: boolean | undefined; tool?: 'select' | 'hand'; onExport?: ((id: string) => void) | undefined;
   onReviewBrief?: (() => void) | undefined; onFocus?: ((id: string) => void) | undefined;
   onPreview?: ((id: string, mode: 'canvas' | 'fullscreen') => void) | undefined;
 }
-export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtboard, onOpenProperties, onPreview, onReviewBrief, dockOpen = false, tool = 'select', onExport, onFocus }: InfiniteCanvasProps) {
+export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtboard, onOpenProperties, onPreview, onReviewBrief, dockOpen = false, tool = 'select', onExport, onFocus, onToggleProperties }: InfiniteCanvasProps) {
   const host = useRef<HTMLDivElement>(null); const world = useRef<HTMLDivElement>(null);
   const preferenceKey = state.projectHash && state.manifest ? viewportPreferenceKey(state.projectHash, state.manifest.taskId) : undefined;
   const activeSeen = useRef<string | undefined>(undefined);
@@ -79,7 +79,7 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
   const changeZoom = (zoom: number) => setView(value => zoomAt(value, { x: (host.current?.clientWidth ?? 0) / 2, y: (host.current?.clientHeight ?? 0) / 2 }, zoom));
   const select = (id: string) => { if (tool === 'hand') return; setExplicit(id); onSelectArtboard?.(id); if (state.active?.id !== id) void store.activate(id); };
   return <section className={`studio-canvas dc-canvas${tool === 'hand' ? ' dc-hand-tool' : ''}`} data-theme={theme} aria-label="Design canvas">
-    <CanvasToolbar state={state} zoom={view.zoom} onZoom={changeZoom} onFit={fit} theme={theme} onTheme={setTheme} />
+    <CanvasToolbar dockOpen={dockOpen} onProperties={onToggleProperties} onPreview={onPreview} state={state} zoom={view.zoom} onZoom={changeZoom} onFit={fit} theme={theme} onTheme={setTheme} />
     <div ref={host} className="canvas-viewport" {...pointerHandlers}>
       <div ref={world} className="canvas-world">
         <div aria-hidden="true" className="dc-world-grid" style={{ backgroundImage: `url("data:image/svg+xml,${encodeURIComponent(`<svg width='120' height='120' xmlns='http://www.w3.org/2000/svg'><path d='M120 0H0v120' fill='none' stroke='${theme === 'dark' ? 'rgba(255,255,255,.06)' : 'rgba(0,0,0,.06)'}' stroke-width='1'/></svg>`)}")` }} />

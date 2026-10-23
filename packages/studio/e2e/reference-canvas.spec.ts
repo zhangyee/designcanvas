@@ -50,7 +50,7 @@ test('wheel gestures over the active iframe pan and zoom the canvas at the point
   const panned = (await frame.boundingBox())!; expect(panned.x).toBeCloseTo(box.x - 32, 0); expect(panned.y).toBeCloseTo(box.y - 45, 0);
   const pointer = { x: panned.x + 200, y: panned.y + 150 };
   await frame.evaluate((element, point) => (element as HTMLIFrameElement).contentDocument!.body.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -20, clientX: point.x, clientY: point.y })), { x: 200, y: 150 });
-  await expect(page.getByRole('button', { name: 'View options', exact: true })).toHaveText('122%');
+  await expect(page.getByRole('button', { name: /^Zoom: \d+%$/ })).toHaveText('122%');
   const zoomed = (await frame.boundingBox())!; const scale = zoomed.width / panned.width;
   expect(zoomed.x + 200 * scale).toBeCloseTo(pointer.x, 0); expect(zoomed.y + 150 * scale).toBeCloseTo(pointer.y, 0);
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
@@ -58,10 +58,10 @@ test('wheel gestures over the active iframe pan and zoom the canvas at the point
 
 test('numeric zoom displays its bounded value even when already at a limit', async ({ page, design }) => {
   await design.open(); const zoom = (await zoomControl(page));
-  await zoom.fill('800'); await zoom.press('Enter'); await expect(page.getByRole('button', { name: 'View options', exact: true })).toHaveText('800%');
-  await zoom.fill('1000'); await zoom.press('Enter'); await expect(page.getByRole('button', { name: 'View options', exact: true })).toHaveText('800%');
-  await zoom.fill('1'); await zoom.press('Enter'); await expect(page.getByRole('button', { name: 'View options', exact: true })).toHaveText('10%');
-  await zoom.fill('0.5'); await zoom.press('Enter'); await expect(page.getByRole('button', { name: 'View options', exact: true })).toHaveText('10%');
+  await zoom.fill('800'); await zoom.press('Enter'); await expect(page.getByRole('button', { name: /^Zoom: \d+%$/ })).toHaveText('800%');
+  await zoom.fill('1000'); await zoom.press('Enter'); await expect(page.getByRole('button', { name: /^Zoom: \d+%$/ })).toHaveText('800%');
+  await zoom.fill('1'); await zoom.press('Enter'); await expect(page.getByRole('button', { name: /^Zoom: \d+%$/ })).toHaveText('10%');
+  await zoom.fill('0.5'); await zoom.press('Enter'); await expect(page.getByRole('button', { name: /^Zoom: \d+%$/ })).toHaveText('10%');
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
 });
 

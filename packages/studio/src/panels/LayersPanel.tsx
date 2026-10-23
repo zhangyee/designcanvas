@@ -1,6 +1,7 @@
 import type { ArtboardDocumentV1 } from '@designcanvas/core';
-import { useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { layers, layerCommand, patchProperties, pasteLayers } from '../editor/commands.js';
+import { Icon } from '../canvas/Icons.js';
 import { captureCopyContext } from '../editor/copy-context.js';
 import type { LayerClipboard } from '../editor/commands.js';
 import { alignLayers } from '../editor/layout.js';
@@ -9,6 +10,11 @@ import { groupAvailability } from '../canvas/selection.js';
 import { measureUngroup, measureAlignment } from '../canvas/geometry.js';
 export function LayersPanel({ document, selected, select, execute, fail, disabled, clipboard, setClipboard, actionsOpen, onActionsToggle }: { document: ArtboardDocumentV1; selected: string[]; select: (ids: string[]) => void; execute: (ops: Operation[]) => void; fail: (error: unknown) => void; disabled: boolean; clipboard: LayerClipboard | undefined; setClipboard: (value: LayerClipboard) => void; actionsOpen?: boolean; onActionsToggle?: (open: boolean) => void }) {
   const all = layers(document); const available = groupAvailability(all.filter(layer => selected.includes(layer.id)));
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(all.filter(layer => all.some(child => child.parentId === layer.id)).map(layer => layer.id)));
+  const selectionKey = JSON.stringify(selected);
+  useEffect(() => {
+    setCollapsed(previous => { const next = new Set(previous); for (const id of selected) { let layer = all.find(item => item.id === id); while (layer?.parentId) { next.delete(layer.parentId); layer = all.find(item => item.id === layer!.parentId); } } return next; });
+  }, [selectionKey, document.id]);
   const [entered, setEntered] = useState<string>();
   const parentId = all.some(layer => layer.id === entered) ? entered : undefined;
   const selectedLayer = all.find(layer => layer.id === selected[0]);
@@ -19,12 +25,22 @@ export function LayersPanel({ document, selected, select, execute, fail, disable
     execute([{ type: 'artboard.replace', artboard: layerCommand(document, input, input.type === 'duplicate' ? copy('same-parent') : undefined) }]);
   } catch (error) { fail(error); } };
   const flag = (field: 'locked' | 'hidden') => { try { execute(selected.flatMap(id => patchProperties(document, [id], [field], !document.nodes.find(node => node.id === id)?.[field]))); } catch (error) { fail(error); } };
-  const tree = <div role="tree" aria-label="Layer tree">{all.map(layer => {
+  const rowFlag = (id: string, field: 'locked' | 'hidden') => { try { execute(patchProperties(document, [id], [field], !document.nodes.find(node => node.id === id)?.[field])); } catch (error) { fail(error); } };
+  const branch = (parentId?: string): ReactNode => all.filter(layer => layer.parentId === parentId).map(layer => {
     const content = Array.isArray(layer.component.components) ? layer.component.components.find(child => child && typeof child === 'object' && !Array.isArray(child) && child.type === 'textnode') : undefined;
     const label = content && typeof content === 'object' && !Array.isArray(content) && typeof content.content === 'string' ? content.content : document.nodes.find(node => node.id === layer.id)?.semanticRole ?? String(layer.component.tagName ?? 'Container');
-    return <button type="button" key={layer.id} data-layer-id={layer.id} style={{ paddingLeft: 8 + layer.depth * 14 }} aria-pressed={selected.includes(layer.id)} onClick={event => select(event.shiftKey ? selected.includes(layer.id) ? selected.filter(id => id !== layer.id) : [...selected, layer.id] : [layer.id])}><span aria-hidden="true">◇ </span>{label}</button>;
-  })}</div>;
-  return <section aria-label="Layers"><h2>Layers</h2><fieldset disabled={disabled}>{tree}<details className="layer-actions" open={actionsOpen} onToggle={event => onActionsToggle?.(event.currentTarget.open)}><summary>Layer actions</summary>
+    const node = document.nodes.find(node => node.id === layer.id); const hasChildren = all.some(child => child.parentId === layer.id); const expanded = !collapsed.has(layer.id);
+    return <div key={layer.id} role="treeitem" aria-selected={selected.includes(layer.id)} aria-expanded={hasChildren ? expanded : undefined}>
+      <div className="hierarchy-row" data-layer-row={layer.id} data-selected={selected.includes(layer.id)} data-hidden={node?.hidden} style={{ paddingLeft: 18 + layer.depth * 14 }}>
+        {hasChildren ? <button className="hierarchy-disclosure" aria-label={`${expanded ? 'Collapse' : 'Expand'} ${label}`} onClick={() => setCollapsed(previous => { const next = new Set(previous); if (expanded) next.add(layer.id); else next.delete(layer.id); return next; })}><Icon name="down" /></button> : <span className="hierarchy-spacer" />}
+        <button className="hierarchy-label" type="button" data-layer-id={layer.id} aria-pressed={selected.includes(layer.id)} onClick={event => select(event.shiftKey ? selected.includes(layer.id) ? selected.filter(id => id !== layer.id) : [...selected, layer.id] : [layer.id])}><Icon name={hasChildren ? 'group' : 'layer'} /><span>{label}</span></button>
+        <button className="hierarchy-flag" aria-label={`${node?.hidden ? 'Show' : 'Hide'} ${label}`} aria-pressed={!!node?.hidden} onClick={() => rowFlag(layer.id, 'hidden')}><Icon name={node?.hidden ? 'hidden' : 'visible'} /></button>
+        <button className="hierarchy-flag" aria-label={`${node?.locked ? 'Unlock' : 'Lock'} ${label}`} aria-pressed={!!node?.locked} onClick={() => rowFlag(layer.id, 'locked')}><Icon name={node?.locked ? 'locked' : 'unlocked'} /></button>
+      </div>
+      {hasChildren && expanded && <div role="group">{branch(layer.id)}</div>}
+    </div>;
+  });
+  return <section aria-label="Layers" className="layer-hierarchy"><fieldset disabled={disabled}><div role="group" aria-label="Layer tree">{branch()}</div><details className="layer-actions" open={actionsOpen} onToggle={event => onActionsToggle?.(event.currentTarget.open)}><summary>Layer actions</summary>
     <div className="toolbar"><button disabled={!canEnter} onClick={() => setEntered(selected[0])}>Enter container</button><button disabled={!parentId} onClick={() => setEntered(undefined)}>Exit container</button></div>
     {parentId && <small>Creating inside selected container</small>}
     <div className="toolbar">{(['text', 'shape', 'container', 'image'] as const).map(kind => <button key={kind} disabled={document.nodes.length >= 3000} onClick={() => command({ type: 'create', kind, ...(parentId ? { parentId } : {}) })}>Add {kind}</button>)}</div>

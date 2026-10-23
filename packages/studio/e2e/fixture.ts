@@ -12,7 +12,7 @@ export async function taskAction(page: Page, name: string) {
   return action;
 }
 export async function viewOptions(page: Page) {
-  if (!await page.getByRole('dialog', { name: 'View options', exact: true }).isVisible()) await page.getByRole('button', { name: 'View options', exact: true }).click();
+  if (!await page.getByRole('dialog', { name: 'View options', exact: true }).isVisible()) await page.getByRole('button', { name: /^Zoom: \d+%$/ }).click();
 }
 export async function viewAction(page: Page, name: string) { await viewOptions(page); return page.getByRole('button', { name, exact: true }); }
 export async function zoomControl(page: Page) { await viewOptions(page); return page.getByRole('spinbutton', { name: 'Canvas zoom percent', exact: true }); }
@@ -23,7 +23,7 @@ async function smoothPan(page: Page, x: number, y: number) {
   await page.locator('.canvas-viewport').dispatchEvent('wheel', { deltaX: x - .5, deltaY: 0 });
 }
 export const confirmedBrief: core.BriefV1 = { schemaVersion: 1, goal: 'Edit design', audience: 'Designers', designType: 'web', target: { width: 800, height: 600 }, artboards: [{ name: 'Page', semanticSlot: 'page', width: 800, height: 600 }], designSystem: [], assets: [], preserve: [], mayChange: [], contentAssumptions: [], navigation: [], missingAssets: [], confirmed: true };
-export const test = base.extend<{ design: { project: core.ProjectContext; taskId: string; artboard: core.ArtboardDocumentV1; origin: string; open: (options?: { properties?: boolean; view?: 'initial' | 'editing' }) => Promise<void> } }>({
+export const test = base.extend<{ design: { project: core.ProjectContext; taskId: string; artboard: core.ArtboardDocumentV1; origin: string; open: (options?: { properties?: boolean; view?: 'initial' | 'editing'; layersExpanded?: boolean }) => Promise<void> } }>({
   design: async ({ page }, use) => {
     const browserErrors: string[] = [];
     page.on('pageerror', error => { browserErrors.push(error.message); console.error('Browser error:', error.stack); });
@@ -34,7 +34,7 @@ export const test = base.extend<{ design: { project: core.ProjectContext; taskId
     const task = await core.createTask(project, { name: 'Editing test' }); const artboard = board();
     await core.applyTransaction(project, { schemaVersion: 1, taskId: task.taskId, baseTaskRevision: 0, operations: [{ type: 'brief.set', brief: confirmedBrief }, { type: 'variant.create', variantId: crypto.randomUUID(), artboards: [artboard, { ...board(), name: 'Second' }] }] });
     const runtime = await startServer(project); const origin = `http://127.0.0.1:${runtime.port}`;
-    const open = async ({ properties = true, view = 'editing' }: { properties?: boolean; view?: 'initial' | 'editing' } = {}) => {
+    const open = async ({ properties = true, view = 'editing', layersExpanded = true }: { properties?: boolean; view?: 'initial' | 'editing'; layersExpanded?: boolean } = {}) => {
       const response = await fetch(`${origin}/internal/open`, { method: 'POST', headers: { authorization: `Bearer ${await runtimeToken(project)}`, 'content-type': 'application/json' }, body: JSON.stringify({ taskId: task.taskId }) });
       const result = await response.json() as { url: string };
       await page.goto(result.url); await expect(page.locator('.gjs-editor')).toHaveCount(1);
@@ -58,6 +58,11 @@ export const test = base.extend<{ design: { project: core.ProjectContext; taskId
         await (await taskAction(page, 'Properties')).click();
         await page.getByText('Artboard actions', { exact: true }).click();
         await page.getByText('Layer actions', { exact: true }).click();
+        // Geometry fixtures expose all layers deliberately; visual tests opt into compact disclosure.
+        if (layersExpanded) {
+          const disclosure = page.locator('.layer-hierarchy [role=treeitem][aria-expanded=false] > .hierarchy-row > .hierarchy-disclosure');
+          while (await disclosure.count()) await disclosure.first().click();
+        }
       }
     };
     try { await use({ project, taskId: task.taskId, artboard, origin, open }); expect(browserErrors).toEqual([]); }
