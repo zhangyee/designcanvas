@@ -84,12 +84,20 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
     setFocus(id); select(id);
   };
   const exitFocus = () => { setFocus(undefined); if (previous.current) setView(previous.current); previous.current = undefined; };
+  useLayoutEffect(() => {
+    // Tree/variant navigation clears active while fetching. Follow only its
+    // successful destination, keeping the original overview for Exit focus.
+    if (focus && state.active && state.active.id !== focus) setFocus(state.active.id);
+  }, [state.active?.id]);
   useEffect(() => {
     if (!focus) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); exitFocus(); }
       const target = event.target instanceof HTMLIFrameElement ? event.target.contentDocument?.activeElement : event.target as Element | null;
-      if (target?.closest('input,textarea,select,[contenteditable=true]')) return;
+      // These layers own their keys, including Escape. An unhandled Escape
+      // elsewhere still restores focus even when a toolbar button has focus.
+      if (target?.closest('.studio-dock,[role=dialog],[role=menu]')) return;
+      if (event.key === 'Escape') { event.preventDefault(); exitFocus(); return; }
+      if (event.defaultPrevented || target?.closest('input,textarea,select,button,summary,a,[contenteditable=true],.studio-chrome')) return;
       if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
         const boards = layoutsRef.current; const index = boards.findIndex(board => board.id === focus); const next = boards[(index + (event.key === 'ArrowLeft' ? -1 : 1) + boards.length) % boards.length];
         if (next) { event.preventDefault(); focusBoard(next.id); }

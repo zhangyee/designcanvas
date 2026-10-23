@@ -3,17 +3,21 @@ import type { BriefV1 } from '@designcanvas/core';
 export function BriefReview({ brief, onClose }: { brief?: BriefV1 | undefined; onClose: () => void }) {
   const close = useRef<HTMLButtonElement>(null);
   useEffect(() => {
+    const invoker = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     close.current?.focus();
-    const key = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); onClose(); } };
-    window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
-  }, [onClose]);
+    return () => { if (invoker?.isConnected) invoker.focus(); };
+  }, []);
   const lists = brief ? [
     ['Design system', brief.designSystem], ['Assets', brief.assets], ['Preserve', brief.preserve],
     ['May change', brief.mayChange], ['Content assumptions', brief.contentAssumptions],
     ['Navigation', brief.navigation.map(link => `${link.from} → ${link.to}`)],
     ['Missing assets', brief.missingAssets.map(asset => `${asset.purpose} · ${asset.handling}`)],
   ] as const : [];
-  return <div className="brief-review-backdrop"><section className="brief-review" role="dialog" aria-modal="true" aria-label="Design brief">
+  return <div className="brief-review-backdrop"><section className="brief-review" role="dialog" aria-modal="true" aria-label="Design brief" onKeyDown={event => {
+    // This read-only review has one interactive element: Close.
+    if (event.key === 'Tab') { event.preventDefault(); close.current?.focus(); }
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); }
+  }}>
     <header><h1>Design brief</h1><button ref={close} aria-label="Close brief" onClick={onClose}>×</button></header>
     <p className="brief-confirmation">{brief?.confirmed ? 'Confirmed brief' : 'Awaiting confirmation'}</p>
     {brief ? <>

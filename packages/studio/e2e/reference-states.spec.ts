@@ -119,7 +119,9 @@ test('focus fits the committed dock width, keeps manual zoom through dock toggle
   await page.setViewportSize({ width: 997, height: 760 });
   await expect.poll(async () => { const box = (await card.boundingBox())!; return box.x; }).toBeGreaterThanOrEqual(16);
   await expect.poll(async () => { const box = (await card.boundingBox())!; return box.x + box.width; }).toBeLessThanOrEqual(681);
-  await page.setViewportSize({ width: 1097, height: 850 }); await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 1097, height: 850 });
+  // Leave dock keyboard context before requesting the canvas-level Escape.
+  await page.getByRole('button', { name: 'Task menu', exact: true }).focus(); await page.keyboard.press('Escape');
   await expect(page.locator('.canvas-world')).toHaveAttribute('style', overview!); await expect(page.locator('.gjs-editor')).toHaveCount(1);
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
 });
@@ -158,4 +160,20 @@ for (const kind of ['tall stack', 'long wrapped text'] as const) test(`initial o
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 2, operations: [{ type: 'brief.set', brief: { ...confirmedBrief, contentAssumptions: [...assumptions, 'A later assumption must not refit the chosen view.'] } }] });
   await expect(notes).toHaveCount(assumptions.length + 1); await expect(page.locator('.canvas-world')).toHaveAttribute('style', before!);
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(3);
+});
+
+
+for (const method of ['Close', 'Escape'] as const) test(`brief modal contains keyboard focus and restores its invoker after ${method}`, async ({ page, design }) => {
+  const task = await core.readTask(design.project, design.taskId);
+  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'variant.delete', variantId: task.variants[0]!.id }, { type: 'brief.set', brief: { ...confirmedBrief, confirmed: false } }] });
+  const path = join(core.openTask(design.project, design.taskId).root, 'task.json'); const before = await readFile(path, 'utf8');
+  await openTask(page, design);
+  const review = page.getByRole('button', { name: 'Review brief', exact: true }); await review.click();
+  const close = page.getByRole('button', { name: 'Close brief', exact: true }); await expect(close).toBeFocused();
+  await page.keyboard.press('Tab'); await expect.soft(close).toBeFocused();
+  await page.keyboard.press('Shift+Tab'); await expect.soft(close).toBeFocused();
+  if (method === 'Close') await close.click(); else await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Design brief', exact: true })).toHaveCount(0);
+  await expect(review).toBeFocused();
+  expect(await readFile(path, 'utf8')).toBe(before);
 });
