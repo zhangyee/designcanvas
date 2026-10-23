@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { resolve } from 'node:path';
 import { expect, it } from 'vitest';
-import { collectGarbage, getObject, openProject, openTask } from '@designcanvas/core';
+import { collectGarbage, getObject, isFsError, openProject, openTask, validProcessIdentity } from '@designcanvas/core';
 import { startServer, stopServer } from '../../server/src/index.js';
 import { internalRequest } from '../src/server-client.js';
 import { fixture } from './cli-fixture.js';
@@ -117,8 +117,21 @@ it('recovers a real killed CLI import process without exposing or committing par
   const child = spawn(process.execPath, [resolve('packages/cli/dist/bin.js'), 'transaction', 'apply', '--json', '--input', '-'], { cwd: f.project, env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: f.runtime }, stdio: ['pipe', 'pipe', 'pipe'] });
   child.stdin.write('{"schemaVersion":1,"taskId":' + JSON.stringify(taskId) + ',"baseTaskRevision":0,"operations":[{"type":"asset.import","encoding":"base64","mediaType":"image/png","data":[' + JSON.stringify(png.toString('base64')) + ',');
   try {
-    let staged = false; for (let n = 0; n < 200; n++) { staged = (await readdir(project.dataRoot)).some(name => name.startsWith('.asset-import-')); if (staged) break; await new Promise(done => setTimeout(done, 10)); }
-    expect(staged).toBe(true); const closed = once(child, 'close'); child.kill('SIGKILL'); await closed;
+    // Cleanup may remove staging only after the importer publishes its lease.
+    // Directory existence alone races the owner.json write/fsync boundary.
+    let ownedStaging = false;
+    for (let n = 0; n < 200; n++) {
+      for (const name of (await readdir(project.dataRoot)).filter(name => name.startsWith('.asset-import-'))) {
+        try {
+          const owner: unknown = JSON.parse(await readFile(join(project.dataRoot, name, 'owner.json'), 'utf8'));
+          ownedStaging = !!owner && typeof owner === 'object' && 'pid' in owner && owner.pid === child.pid && child.pid !== undefined && 'identity' in owner && validProcessIdentity(owner.identity);
+        } catch (error) { if (!isFsError(error, 'ENOENT') && !(error instanceof SyntaxError)) throw error; }
+        if (ownedStaging) break;
+      }
+      if (ownedStaging) break;
+      await new Promise(done => setTimeout(done, 10));
+    }
+    expect(ownedStaging).toBe(true); const closed = once(child, 'close'); child.kill('SIGKILL'); await closed;
     expect((await f.cli(['task', 'show'], { schemaVersion: 1, taskId })).envelope.data.taskRevision).toBe(0);
     await collectGarbage(project, taskId); expect((await readdir(project.dataRoot)).filter(name => name.startsWith('.asset-import-'))).toEqual([]);
     expect(await readdir(join(openTask(project, taskId).root, 'objects'))).toEqual([]);
