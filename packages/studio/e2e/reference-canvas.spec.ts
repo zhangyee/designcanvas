@@ -1,4 +1,4 @@
-import { zoomControl, test, expect, core, ids } from './fixture.js';
+import { taskAction, zoomControl, test, expect, core, ids } from './fixture.js';
 import type { AnnotationSurface } from '../src/annotations/surface.js';
 import { board } from '../test/editing-fixture.js';
 
@@ -32,19 +32,12 @@ test('reference headers keep screen size, first click activates, and focus resto
   await frame.evaluate(el => el.setAttribute('data-focus-sentinel', 'same-frame'));
   const before = await page.locator('.canvas-world').getAttribute('style');
   await second.hover(); await second.getByRole('button', { name: 'Focus Second', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Exit focus', exact: true })).toBeVisible();
+  const dialog = page.getByRole('dialog', { name: 'Artboard focus preview' }); await expect(dialog).toBeVisible();
   await expect(page.locator('.gjs-editor')).toHaveCount(1); await expect(frame).toHaveAttribute('data-focus-sentinel', 'same-frame');
-  await frame.contentFrame().locator('body').click({ position: { x: 400, y: 300 } });
-  await frame.contentFrame().locator('body').press('Escape');
+  await page.keyboard.press('ArrowRight'); await expect(dialog.locator('iframe')).toHaveAttribute('title', 'Focus preview: Third synthetic board');
+  await expect(second.locator('.gjs-editor')).toHaveCount(1); await expect(page.locator('.gjs-editor')).toHaveCount(1);
+  await page.keyboard.press('Escape'); await expect(dialog).toHaveCount(0);
   await expect(page.locator('.canvas-world')).toHaveAttribute('style', before!); await expect(frame).toHaveAttribute('data-focus-sentinel', 'same-frame');
-  await second.hover(); await second.getByRole('button', { name: 'Focus Second', exact: true }).click();
-  await frame.contentFrame().locator('body').click({ position: { x: 400, y: 300 } });
-  await frame.contentFrame().locator('body').press('ArrowRight');
-  await expect(page.locator('[data-dc-artboard]').nth(2).locator('.gjs-editor')).toHaveCount(1);
-  await expect(page.locator('.gjs-editor')).toHaveCount(1);
-  await page.locator('.gjs-frame').contentFrame().locator('body').click({ position: { x: 400, y: 300 } });
-  await page.locator('.gjs-frame').contentFrame().locator('body').press('Escape');
-  await expect(page.locator('.canvas-world')).toHaveAttribute('style', before!);
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(2);
 });
 
@@ -73,7 +66,7 @@ test('numeric zoom displays its bounded value even when already at a limit', asy
 });
 
 
-for (const entry of ['Properties tree', 'populated variant'] as const) test(`focused ${entry} navigation aligns the visible editor and Properties without writing`, async ({ page, design }) => {
+for (const entry of ['Properties tree', 'populated variant'] as const) test(`editing ${entry} navigation aligns the visible editor and Properties without writing`, async ({ page, design }) => {
   const destination = { ...board(), name: 'Destination board', width: 640 };
   const task = await core.readTask(design.project, design.taskId);
   const operations: Parameters<typeof core.applyTransaction>[1]['operations'] = entry === 'Properties tree'
@@ -82,7 +75,7 @@ for (const entry of ['Properties tree', 'populated variant'] as const) test(`foc
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations });
   await design.open({ properties: false, view: 'initial' });
   const overview = await page.locator('.canvas-world').getAttribute('style');
-  await page.locator('.canvas-artboard').first().hover(); await page.getByRole('button', { name: 'Focus Page', exact: true }).click();
+  await (await taskAction(page, 'Properties')).click();
   if (entry === 'Properties tree') await page.getByRole('button', { name: /^Destination board #/ }).click();
   else {
     await page.getByRole('button', { name: 'Task menu', exact: true }).click();
@@ -92,19 +85,16 @@ for (const entry of ['Properties tree', 'populated variant'] as const) test(`foc
   }
   await expect(page.getByLabel('Artboard name', { exact: true })).toHaveValue('Destination board');
   await expect(page.getByLabel('Artboard width', { exact: true })).toHaveValue('640');
-  await expect(page.locator('.dc-focused')).toHaveAttribute('data-dc-artboard', destination.id);
-  await expect(page.locator('.dc-focus-controls')).toContainText('Destination board');
-  await expect(page.locator('.dc-focused .gjs-editor')).toBeVisible();
+  await expect(page.locator(`[data-dc-artboard="${destination.id}"] .gjs-editor`)).toBeVisible();
   await expect(page.locator('.gjs-editor')).toHaveCount(1);
-  await expect(page.frameLocator('.dc-focused .gjs-frame').locator(`[data-dc-id="${ids[0]}"]`)).toBeVisible();
-  await page.getByRole('button', { name: 'Exit focus', exact: true }).click();
+  await expect(page.frameLocator('.gjs-frame').locator(`[data-dc-id="${ids[0]}"]`)).toBeVisible();
   await expect(page.locator('.canvas-world')).toHaveAttribute('style', overview!);
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(2);
 });
 
-test('dock tab arrow keys preserve the focused board and selected layer without writing', async ({ page, design }) => {
+test('dock tab arrow keys preserve the editing board and selected layer without writing', async ({ page, design }) => {
   await design.open({ properties: false, view: 'initial' });
-  await page.locator('.canvas-artboard').first().hover(); await page.getByRole('button', { name: 'Focus Page', exact: true }).click();
+  await (await taskAction(page, 'Properties')).click();
   await page.getByRole('button', { name: 'Layer 1', exact: true }).click();
   // Selection deliberately reveals the dock after its gesture's next paint.
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
@@ -113,8 +103,8 @@ test('dock tab arrow keys preserve the focused board and selected layer without 
     await page.keyboard.press(key);
     await expect(page.getByRole('tab', { name, exact: true })).toBeFocused();
     await expect(page.getByRole('tab', { name, exact: true })).toHaveAttribute('aria-selected', 'true');
-    await expect(page.locator('.dc-focused')).toHaveAttribute('data-dc-artboard', design.artboard.id);
-    await expect(page.locator('.dc-focused .gjs-editor')).toBeVisible();
+    await expect(page.locator('.canvas-artboard:has(.gjs-editor)')).toHaveAttribute('data-dc-artboard', design.artboard.id);
+    await expect(page.locator('.gjs-editor')).toBeVisible();
     await expect(page.locator('.gjs-editor')).toHaveCount(1);
   }
   await expect(page.getByLabel('Text content', { exact: true })).toHaveValue('Layer 1');
@@ -123,28 +113,25 @@ test('dock tab arrow keys preserve the focused board and selected layer without 
 });
 
 
-test('focus navigation ignores arrow keys from floating menu controls', async ({ page, design }) => {
+test('editing selection ignores arrow keys from floating menu controls', async ({ page, design }) => {
   await design.open({ properties: false, view: 'initial' });
-  await page.locator('.canvas-artboard').first().hover(); await page.getByRole('button', { name: 'Focus Page', exact: true }).click();
+  await (await taskAction(page, 'Properties')).click();
   await page.getByRole('button', { name: 'Layer 1', exact: true }).click();
   const menu = page.getByRole('button', { name: 'Task menu', exact: true }); await menu.focus(); await menu.press('ArrowRight');
-  await expect(page.locator('.dc-focused')).toHaveAttribute('data-dc-artboard', design.artboard.id);
+  await expect(page.locator('.canvas-artboard:has(.gjs-editor)')).toHaveAttribute('data-dc-artboard', design.artboard.id);
   await expect(page.getByRole('button', { name: 'Layer 1', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('.dc-focused .gjs-editor')).toBeVisible(); await expect(page.locator('.gjs-editor')).toHaveCount(1);
+  await expect(page.locator('.gjs-editor')).toBeVisible(); await expect(page.locator('.gjs-editor')).toHaveCount(1);
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
 });
 
 
-test('Escape closes its dock layer before canvas focus and an unhandled toolbar Escape restores overview', async ({ page, design }) => {
-  await design.open({ properties: false, view: 'initial' }); const overview = await page.locator('.canvas-world').getAttribute('style');
-  await page.locator('.canvas-artboard').first().hover(); await page.getByRole('button', { name: 'Focus Page', exact: true }).click();
+test('Escape closes the editing dock and leaves editor selection and overview intact', async ({ page, design }) => {
+  await design.open(); await page.getByRole('button', { name: 'Layer 1', exact: true }).click();
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+  const overview = await page.locator('.canvas-world').getAttribute('style');
   await page.getByRole('tab', { name: 'Properties', exact: true }).focus(); await page.keyboard.press('Escape');
   await expect(page.getByRole('complementary', { name: 'Design properties' })).toHaveCount(0);
-  await expect(page.locator('.dc-focused')).toHaveAttribute('data-dc-artboard', design.artboard.id);
-  await expect(page.getByRole('button', { name: 'Exit focus', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Task menu', exact: true }).focus(); await page.keyboard.press('Escape');
-  await expect(page.getByRole('button', { name: 'Exit focus', exact: true })).toHaveCount(0);
-  await expect(page.locator('.canvas-world')).toHaveAttribute('style', overview!);
-  await expect(page.locator('.gjs-editor')).toHaveCount(1);
+  await expect(page.locator('.canvas-world')).toHaveAttribute('style', overview!); await expect(page.locator('.gjs-editor')).toHaveCount(1);
+  await (await taskAction(page, 'Properties')).click(); await expect(page.getByRole('button', { name: 'Layer 1', exact: true })).toHaveAttribute('aria-pressed', 'true');
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
 });

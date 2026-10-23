@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { StudioStore, StudioState } from '../state/studio-store.js';
 import { ArtboardEditor } from '../editor/ArtboardEditor.js';
 import { VirtualArtboard } from './VirtualArtboard.js';
@@ -7,31 +7,28 @@ import { TaskName } from './InlineLabel.js';
 import { BriefNotes } from './BriefNotes.js';
 import { CanvasToolbar } from './CanvasToolbar.js';
 import { useArtboardDrag } from './useArtboardDrag.js';
-import { fitBounds, zoomAt } from './viewport.js';
-import type { CanvasBounds, CanvasTransform } from './viewport.js';
+import { zoomAt } from './viewport.js';
+import type { CanvasBounds } from './viewport.js';
 import { sectionLayouts } from './sections.js';
 import { useViewport, viewportPreferenceKey } from './useViewport.js';
 export interface InfiniteCanvasProps {
   store: StudioStore; state: StudioState; selectedArtboardId?: string | undefined;
   onSelectArtboard?: ((id: string) => void) | undefined; onOpenProperties?: (() => void) | undefined;
   dockOpen?: boolean | undefined; tool?: 'select' | 'hand'; onExport?: ((id: string) => void) | undefined;
-  onReviewBrief?: (() => void) | undefined;
+  onReviewBrief?: (() => void) | undefined; onFocus?: ((id: string) => void) | undefined;
   onPreview?: ((id: string, mode: 'canvas' | 'fullscreen') => void) | undefined;
 }
-export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtboard, onOpenProperties, onPreview, onReviewBrief, dockOpen = false, tool = 'select', onExport }: InfiniteCanvasProps) {
+export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtboard, onOpenProperties, onPreview, onReviewBrief, dockOpen = false, tool = 'select', onExport, onFocus }: InfiniteCanvasProps) {
   const host = useRef<HTMLDivElement>(null); const world = useRef<HTMLDivElement>(null);
   const preferenceKey = state.projectHash && state.manifest ? viewportPreferenceKey(state.projectHash, state.manifest.taskId) : undefined;
   const activeSeen = useRef<string | undefined>(undefined);
   const [explicit, setExplicit] = useState<string>();
   useEffect(() => { if (dockOpen && state.active) setExplicit(state.active.id); }, [dockOpen]);
   useEffect(() => { if (state.active) { if (activeSeen.current && activeSeen.current !== state.active.id) setExplicit(state.active.id); activeSeen.current = state.active.id; } }, [state.active?.id]);
-  const { view, current, setView, theme, setTheme, restored, pointerHandlers } = useViewport(host, world, preferenceKey, () => { setExplicit(undefined); store.select([]); }, tool === 'hand');
-  const [focus, setFocus] = useState<string>();
-  const previous = useRef<CanvasTransform | undefined>(undefined);
+  const { view, setView, theme, setTheme, restored, pointerHandlers } = useViewport(host, world, preferenceKey, () => { setExplicit(undefined); store.select([]); }, tool === 'hand');
   const sections = sectionLayouts(state.manifest, state.artboards, view.zoom);
   const layouts = sections.flatMap(section => section.boards);
   const drag = useArtboardDrag(store, state, layouts, view.zoom);
-  const layoutsRef = useRef(layouts); layoutsRef.current = layouts;
   const selected = selectedArtboardId ?? explicit ?? (state.selected.length ? state.active?.id : undefined);
   const initiallyFitted = useRef<string | undefined>(undefined);
   const notes = useRef<HTMLDivElement>(null);
@@ -79,70 +76,20 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
   useEffect(() => {
     if (preferenceKey && initiallyFitted.current !== preferenceKey && layouts.length && layouts.every(board => state.artboards[board.id])) { initiallyFitted.current = preferenceKey; if (!restored.current) fit(true); }
   }, [state.manifest, state.artboards]);
-  const previousFocus = useRef<string | undefined>(undefined);
-  useLayoutEffect(() => {
-    const entering = previousFocus.current !== focus; previousFocus.current = focus;
-    const element = host.current; if (!focus || !element) return;
-    const board = layoutsRef.current.find(board => board.id === focus); if (!board) return;
-    const fitFocused = () => {
-      const current = layoutsRef.current.find(board => board.id === focus); if (!current) return;
-      const fitted = fitBounds(current, { width: element.clientWidth, height: Math.max(1, element.clientHeight - 120) }, 40);
-      setView({ ...fitted, y: fitted.y + 88 });
-    };
-    // React has committed the dock width before this layout read. A new focus
-    // fits once; toggling its dock only recenters the existing manual zoom.
-    if (entering) fitFocused();
-    else setView(value => ({ ...value, x: element.clientWidth / 2 - (board.x + board.width / 2) * value.zoom }));
-    // A real browser/webview resize refits the focused board to its new bounds.
-    window.addEventListener('resize', fitFocused);
-    return () => window.removeEventListener('resize', fitFocused);
-  }, [focus, dockOpen]);
   const changeZoom = (zoom: number) => setView(value => zoomAt(value, { x: (host.current?.clientWidth ?? 0) / 2, y: (host.current?.clientHeight ?? 0) / 2 }, zoom));
   const select = (id: string) => { if (tool === 'hand') return; setExplicit(id); onSelectArtboard?.(id); if (state.active?.id !== id) void store.activate(id); };
-  const focusBoard = (id: string) => {
-    const board = layouts.find(board => board.id === id); if (!board || !host.current) return;
-    if (!previous.current) previous.current = { ...current.current };
-    setFocus(id); select(id);
-  };
-  const exitFocus = () => { setFocus(undefined); if (previous.current) setView(previous.current); previous.current = undefined; };
-  useLayoutEffect(() => {
-    // Tree/variant navigation clears active while fetching. Follow only its
-    // successful destination, keeping the original overview for Exit focus.
-    if (focus && state.active && state.active.id !== focus) setFocus(state.active.id);
-  }, [state.active?.id]);
-  useEffect(() => {
-    if (!focus) return;
-    const onKey = (event: KeyboardEvent) => {
-      const target = event.target instanceof HTMLIFrameElement ? event.target.contentDocument?.activeElement : event.target as Element | null;
-      // These layers own their keys, including Escape. An unhandled Escape
-      // elsewhere still restores focus even when a toolbar button has focus.
-      if (target?.closest('.studio-dock,[role=dialog],[role=menu]')) return;
-      if (event.key === 'Escape') { event.preventDefault(); exitFocus(); return; }
-      if (event.defaultPrevented || target?.closest('input,textarea,select,button,summary,a,[contenteditable=true],.studio-chrome')) return;
-      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-        const boards = layoutsRef.current; const index = boards.findIndex(board => board.id === focus); const next = boards[(index + (event.key === 'ArrowLeft' ? -1 : 1) + boards.length) % boards.length];
-        if (next) { event.preventDefault(); focusBoard(next.id); }
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    // GrapesJS already forwards iframe keyboard events to the parent. One
-    // listener avoids handling arrow navigation twice and fetching twice.
-    return () => window.removeEventListener('keydown', onKey);
-  }, [focus]);
-  useEffect(() => { if (focus && !layouts.some(board => board.id === focus)) exitFocus(); }, [focus, state.manifest]);
-  return <section className={`studio-canvas dc-canvas${tool === 'hand' ? ' dc-hand-tool' : ''}${focus ? ' dc-focus-mode' : ''}`} data-theme={theme} aria-label="Design canvas">
+  return <section className={`studio-canvas dc-canvas${tool === 'hand' ? ' dc-hand-tool' : ''}`} data-theme={theme} aria-label="Design canvas">
     <CanvasToolbar state={state} zoom={view.zoom} onZoom={changeZoom} onFit={fit} theme={theme} onTheme={setTheme} />
-    {focus && <div className="dc-focus-controls"><button onClick={() => { const index = layouts.findIndex(board => board.id === focus); const next = layouts[(index - 1 + layouts.length) % layouts.length]; if (next) focusBoard(next.id); }} aria-label="Previous artboard">←</button><span>{state.artboards[focus]?.name}</span><button onClick={() => { const index = layouts.findIndex(board => board.id === focus); const next = layouts[(index + 1) % layouts.length]; if (next) focusBoard(next.id); }} aria-label="Next artboard">→</button><button onClick={exitFocus}>Exit focus</button></div>}
     <div ref={host} className="canvas-viewport" {...pointerHandlers}>
       <div ref={world} className="canvas-world">
         <div aria-hidden="true" className="dc-world-grid" style={{ backgroundImage: `url("data:image/svg+xml,${encodeURIComponent(`<svg width='120' height='120' xmlns='http://www.w3.org/2000/svg'><path d='M120 0H0v120' fill='none' stroke='${theme === 'dark' ? 'rgba(255,255,255,.06)' : 'rgba(0,0,0,.06)'}' stroke-width='1'/></svg>`)}")` }} />
-        {!focus && sections.map(section => <div key={section.id} data-dc-section={section.id} className="dc-sectionhead" style={{ left: section.x, top: section.y }}>
+        {sections.map(section => <div key={section.id} data-dc-section={section.id} className="dc-sectionhead" style={{ left: section.x, top: section.y }}>
           {sections.length === 1 ? <><TaskName name={state.manifest!.name} store={store} pending={state.pending || state.manifest!.readOnly === true} className="dc-title" /><div className="dc-subtitle">{section.subtitle}</div></> : <><div className="dc-title">{section.title}</div><TaskName name={state.manifest!.name} store={store} pending={state.pending || state.manifest!.readOnly === true} className="dc-subtitle" /></>}
         </div>)}
         {layouts.map(layout => {
           const document = state.artboards[layout.id]; const board = state.manifest!.variants.flatMap(variant => variant.artboards).find(board => board.id === layout.id)!;
           const base = drag.preview?.homes.find(home => home.id === board.id) ?? layout; const position = drag.preview?.positions[board.id]; const y = position?.y ?? layout.y;
-          return <ArtboardFrame key={board.id} {...layout} x={base.x} y={y} resetting={drag.resetting} offset={(position?.x ?? base.x) - base.x} pending={state.pending} dragging={drag.preview?.id === board.id && drag.preview.active} name={board.name} selected={selected === board.id} focused={focus === board.id} hidden={!!focus && focus !== board.id} onSelect={() => select(board.id)} onFocus={() => focusBoard(board.id)} onOpenProperties={onOpenProperties ? () => { select(board.id); onOpenProperties(); } : undefined} onPreview={onPreview ? mode => onPreview(board.id, mode) : undefined}
+          return <ArtboardFrame key={board.id} {...layout} x={base.x} y={y} resetting={drag.resetting} offset={(position?.x ?? base.x) - base.x} pending={state.pending} dragging={drag.preview?.id === board.id && drag.preview.active} name={board.name} selected={selected === board.id} onSelect={() => select(board.id)} onFocus={() => onFocus?.(board.id)} onOpenProperties={onOpenProperties ? () => { select(board.id); onOpenProperties(); } : undefined} onPreview={onPreview ? mode => onPreview(board.id, mode) : undefined}
             currentName={() => store.state.artboards[board.id]?.name ?? board.name}
             onRename={name => { const current = store.state.artboards[board.id]; return current ? store.execute([{ type: 'artboard.replace', artboard: { ...current, name } }]) : Promise.resolve(false); }}
             onDelete={() => { void store.execute([{ type: 'artboard.delete', artboardId: board.id }]); }} onExport={onExport ? () => onExport(board.id) : undefined}
@@ -150,7 +97,7 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
             {state.active?.id === board.id ? <ArtboardEditor document={state.active} store={store} selected={state.selected} /> : <VirtualArtboard document={document} name={board.name} width={layout.width} height={layout.height} url={`${store.client.projectionUrl(board.id)}?revision=${state.projectionVersions[board.id] ?? 0}`} activate={() => select(board.id)} />}
           </ArtboardFrame>;
         })}
-        {!focus && noteOrigin && <div ref={notes} className="dc-notes-anchor" style={{ left: noteOrigin.x, top: noteOrigin.y }}><BriefNotes assumptions={state.brief?.contentAssumptions ?? []} /></div>}
+        {noteOrigin && <div ref={notes} className="dc-notes-anchor" style={{ left: noteOrigin.x, top: noteOrigin.y }}><BriefNotes assumptions={state.brief?.contentAssumptions ?? []} /></div>}
         {drag.guides.map(guide => <div key={guide.axis} data-testid="artboard-snap-guide" aria-hidden="true" style={{ position: 'absolute', pointerEvents: 'none', background: '#e348a0', zIndex: 5, ...(guide.axis === 'x' ? { left: guide.position, top: -1000, width: 1 / view.zoom, height: 4000 } : { top: guide.position, left: -1000, height: 1 / view.zoom, width: 4000 }) }} />)}
       </div>
     </div>

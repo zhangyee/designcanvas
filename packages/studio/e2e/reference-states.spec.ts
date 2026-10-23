@@ -66,18 +66,16 @@ test('first populated overview fits mixed boards and chrome once, then preserves
   await expect(page.getByRole('note')).toContainText('Updated without moving view'); await expect(page.locator('.canvas-world')).toHaveAttribute('style', before!);
 });
 
-test('focused arrow shortcuts leave a native selector alone and clean content remains editable with correct annotation mapping', async ({ page, design }) => {
+test('editing arrow shortcuts leave a native selector alone and clean content remains editable with correct annotation mapping', async ({ page, design }) => {
   await page.setViewportSize({ width: 1097, height: 850 });
   await page.addInitScript(() => { const host = window as unknown as { designCanvasAnnotations: unknown; annotationSurface?: unknown }; host.designCanvasAnnotations = { registerSurface(surface: unknown) { host.annotationSurface = surface; return () => {}; } }; });
-  await design.open({ properties: false, view: 'initial' }); await page.locator('.canvas-artboard').first().hover(); await page.getByRole('button', { name: 'Focus Page', exact: true }).click();
+  await design.open({ properties: false });
   await viewOptions(page);
   const theme = page.getByLabel('Canvas theme', { exact: true }); await theme.focus(); await theme.press('ArrowRight');
   await expect(page.locator('.canvas-artboard').first().locator('.gjs-editor')).toHaveCount(1);
   await theme.selectOption('light'); const zoom = (await zoomControl(page)); await zoom.fill('90'); await zoom.press('Enter');
   await expect(page.locator('.canvas-viewport')).toHaveCSS('background-color', 'rgb(237, 237, 235)');
-  const focusedCard = (await page.locator('.dc-focused .dc-card').boundingBox())!;
-  expect(focusedCard.x).toBeGreaterThanOrEqual(16); expect(focusedCard.x + focusedCard.width).toBeLessThanOrEqual(781);
-  await page.screenshot({ path: '.superpowers/sdd/2026-10-23-studio-reference-ui/task-3-light-90.png' });
+  await page.keyboard.press('Escape');
   const frame = page.frameLocator('.gjs-frame'); const layer = frame.locator(`[data-dc-id="${ids[0]}"]`);
   await expect(layer).toHaveCSS('outline-style', 'none');
   await page.locator('.canvas-viewport').dispatchEvent('wheel', { deltaX: 20, deltaY: 30 });
@@ -108,37 +106,13 @@ test('offline state stays readable in the floating capsule', async ({ page, cont
   await context.setOffline(false);
 });
 
-test('focus fits the committed dock width, keeps manual zoom through dock toggles and restores the overview after real resize', async ({ page, design }) => {
-  await page.setViewportSize({ width: 1097, height: 850 }); await design.open({ properties: false, view: 'initial' });
-  const overview = await page.locator('.canvas-world').getAttribute('style');
-  await page.locator('.canvas-artboard').first().hover(); await page.getByRole('button', { name: 'Focus Page', exact: true }).click();
-  const card = page.locator('.dc-focused .dc-card');
-  await expect.poll(async () => { const box = (await card.boundingBox())!; return box.x + box.width; }).toBeLessThanOrEqual(781);
-  const zoom = (await zoomControl(page)); await zoom.fill('90'); await zoom.press('Enter');
-  await page.getByRole('button', { name: 'Close properties', exact: true }).click(); await expect(page.getByRole('button', { name: 'View options', exact: true })).toHaveText('90%');
-  await expect.poll(async () => { const box = (await card.boundingBox())!; return box.x + box.width / 2; }).toBeCloseTo(548.5, 0);
-  await (await taskAction(page, 'Properties')).click(); await expect(page.getByRole('button', { name: 'View options', exact: true })).toHaveText('90%');
-  await expect.poll(async () => { const box = (await card.boundingBox())!; return box.x + box.width; }).toBeLessThanOrEqual(781);
-  await page.setViewportSize({ width: 997, height: 760 });
-  await expect.poll(async () => { const box = (await card.boundingBox())!; return box.x; }).toBeGreaterThanOrEqual(16);
-  await expect.poll(async () => { const box = (await card.boundingBox())!; return box.x + box.width; }).toBeLessThanOrEqual(681);
-  await page.setViewportSize({ width: 1097, height: 850 });
-  // Leave dock keyboard context before requesting the canvas-level Escape.
-  await page.getByRole('button', { name: 'Task menu', exact: true }).focus(); await page.keyboard.press('Escape');
-  await expect(page.locator('.canvas-world')).toHaveAttribute('style', overview!); await expect(page.locator('.gjs-editor')).toHaveCount(1);
-  expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
-});
-
-test('real resize fits the latest canonical dimensions without refitting an external edit', async ({ page, design }) => {
-  await page.setViewportSize({ width: 1097, height: 850 }); await design.open({ properties: false, view: 'initial' });
-  await page.locator('.canvas-artboard').first().hover(); await page.getByRole('button', { name: 'Focus Page', exact: true }).click();
-  const zoom = (await zoomControl(page)); await zoom.fill('90'); await zoom.press('Enter');
+test('external dimension changes and real resize preserve the manually chosen overview and editor', async ({ page, design }) => {
+  await page.setViewportSize({ width: 1097, height: 850 }); await design.open();
+  const zoom = await zoomControl(page); await zoom.fill('90'); await zoom.press('Enter'); await page.keyboard.press('Escape');
   const before = await page.locator('.canvas-world').getAttribute('style');
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard: { ...design.artboard, width: 1000 } }] });
   await expect(page.getByLabel('Artboard width', { exact: true })).toHaveValue('1000'); await expect(page.locator('.canvas-world')).toHaveAttribute('style', before!);
-  await page.setViewportSize({ width: 997, height: 760 }); const card = page.locator('.dc-focused .dc-card');
-  await expect.poll(async () => { const box = (await card.boundingBox())!; return box.x; }).toBeGreaterThanOrEqual(16);
-  await expect.poll(async () => { const box = (await card.boundingBox())!; return box.x + box.width; }).toBeLessThanOrEqual(681);
+  await page.setViewportSize({ width: 997, height: 760 }); await expect(page.locator('.canvas-world')).toHaveAttribute('style', before!);
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(2); await expect(page.locator('.gjs-editor')).toHaveCount(1);
 });
 
