@@ -28,10 +28,15 @@ export const test = base.extend<{ design: { project: core.ProjectContext; taskId
         const zoom = page.getByRole('spinbutton', { name: 'Canvas zoom percent', exact: true });
         await zoom.fill('100'); await zoom.press('Enter');
         const origin = await page.locator('.canvas-world').evaluate(element => {
-          const matrix = new DOMMatrixReadOnly(getComputedStyle(element).transform);
-          return { x: matrix.e, y: matrix.f };
+          const rect = element.getBoundingClientRect();
+          return { x: rect.x, y: rect.y };
         });
         await page.locator('.canvas-viewport').dispatchEvent('wheel', { deltaX: origin.x - 60, deltaY: origin.y - 184 });
+        // Composited translate3d coordinates use float precision, while CSS
+        // matrix serialization drops significant digits. Correct the remaining
+        // rendered residual so native ownership oracles retain their exact home.
+        const residual = await page.locator('.canvas-world').evaluate(element => { const rect = element.getBoundingClientRect(); return { x: rect.x - 60, y: rect.y - 184 }; });
+        if (residual.x || residual.y) await page.locator('.canvas-viewport').dispatchEvent('wheel', { deltaX: residual.x, deltaY: residual.y });
       }
       if (properties) {
         await page.getByRole('button', { name: 'Properties', exact: true }).click();

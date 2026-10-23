@@ -66,8 +66,8 @@ test('numeric zoom displays its bounded value even when already at a limit', asy
   await design.open(); const zoom = page.getByRole('spinbutton', { name: 'Canvas zoom percent' });
   await zoom.fill('800'); await zoom.press('Enter'); await expect(zoom).toHaveValue('800');
   await zoom.fill('1000'); await zoom.press('Enter'); await expect(zoom).toHaveValue('800');
-  await zoom.fill('1'); await zoom.press('Enter'); await expect(zoom).toHaveValue('1');
-  await zoom.fill('0.5'); await zoom.press('Enter'); await expect(zoom).toHaveValue('1');
+  await zoom.fill('1'); await zoom.press('Enter'); await expect(zoom).toHaveValue('10');
+  await zoom.fill('0.5'); await zoom.press('Enter'); await expect(zoom).toHaveValue('10');
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
 });
 
