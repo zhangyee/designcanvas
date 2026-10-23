@@ -2,7 +2,7 @@ import { test, expect, core, ids } from './fixture.js';
 
 test('overview is unobstructed and Properties reclaims exactly its dock width with keyboard focus return', async ({ page, design }) => {
   await page.setViewportSize({ width: 1097, height: 850 });
-  await design.open({ properties: false });
+  await design.open({ properties: false, view: 'initial' });
   await expect(page.getByRole('complementary', { name: 'Design properties' })).toHaveCount(0);
   const canvas = page.getByRole('region', { name: 'Design canvas', exact: true });
   expect((await canvas.boundingBox())!.width).toBe(1097);
@@ -20,7 +20,7 @@ test('overview is unobstructed and Properties reclaims exactly its dock width wi
 });
 
 test('selecting an artboard or a canvas layer opens the context dock and narrow screens retain canvas width', async ({ page, design }) => {
-  await design.open({ properties: false });
+  await design.open({ properties: false, view: 'initial' });
   await page.getByLabel('Move artboard Page', { exact: true }).click({ position: { x: 35, y: 12 } });
   await expect(page.getByLabel('Artboard width', { exact: true })).toBeVisible();
   await expect(page.locator('.canvas-artboard').first()).toHaveClass(/dc-selected/);
@@ -40,7 +40,7 @@ test('selecting an artboard or a canvas layer opens the context dock and narrow 
 });
 
 test('artboard and layer context commit width background radius and text once per action and survive reload', async ({ page, design }) => {
-  await design.open({ properties: false });
+  await design.open({ properties: false, view: 'initial' });
   await page.getByRole('button', { name: 'Properties', exact: true }).click();
   for (const [label, value, revision] of [['Artboard width', '850', 2], ['Artboard background', '#ddeeff', 3], ['Artboard radius', '12px', 4]] as const) {
     await page.getByLabel(label, { exact: true }).fill(value); await page.getByLabel(label, { exact: true }).press('Tab');
@@ -63,7 +63,7 @@ test('artboard and layer context commit width background radius and text once pe
 });
 
 test('task actions and both static Play modes remain reachable without revisions', async ({ page, design }) => {
-  await design.open({ properties: false }); await page.getByRole('button', { name: 'Task menu', exact: true }).click();
+  await design.open({ properties: false, view: 'initial' }); await page.getByRole('button', { name: 'Task menu', exact: true }).click();
   await page.getByRole('button', { name: 'Versions', exact: true }).click();
   await expect(page.getByLabel('Snapshot name', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'New variant', exact: true })).toBeVisible();
@@ -108,7 +108,7 @@ for (const intent of ['Code', 'closed'] as const) test(`an unchanged selection r
 });
 
 test('light and warm view themes carry through to Properties and floating menus without canonical writes', async ({ page, design }) => {
-  await design.open({ properties: false });
+  await design.open({ properties: false, view: 'initial' });
   await page.getByRole('button', { name: 'Properties', exact: true }).click();
   for (const theme of ['light', 'warm']) {
     await page.getByLabel('Canvas theme', { exact: true }).selectOption(theme);

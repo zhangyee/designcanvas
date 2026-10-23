@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { StudioStore, StudioState } from '../state/studio-store.js';
 import { ArtboardEditor } from '../editor/ArtboardEditor.js';
 import { VirtualArtboard } from './VirtualArtboard.js';
 import { ArtboardFrame } from './ArtboardFrame.js';
+import { BriefNotes } from './BriefNotes.js';
 import { CanvasToolbar } from './CanvasToolbar.js';
 import type { CanvasTheme } from './CanvasToolbar.js';
 import { moveArtboard } from '../editor/commands.js';
@@ -14,12 +15,15 @@ import type { CanvasBounds, CanvasTransform } from './viewport.js';
 export interface InfiniteCanvasProps {
   store: StudioStore; state: StudioState; selectedArtboardId?: string | undefined;
   onSelectArtboard?: ((id: string) => void) | undefined; onOpenProperties?: (() => void) | undefined;
+  dockOpen?: boolean | undefined;
+  onReviewBrief?: (() => void) | undefined;
   onPreview?: ((id: string, mode: 'canvas' | 'fullscreen') => void) | undefined;
 }
-export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtboard, onOpenProperties, onPreview }: InfiniteCanvasProps) {
+export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtboard, onOpenProperties, onPreview, onReviewBrief, dockOpen = false }: InfiniteCanvasProps) {
   const [view, setView] = useState<CanvasTransform>({ x: 60, y: 184, zoom: 1 }); const host = useRef<HTMLDivElement>(null);
   const [theme, setTheme] = useState<CanvasTheme>('dark');
-  const [focus, setFocus] = useState<string>(); const previous = useRef<CanvasTransform | undefined>(undefined);
+  const [focus, setFocus] = useState<string>();
+  const previous = useRef<CanvasTransform | undefined>(undefined);
   const [temporary, setTemporary] = useState<{ id: string; x: number; y: number }>();
   const [guides, setGuides] = useState<SnapGuide[]>([]);
   const boardDrag = useRef<{ id: string; x: number; y: number; startX: number; startY: number } | undefined>(undefined);
@@ -27,19 +31,44 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
   const layouts = artboardLayouts(state.manifest, state.artboards);
   const layoutsRef = useRef(layouts); layoutsRef.current = layouts;
   const selected = selectedArtboardId ?? state.active?.id;
+  const initiallyFitted = useRef(false);
   const fit = (all: boolean) => {
     const candidates = all ? layouts : layouts.filter(board => board.id === selected);
     if (!host.current || !candidates.length) return;
     const x = Math.min(...candidates.map(board => board.x)); const y = Math.min(...candidates.map(board => board.y));
-    const bounds = { x, y, width: Math.max(...candidates.map(board => board.x + board.width)) - x, height: Math.max(...candidates.map(board => board.y + board.height)) - y };
-    setView(fitBounds(bounds, { width: host.current.clientWidth, height: host.current.clientHeight }, 64));
+    const notesWidth = all && state.brief?.contentAssumptions.length ? 214 : 0;
+    const bounds = { x, y, width: Math.max(...candidates.map(board => board.x + board.width)) - x + notesWidth, height: Math.max(...candidates.map(board => board.y + board.height)) - y };
+    // Keep screen-sized section/header and notes clear of floating chrome.
+    const fitted = fitBounds(bounds, { width: host.current.clientWidth, height: Math.max(1, host.current.clientHeight - 216) }, 32);
+    setView({ ...fitted, y: fitted.y + 216 });
   };
+  useEffect(() => {
+    if (!initiallyFitted.current && layouts.length && layouts.every(board => state.artboards[board.id])) { initiallyFitted.current = true; fit(true); }
+  }, [state.manifest, state.artboards]);
+  const previousFocus = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    const entering = previousFocus.current !== focus; previousFocus.current = focus;
+    const element = host.current; if (!focus || !element) return;
+    const board = layoutsRef.current.find(board => board.id === focus); if (!board) return;
+    const fitFocused = () => {
+      const current = layoutsRef.current.find(board => board.id === focus); if (!current) return;
+      const fitted = fitBounds(current, { width: element.clientWidth, height: Math.max(1, element.clientHeight - 120) }, 40);
+      setView({ ...fitted, y: fitted.y + 88 });
+    };
+    // React has committed the dock width before this layout read. A new focus
+    // fits once; toggling its dock only recenters the existing manual zoom.
+    if (entering) fitFocused();
+    else setView(value => ({ ...value, x: element.clientWidth / 2 - (board.x + board.width / 2) * value.zoom }));
+    // A real browser/webview resize refits the focused board to its new bounds.
+    window.addEventListener('resize', fitFocused);
+    return () => window.removeEventListener('resize', fitFocused);
+  }, [focus, dockOpen]);
   const changeZoom = (zoom: number) => setView(value => zoomAt(value, { x: (host.current?.clientWidth ?? 0) / 2, y: (host.current?.clientHeight ?? 0) / 2 }, zoom));
   const select = (id: string) => { onSelectArtboard?.(id); if (state.active?.id !== id) void store.activate(id); };
   const focusBoard = (id: string) => {
     const board = layouts.find(board => board.id === id); if (!board || !host.current) return;
     if (!previous.current) previous.current = view;
-    setFocus(id); select(id); setView(fitBounds(board, { width: host.current.clientWidth, height: host.current.clientHeight }, 64));
+    setFocus(id); select(id);
   };
   const exitFocus = () => { setFocus(undefined); if (previous.current) setView(previous.current); previous.current = undefined; };
   useEffect(() => {
@@ -47,7 +76,7 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') { event.preventDefault(); exitFocus(); }
       const target = event.target instanceof HTMLIFrameElement ? event.target.contentDocument?.activeElement : event.target as Element | null;
-      if (target?.closest('input,textarea,[contenteditable=true]')) return;
+      if (target?.closest('input,textarea,select,[contenteditable=true]')) return;
       if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
         const boards = layoutsRef.current; const index = boards.findIndex(board => board.id === focus); const next = boards[(index + (event.key === 'ArrowLeft' ? -1 : 1) + boards.length) % boards.length];
         if (next) { event.preventDefault(); focusBoard(next.id); }
@@ -99,7 +128,7 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
       else if (drag.current) setView(value => ({ ...value, x: event.clientX - drag.current!.x, y: event.clientY - drag.current!.y }));
     }} onPointerUp={event => { pointers.current.delete(event.pointerId); drag.current = undefined; pinch.current = undefined; }} onPointerCancel={event => { pointers.current.delete(event.pointerId); drag.current = undefined; pinch.current = undefined; }}>
       <div className="canvas-world" style={{ transform: `translate(${view.x}px,${view.y}px) scale(${view.zoom})`, '--dc-inv-zoom': 1 / view.zoom } as CSSProperties}>
-        {sectionBounds && !focus && <div className="dc-sectionhead" style={{ left: sectionBounds.x, top: sectionBounds.y - 136 / view.zoom }}><div className="dc-title">{state.manifest?.name}</div><div className="dc-subtitle">{state.manifest?.variants.map(variant => variant.name).join(' · ')}</div></div>}
+        {sectionBounds && !focus && <div className="dc-sectionhead" style={{ left: sectionBounds.x, top: sectionBounds.y - 116 / view.zoom }}><div className="dc-title">{state.manifest?.name}</div><div className="dc-subtitle">{state.manifest?.variants.map(variant => variant.name).join(' · ')}</div></div>}
         {layouts.map(layout => {
           const document = state.artboards[layout.id]; const board = state.manifest!.variants.flatMap(variant => variant.artboards).find(board => board.id === layout.id)!;
           const x = temporary?.id === board.id ? temporary.x : layout.x; const y = temporary?.id === board.id ? temporary.y : layout.y;
@@ -110,9 +139,10 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
             {state.active?.id === board.id ? <ArtboardEditor document={state.active} store={store} selected={state.selected} /> : <VirtualArtboard document={document} name={board.name} width={layout.width} height={layout.height} url={`${store.client.projectionUrl(board.id)}?revision=${state.projectionVersions[board.id] ?? 0}`} activate={() => select(board.id)} />}
           </ArtboardFrame>;
         })}
+        {!focus && layouts.length > 0 && <div className="dc-notes-anchor" style={{ left: Math.max(...layouts.map(board => board.x + board.width)) + 32, top: Math.min(...layouts.map(board => board.y)) }}><BriefNotes assumptions={state.brief?.contentAssumptions ?? []} /></div>}
         {guides.map(guide => <div key={guide.axis} data-testid="artboard-snap-guide" aria-hidden="true" style={{ position: 'absolute', pointerEvents: 'none', background: '#e348a0', zIndex: 5, ...(guide.axis === 'x' ? { left: guide.position, top: -1000, width: 1 / view.zoom, height: 4000 } : { top: guide.position, left: -1000, height: 1 / view.zoom, width: 4000 }) }} />)}
       </div>
     </div>
-    {state.manifest && !layouts.length && <p>{state.briefConfirmed ? 'No artboards yet. Create an artboard from the navigation panel.' : 'No artboards yet. Confirm the design brief before generating artboards.'}</p>}
+    {!layouts.length && <div className="canvas-state">{!state.manifest ? <><h1>{state.error ? 'Unable to open this design' : 'Opening design…'}</h1><p>{state.error ? 'Check the local connection and reopen the design session.' : 'Loading your local task and artboards.'}</p></> : state.briefConfirmed ? <><h1>Your canvas is ready</h1><p>Create an artboard from Properties to start this confirmed brief.</p></> : <><h1>Review your design brief</h1><p>Confirm the brief in your agent conversation before generating artboards.</p><button onClick={onReviewBrief}>Review brief</button></>}</div>}
   </section>;
 }

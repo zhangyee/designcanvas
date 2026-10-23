@@ -8,6 +8,7 @@ export interface StudioState {
   error?: string | undefined; pending: boolean; projectionVersions: Record<string, number>; canUndo: boolean; canRedo: boolean;
   artboards: Record<string, ArtboardDocumentV1>;
   briefConfirmed: boolean;
+  brief?: BriefV1 | undefined;
   projectHash?: string | undefined;
   activeVariantId?: string | undefined;
 }
@@ -39,7 +40,7 @@ export class StudioStore {
       });
       const documents = await Promise.all(manifest.variants.flatMap(variant => variant.artboards).map(board => this.client.artboard(board.id)));
       const brief = manifest.briefObject ? await this.client.command<BriefV1 | null>('brief show', {}) : null;
-      this.update({ manifest, projectHash: session.projectHash, briefConfirmed: brief?.confirmed === true, artboards: Object.fromEntries(documents.map(document => [document.id, document])) }); const first = manifest.variants.flatMap(variant => variant.artboards)[0]; if (first) await this.activate(first.id);
+      this.update({ manifest, projectHash: session.projectHash, brief: brief ?? undefined, briefConfirmed: brief?.confirmed === true, artboards: Object.fromEntries(documents.map(document => [document.id, document])) }); const first = manifest.variants.flatMap(variant => variant.artboards)[0]; if (first) await this.activate(first.id);
     } catch (error) { this.fail(error); }
   }
   async activate(id: string) {
@@ -118,7 +119,8 @@ export class StudioStore {
   private async refresh(event: RevisionEvent, supplied?: TaskReadView) {
     const manifest = supplied ?? await this.client.manifest(); const versions = { ...this.state.projectionVersions };
     if (event.revision !== this.ownRevision || manifest.taskRevision > (this.state.manifest?.taskRevision ?? 0) + 1 || manifest.taskRevision > event.revision) { this.concurrent = true; this.history = []; this.future = []; }
-    const briefConfirmed = manifest.briefObject === this.state.manifest?.briefObject ? this.state.briefConfirmed : manifest.briefObject ? (await this.client.command<BriefV1 | null>('brief show', {}))?.confirmed === true : false;
+    const brief = manifest.briefObject === this.state.manifest?.briefObject ? this.state.brief : manifest.briefObject ? (await this.client.command<BriefV1 | null>('brief show', {})) ?? undefined : undefined;
+    const briefConfirmed = brief?.confirmed === true;
     const documents = { ...this.state.artboards };
     const previous = this.state.manifest?.variants.flatMap(variant => variant.artboards) ?? [];
     const current = manifest.variants.flatMap(variant => variant.artboards);
@@ -135,7 +137,7 @@ export class StudioStore {
     const variant = manifest.variants.find(item => item.id === this.state.activeVariantId) ?? manifest.variants[0];
     if (!active) { const first = variant?.artboards[0]; if (first) active = await this.client.artboard(first.id); }
     const available = new Set(active?.nodes.map(node => node.id));
-    this.update({ manifest, active, activeVariantId: variant?.id, briefConfirmed, artboards: documents, projectionVersions: versions, status: this.state.status === 'offline' ? 'saved' : this.state.status, selected: this.state.selected.filter(id => available.has(id)), canUndo: !!this.history.length, canRedo: !!this.future.length });
+    this.update({ manifest, active, activeVariantId: variant?.id, brief, briefConfirmed, artboards: documents, projectionVersions: versions, status: this.state.status === 'offline' ? 'saved' : this.state.status, selected: this.state.selected.filter(id => available.has(id)), canUndo: !!this.history.length, canRedo: !!this.future.length });
   }
   async undo() {
     const entry = this.history.at(-1); if (!entry || this.state.pending) return;

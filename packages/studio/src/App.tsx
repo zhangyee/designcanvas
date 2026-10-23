@@ -5,6 +5,7 @@ import type { StudioClient } from './api/client.js';
 import { StudioStore } from './state/studio-store.js';
 import { subscribeEvents } from './sync/events.js';
 import { InfiniteCanvas } from './canvas/InfiniteCanvas.js';
+import { BriefReview } from './shell/BriefReview.js';
 import { StudioChrome } from './shell/StudioChrome.js';
 import { StudioDock } from './shell/StudioDock.js';
 import type { DockTab } from './shell/StudioDock.js';
@@ -15,6 +16,7 @@ const defaultClient = createStudioClient();
 export function App({ client = defaultClient, annotationAdapter }: { client?: StudioClient; annotationAdapter?: AnnotationAdapter }) {
   const store = useMemo(() => new StudioStore(client), [client]);
   const state = useSyncExternalStore(store.subscribe, store.snapshot);
+  const [reviewBrief, setReviewBrief] = useState(false);
   const [clipboard, setClipboard] = useState<LayerClipboard>();
   const [dockOpen, setDockOpen] = useState(false); const [tab, setTab] = useState<DockTab>('properties');
   const [preview, setPreview] = useState<{ id: string; mode: 'canvas' | 'fullscreen' }>();
@@ -41,10 +43,11 @@ export function App({ client = defaultClient, annotationAdapter }: { client?: St
   useEffect(() => { let closed = false; let unsubscribe = () => {}; void store.load().then(() => { if (!closed && store.state.manifest && !store.state.manifest.readOnly) unsubscribe = subscribeEvents(store); }); return () => { closed = true; unsubscribe(); }; }, [store]);
   return <main ref={shell} className={`studio-shell${dockOpen && !state.manifest?.readOnly ? ' studio-dock-open' : ''}`}>
     <div className="studio-workspace">
-      {state.manifest?.readOnly ? <section className="studio-canvas readonly-canvas" aria-label="Read-only design"><p role="alert">{state.manifest.upgradeNotice}</p>{state.manifest.variants.flatMap(variant => variant.artboards).map(board => <article key={board.id}><h2>{board.name}</h2><iframe title={`Read-only: ${board.name}`} src={client.projectionUrl(board.id)} sandbox="allow-same-origin" style={{ width: '100%', height: 600, border: 0 }} /></article>)}</section> : <InfiniteCanvas store={store} state={state} onSelectArtboard={() => { store.select([]); setDockOpen(true); setTab('properties'); }} onOpenProperties={openProperties} onPreview={openPreview} />}
+      {state.manifest?.readOnly ? <section className="studio-canvas readonly-canvas" aria-label="Read-only design"><p role="alert">{state.manifest.upgradeNotice}</p>{state.manifest.variants.flatMap(variant => variant.artboards).map(board => <article key={board.id}><h2>{board.name}</h2><iframe title={`Read-only: ${board.name}`} src={client.projectionUrl(board.id)} sandbox="allow-same-origin" style={{ width: '100%', height: 600, border: 0 }} /></article>)}</section> : <InfiniteCanvas store={store} state={state} dockOpen={dockOpen} onReviewBrief={() => setReviewBrief(true)} onSelectArtboard={() => { store.select([]); setDockOpen(true); setTab('properties'); }} onOpenProperties={openProperties} onPreview={openPreview} />}
       <StudioChrome store={store} state={state} dockOpen={dockOpen} onProperties={() => { if (dockOpen) closeProperties(); else openProperties(); }} onPreview={openPreview} />
     </div>
     {dockOpen && !state.manifest?.readOnly && <StudioDock store={store} state={state} tab={tab} onTabChange={setTab} onClose={closeProperties} clipboard={clipboard} setClipboard={setClipboard} />}
+    {reviewBrief && <BriefReview brief={state.brief} onClose={() => setReviewBrief(false)} />}
     {preview && <Preview store={store} state={state} start={preview.id} mode={preview.mode} close={() => { setPreview(undefined); requestAnimationFrame(() => { const target = previewInvoker.current?.isConnected ? previewInvoker.current : shell.current?.querySelector<HTMLElement>('button[aria-label="Preview prototype"]'); target?.focus(); }); }} />}
   </main>;
 }

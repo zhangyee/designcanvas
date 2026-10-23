@@ -8,6 +8,9 @@ export function createEditor(container: HTMLElement, document: ArtboardDocumentV
     container, height: `${document.height}px`, width: `${document.width}px`,
     storageManager: false, fromElement: false, noticeOnUnload: false,
     telemetry: false, cssIcons: '',
+    // Studio supplies its own chrome; Grapes' hidden default panels enable
+    // component outlines even when the designer has selected nothing.
+    panels: { defaults: [] },
     avoidInlineStyle: false, forceClass: false, keepUnusedStyles: true,
     parser: { optionsHtml: { allowScripts: false, allowUnsafeAttr: false, allowUnsafeAttrValue: false } },
     canvas: { scripts: [], styles: [] },
