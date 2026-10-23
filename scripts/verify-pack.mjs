@@ -72,8 +72,10 @@ async function verify() {
     assert(opening.value.data.browserPageId === 'page-1' && Number.isInteger(opening.value.data.port) && !JSON.stringify(opening.value).includes('/open?t='), 'PACK_OPEN_CONTRACT_INVALID');
     const browser = JSON.parse(await readFile(orcaLog + '.state', 'utf8')); const url = new URL(browser.url); const cookie = browser.cookie;
     assert(url.hostname === '127.0.0.1' && url.port === String(opening.value.data.port), 'PACK_NOT_LOOPBACK'); assert(cookie, 'PACK_NO_SESSION');
-    const navigation = (await readFile(orcaLog, 'utf8')).trim().split('\n').map(line => JSON.parse(line)).find(args => args.includes('--url'));
-    assert(navigation && (await fetch(navigation[navigation.indexOf('--url') + 1], { redirect: 'manual', signal: AbortSignal.timeout(5000) })).status === 401, 'PACK_OPEN_TOKEN_INVALID');
+    assert(browser.redemption?.status === 303 && browser.redemption?.replayStatus === 401, 'PACK_OPEN_TOKEN_INVALID');
+    const artifacts = await readFile(orcaLog, 'utf8') + await readFile(orcaLog + '.state', 'utf8');
+    assert(!/\/open\?t=(?!REDACTED)[^\s"']+/.test(artifacts), 'PACK_OPEN_TOKEN_LEAK');
+    assert(((await lstat(orcaLog + '.state')).mode & 0o777) === 0o600, 'PACK_SESSION_NOT_PRIVATE');
     const studio = await fetch(url, { headers: { cookie } }); const html = await studio.text(); assert(studio.status === 200, 'PACK_STUDIO_UNAVAILABLE');
     const script = html.match(/src="(\/studio-assets\/assets\/[A-Za-z0-9_-]+\.js)"/)?.[1]; assert(script && (await fetch(url.origin + script, { headers: { cookie } })).status === 200, 'PACK_STUDIO_SCRIPT_UNAVAILABLE');
     const response = await fetch(url.origin + '/assets/' + asset, { headers: { cookie } }); assert(response.status === 200 && createHash('sha256').update(Buffer.from(await response.arrayBuffer())).digest('hex') === asset, 'PACK_LOCAL_ASSET_UNAVAILABLE');

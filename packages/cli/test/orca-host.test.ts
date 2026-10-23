@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { openProject } from '@designcanvas/core';
 import { getRuntime, runtimeToken, startServer, stopServer } from '../../server/src/index.js';
 import { fixture } from './cli-fixture.js';
+import { internalRequest } from '../src/server-client.js';
 import { openInOrca, orcaJson, resolveOrcaCommand } from '../src/hosts/orca.js';
 import { clearOpenSessions, readOpenSessions, writeOpenSession } from '../src/hosts/open-sessions.js';
 const fake = resolve('packages/cli/test/fixtures/fake-orca.mjs');
@@ -21,14 +22,14 @@ it('resolves the override verbatim and uses the safe Linux executable', () => {
   expect(resolveOrcaCommand({}, 'linux')).toBe('orca-ide');
 });
 it('creates a new Studio tab and passes shell metacharacters as literal arguments', async () => {
-  const f = await setup(); const url = 'http://127.0.0.1:5100/open?t=secret;$(touch%20bad)';
+  const f = await setup(); const url = 'http://127.0.0.1:5100/open;$(touch%20bad)?t=secret';
   expect(await openInOrca({ url, worktree: 'current', port: 5100 })).toEqual({ browserPageId: 'page-1', reused: false });
-  expect(await f.calls()).toContainEqual(['tab', 'create', '--url', url, '--worktree', 'current', '--json']);
+  expect(await f.calls()).toContainEqual(['tab', 'create', '--url', 'http://127.0.0.1:5100/open;$(touch%20bad)?t=REDACTED', '--worktree', 'current', '--json']);
 });
 it('reuses only a matching loopback port tab and navigates by stable page id', async () => {
   const f = await setup('reuse'); const url = 'http://127.0.0.1:5100/open?t=secret';
   expect(await openInOrca({ url, worktree: 'current', port: 5100 })).toEqual({ browserPageId: 'page-1', reused: true });
-  expect(await f.calls()).toContainEqual(['goto', '--page', 'page-1', '--url', url, '--worktree', 'current', '--json']);
+  expect(await f.calls()).toContainEqual(['goto', '--page', 'page-1', '--url', 'http://127.0.0.1:5100/open?t=REDACTED', '--worktree', 'current', '--json']);
 });
 it('preserves a tab when token redemption times out', async () => {
   const f = await setup('timeout');
@@ -38,7 +39,7 @@ it('preserves a tab when token redemption times out', async () => {
 it.each(['current-fails', 'wrong-current', 'list-current-fails'])('retries the explicit local project path when current selection is unusable (%s)', async mode => {
   const f = await setup(mode);
   await openInOrca({ url: 'http://127.0.0.1:5100/open?t=secret', worktree: f.project, port: 5100 });
-  expect(await f.calls()).toContainEqual(['tab', 'create', '--url', 'http://127.0.0.1:5100/open?t=secret', '--worktree', `path:${f.project}`, '--json']);
+  expect(await f.calls()).toContainEqual(['tab', 'create', '--url', 'http://127.0.0.1:5100/open?t=REDACTED', '--worktree', `path:${f.project}`, '--json']);
 });
 it('rejects a remote worktree before exposing a localhost token', async () => {
   const f = await setup('remote');
@@ -88,10 +89,14 @@ it('opens and reuses a real CLI daemon through Orca without returning or logging
     expect(first.envelope.data).toEqual({ schemaVersion: 1, taskId, browserPageId: 'page-1', port: expect.any(Number), reused: false });
     const second = await f.cli(['open'], { schemaVersion: 1, taskId }); expect(second.envelope.data).toEqual({ ...first.envelope.data, reused: true });
     const status = await f.cli(['status']); expect(status.envelope.data).toEqual({ schemaVersion: 1, running: true, port: first.envelope.data.port, tasks: [{ taskId, browserPageId: 'page-1', port: first.envelope.data.port, openedAt: expect.any(String) }] });
-    const tokenUrl = (await f.calls()).find(call => call.includes('--url'))!; const token = new URL(tokenUrl[tokenUrl.indexOf('--url') + 1]!).searchParams.get('t')!;
-    expect(first.stdout + first.stderr + second.stdout + second.stderr + status.stdout + await readFile(join(f.runtime, f.context.projectHash, 'open-sessions.json'), 'utf8')).not.toContain(token);
-    expect((await fetch(tokenUrl[tokenUrl.indexOf('--url') + 1]!, { redirect: 'manual' })).status).toBe(401);
-    const logs = await readFile(join(f.runtime, f.context.projectHash, 'logs/server.log'), 'utf8').catch(() => ''); expect(logs).not.toContain(token);
+    const browser = JSON.parse(await readFile(f.log + '.state', 'utf8'));
+    expect(browser.redemption).toEqual({ status: 303, replayStatus: 401 });
+    const sessionRecords = await readFile(join(f.runtime, f.context.projectHash, 'open-sessions.json'), 'utf8');
+    const serverLogs = await readFile(join(f.runtime, f.context.projectHash, 'logs/server.log'), 'utf8').catch(() => '');
+    const artifacts = [first.stdout, first.stderr, second.stdout, second.stderr, status.stdout, await readFile(f.log, 'utf8'), await readFile(f.log + '.state', 'utf8'), sessionRecords, serverLogs].join('');
+    expect(/\/open\?t=(?!REDACTED)[^\s"']+/.test(artifacts)).toBe(false);
+    expect((await stat(f.log + '.state')).mode & 0o777).toBe(0o600);
+    expect((await readFile(f.log, 'utf8')).includes(browser.cookie)).toBe(false);
   } finally { expect((await f.cli(['stop'])).exitCode).toBe(0); }
   expect(await f.calls()).toContainEqual(['tab', 'close', '--page', 'page-1', '--worktree', 'current', '--json']);
   expect((await f.cli(['status'])).envelope.data).toEqual({ schemaVersion: 1, running: false, port: null, tasks: [] });
@@ -133,5 +138,28 @@ it('never closes a recorded page after it navigates away from the project server
 it('opens a nested local project in its enclosing current Orca worktree', async () => {
   const f = await setup('nested-project');
   await openInOrca({ url: 'http://127.0.0.1:5100/open?t=secret', worktree: f.project, port: 5100 });
-  expect(await f.calls()).toContainEqual(['tab', 'create', '--url', 'http://127.0.0.1:5100/open?t=secret', '--worktree', 'current', '--json']);
+  expect(await f.calls()).toContainEqual(['tab', 'create', '--url', 'http://127.0.0.1:5100/open?t=REDACTED', '--worktree', 'current', '--json']);
+});
+
+it.each(['create', 'reuse', 'timeout'])('never persists a real one-time credential in fake artifacts (%s)', async mode => {
+  const f = await setup(mode); vi.stubEnv('FAKE_ORCA_REDEEM', '1'); await f.cli(['init']);
+  const taskId = (await f.cli(['task', 'create'], { schemaVersion: 1, name: 'Private fixture' })).envelope.data.taskId;
+  const runtime = await startServer(f.context);
+  try {
+    if (mode === 'reuse') await writeFile(f.log + '.state', JSON.stringify({ url: `http://127.0.0.1:${runtime.port}/studio` }), { mode: 0o600 });
+    const response = await internalRequest(f.context, '/internal/open', { taskId });
+    const { url } = await response.json() as { url: string }; const token = new URL(url).searchParams.get('t')!;
+    const outcome = await openInOrca({ url, worktree: f.project, port: runtime.port, timeoutMs: 100 }).catch(error => ({ code: error.code, message: error.message }));
+    expect(JSON.stringify(outcome).includes(token) || JSON.stringify(outcome).includes(url)).toBe(false);
+    if (mode === 'timeout') expect(outcome).toMatchObject({ code: 'OPEN_TIMEOUT' });
+    else expect(outcome).toEqual({ browserPageId: 'page-1', reused: mode === 'reuse' });
+    const names = (await readdir(f.root)).filter(name => name.startsWith('orca.jsonl'));
+    expect(names.length).toBeGreaterThan(0);
+    for (const name of names) {
+      const contents = await readFile(join(f.root, name), 'utf8');
+      expect(contents.includes(token) || contents.includes(url)).toBe(false);
+    }
+    expect((await stat(f.log + '.state')).mode & 0o777).toBe(0o600);
+    if (mode !== 'timeout') expect(JSON.parse(await readFile(f.log + '.state', 'utf8')).redemption).toEqual({ status: 303, replayStatus: 401 });
+  } finally { await stopServer(f.context); }
 });
