@@ -1,4 +1,4 @@
-import { test, expect, core, ids } from './fixture.js';
+import { taskAction, test, expect, core, ids } from './fixture.js';
 test('remote edits refresh active canonical state and changed inactive projections', async ({ page, design }) => {
   await design.open();
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'node.patch', artboardId: design.artboard.id, nodeId: ids[0]!, path: ['style', 'color'], value: 'rgb(255, 0, 0)' }] });
@@ -21,7 +21,7 @@ test('preserves safe concurrent property edits and never offers an undo that era
   await page.mouse.move(box.x + 10, box.y + 10); await page.mouse.down(); await page.mouse.move(box.x + 50, box.y + 10, { steps: 5 });
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'node.patch', artboardId: design.artboard.id, nodeId: ids[0]!, path: ['style', 'color'], value: 'red' }] });
   await page.mouse.up(); await expect(node).toHaveCSS('left', '40px'); await expect(node).toHaveCSS('color', 'rgb(255, 0, 0)');
-  await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
+  await expect((await taskAction(page, 'Undo'))).toBeDisabled();
 });
 test('refreshes only changed inactive projections and retains the active editor', async ({ page, design }) => {
   await design.open(); const manifest = await core.readTask(design.project, design.taskId); const second = manifest.variants[0]!.artboards[1]!;

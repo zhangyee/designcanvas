@@ -1,4 +1,4 @@
-import { test, expect, core } from './fixture.js';
+import { taskAction, viewAction, test, expect, core } from './fixture.js';
 test.setTimeout(15000);
 for (const layout of ['Free', 'Row inline', 'Row class', 'Column class', 'Grid class'] as const) test(`alignment uses rendered ${layout} geometry and axes`, async ({ page, design }) => {
   const inline = layout === 'Row inline' ? 'display:flex;flex-direction:row' : '';
@@ -7,14 +7,14 @@ for (const layout of ['Free', 'Row inline', 'Row class', 'Column class', 'Grid c
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard: board }] }); await design.open();
   const [parent, first, other] = board.nodes.map(node => node.id); const frame = page.frameLocator('.gjs-frame'); const a = frame.getByText('First', { exact: true }); const b = frame.getByText('Other', { exact: true });
   const before = await a.evaluate(element => ({ x: (element as HTMLElement).offsetLeft, y: (element as HTMLElement).offsetTop, width: (element as HTMLElement).offsetWidth }));
-  for (let index = 0; index < 3; index++) await page.getByRole('button', { name: 'Zoom out', exact: true }).click();
+  for (let index = 0; index < 3; index++) await (await viewAction(page, 'Zoom out')).click();
   await page.locator(`[data-layer-id="${first}"]`).click(); await page.locator(`[data-layer-id="${other}"]`).click({ modifiers: ['Shift'] });
   await page.getByLabel('Align / distribute').selectOption(layout === 'Column class' ? 'bottom' : 'right');
   await expect(page.getByRole('status')).toHaveText('saved');
   if (layout === 'Free') {
     await expect.poll(() => a.evaluate(element => (element as HTMLElement).offsetLeft)).toBe(400);
     expect(await b.evaluate(element => (element as HTMLElement).offsetLeft)).toBe(320);
-    await page.getByRole('button', { name: 'Undo', exact: true }).click(); await expect.poll(() => b.evaluate(element => (element as HTMLElement).offsetLeft)).toBe(160);
+    await (await taskAction(page, 'Undo')).click(); await expect.poll(() => b.evaluate(element => (element as HTMLElement).offsetLeft)).toBe(160);
   } else {
     const target = frame.locator(`[data-dc-id="${parent}"]`);
     await expect(target).toHaveCSS(layout === 'Grid class' ? 'justify-items' : 'justify-content', layout === 'Grid class' ? 'end' : 'flex-end');

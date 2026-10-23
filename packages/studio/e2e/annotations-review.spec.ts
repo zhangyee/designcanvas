@@ -1,4 +1,4 @@
-import { test, expect, core } from './fixture.js';
+import { viewAction, test, expect, core } from './fixture.js';
 import type { AnnotationSurface } from '../src/annotations/surface.js';
 import type { Page } from '@playwright/test';
 
@@ -27,7 +27,7 @@ test('annotations reject an old visible projection while its replacement is load
     (updated.projectData.pages as { component: { components: { components: { content: string }[] }[] } }[])[0]!.component.components[0]!.components[0]!.content = 'Changed label';
     await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 2, operations: [{ type: 'artboard.replace', artboard: updated }] });
     await requestedPromise;
-    await expect(page.locator('.studio-status')).toContainText('revision 3');
+    await page.getByRole('button', { name: 'Save status details', exact: true }).click(); await expect(page.locator('.studio-status')).toContainText('revision 3');
     const delayed = page.locator('iframe[title="Preview: Updated second"]');
     await expect(delayed.contentFrame().locator('body')).toHaveAttribute('data-dc-task-revision', '2');
     await expect(delayed.contentFrame().getByText('Layer 1', { exact: true })).toBeVisible();
@@ -93,7 +93,7 @@ for (const zoomed of [false, true]) for (const coverage of ['full', 'partial'] a
     await design.open();
     const frame = page.locator('iframe[title="Preview: Second"]');
     await expect(frame.contentFrame().locator('body')).toHaveAttribute('data-dc-task-revision', '2');
-    if (zoomed) await page.getByRole('button', { name: 'Zoom out', exact: true }).click();
+    if (zoomed) await (await viewAction(page, 'Zoom out')).click();
     // Artboard actions use outside-card chrome; activation uses the passive host.
     // Preserve native ownership checks with a real tool-sized obstruction in its old home.
     await frame.evaluate(element => { const tool = document.createElement('button'); tool.textContent = 'Synthetic tool'; tool.setAttribute('aria-label', 'Synthetic tool'); tool.style.cssText = 'position:absolute;left:4px;top:4px;width:90px;height:28px;margin:0;padding:0;z-index:2'; element.parentElement!.append(tool); });
@@ -246,7 +246,7 @@ for (const mode of ['normal', 'zoom', 'transformed'] as const) for (const size o
   test(`annotations return only owned pixels at a ${size}px circular handle corner (${mode})`, async ({ page, design }) => {
     await installShim(page); await design.open();
     await page.getByRole('button', { name: 'Layer 1', exact: true }).click();
-    if (mode === 'zoom') await page.getByRole('button', { name: 'Zoom out', exact: true }).click();
+    if (mode === 'zoom') await (await viewAction(page, 'Zoom out')).click();
     const handle = page.frameLocator('.gjs-frame').locator('.moveable-control[data-direction="se"]');
     await expect(handle).toBeVisible();
     if (mode === 'transformed') await handle.evaluate(element => Object.assign((element as HTMLElement).style, { left: '180px', top: '120px', transform: 'rotate(30deg) scale(1.2, 0.8)' }));

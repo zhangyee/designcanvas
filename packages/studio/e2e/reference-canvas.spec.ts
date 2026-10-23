@@ -1,4 +1,4 @@
-import { test, expect, core, ids } from './fixture.js';
+import { zoomControl, test, expect, core, ids } from './fixture.js';
 import type { AnnotationSurface } from '../src/annotations/surface.js';
 import { board } from '../test/editing-fixture.js';
 
@@ -8,16 +8,17 @@ test('reference headers keep screen size, first click activates, and focus resto
   await page.addInitScript(() => { const host = window as unknown as { designCanvasAnnotations: unknown; annotationSurface?: unknown }; host.designCanvasAnnotations = { registerSurface(surface: unknown) { host.annotationSurface = surface; return () => { delete host.annotationSurface; }; } }; });
   await design.open();
   for (const zoom of [34, 90]) {
-    await page.getByRole('spinbutton', { name: 'Canvas zoom percent', exact: true }).fill(String(zoom));
-    await page.getByRole('spinbutton', { name: 'Canvas zoom percent', exact: true }).press('Enter');
+    await (await zoomControl(page)).fill(String(zoom));
+    await (await zoomControl(page)).press('Enter');
+    await page.keyboard.press('Escape');
     await page.screenshot({ path: `.superpowers/sdd/2026-10-23-studio-reference-ui/task-1-canvas-${zoom}.png` });
     for (const header of await page.locator('.dc-header').all()) {
       const headerBox = (await header.boundingBox())!; const card = (await header.locator('..').locator('.dc-card').boundingBox())!;
       expect(headerBox.height).toBeCloseTo(24, 0); expect(headerBox.y + headerBox.height).toBeLessThanOrEqual(card.y);
     }
   }
-  await page.getByRole('spinbutton', { name: 'Canvas zoom percent', exact: true }).fill('34');
-  await page.getByRole('spinbutton', { name: 'Canvas zoom percent', exact: true }).press('Enter');
+  await (await zoomControl(page)).fill('34');
+  await (await zoomControl(page)).press('Enter');
   const second = page.locator('[data-dc-artboard]').nth(1);
   const projection = second.locator('iframe'); await expect(projection).toHaveAttribute('sandbox', 'allow-same-origin');
   const projectionCsp = await projection.evaluate(el => (el as HTMLIFrameElement).contentDocument?.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content'));
@@ -56,18 +57,18 @@ test('wheel gestures over the active iframe pan and zoom the canvas at the point
   const panned = (await frame.boundingBox())!; expect(panned.x).toBeCloseTo(box.x - 32, 0); expect(panned.y).toBeCloseTo(box.y - 45, 0);
   const pointer = { x: panned.x + 200, y: panned.y + 150 };
   await frame.evaluate((element, point) => (element as HTMLIFrameElement).contentDocument!.body.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -20, clientX: point.x, clientY: point.y })), { x: 200, y: 150 });
-  await expect(page.getByRole('spinbutton', { name: 'Canvas zoom percent' })).toHaveValue('122');
+  await expect(page.getByRole('button', { name: 'View options', exact: true })).toHaveText('122%');
   const zoomed = (await frame.boundingBox())!; const scale = zoomed.width / panned.width;
   expect(zoomed.x + 200 * scale).toBeCloseTo(pointer.x, 0); expect(zoomed.y + 150 * scale).toBeCloseTo(pointer.y, 0);
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
 });
 
 test('numeric zoom displays its bounded value even when already at a limit', async ({ page, design }) => {
-  await design.open(); const zoom = page.getByRole('spinbutton', { name: 'Canvas zoom percent' });
-  await zoom.fill('800'); await zoom.press('Enter'); await expect(zoom).toHaveValue('800');
-  await zoom.fill('1000'); await zoom.press('Enter'); await expect(zoom).toHaveValue('800');
-  await zoom.fill('1'); await zoom.press('Enter'); await expect(zoom).toHaveValue('10');
-  await zoom.fill('0.5'); await zoom.press('Enter'); await expect(zoom).toHaveValue('10');
+  await design.open(); const zoom = (await zoomControl(page));
+  await zoom.fill('800'); await zoom.press('Enter'); await expect(page.getByRole('button', { name: 'View options', exact: true })).toHaveText('800%');
+  await zoom.fill('1000'); await zoom.press('Enter'); await expect(page.getByRole('button', { name: 'View options', exact: true })).toHaveText('800%');
+  await zoom.fill('1'); await zoom.press('Enter'); await expect(page.getByRole('button', { name: 'View options', exact: true })).toHaveText('10%');
+  await zoom.fill('0.5'); await zoom.press('Enter'); await expect(page.getByRole('button', { name: 'View options', exact: true })).toHaveText('10%');
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
 });
 

@@ -16,6 +16,7 @@ const defaultClient = createStudioClient();
 export function App({ client = defaultClient, annotationAdapter }: { client?: StudioClient; annotationAdapter?: AnnotationAdapter }) {
   const store = useMemo(() => new StudioStore(client), [client]);
   const state = useSyncExternalStore(store.subscribe, store.snapshot);
+  const [tool, setTool] = useState<'select' | 'hand'>('select'); const [exportRequest, setExportRequest] = useState(0);
   const [reviewBrief, setReviewBrief] = useState(false);
   const [clipboard, setClipboard] = useState<LayerClipboard>();
   const [dockOpen, setDockOpen] = useState(false); const [tab, setTab] = useState<DockTab>('properties');
@@ -24,7 +25,7 @@ export function App({ client = defaultClient, annotationAdapter }: { client?: St
   const selectionIdentity = JSON.stringify([state.active?.id, state.selected]);
   const selectionSeen = useRef(selectionIdentity); const revealSelection = useRef(false);
   const openProperties = () => { invoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setTab('properties'); setDockOpen(true); requestAnimationFrame(() => shell.current?.querySelector<HTMLElement>('[role=tab][aria-selected=true]')?.focus()); };
-  const closeProperties = () => { setDockOpen(false); requestAnimationFrame(() => { const target = invoker.current?.isConnected ? invoker.current : shell.current?.querySelector<HTMLElement>('button[aria-label="Properties"]'); target?.focus(); }); };
+  const closeProperties = () => { setDockOpen(false); requestAnimationFrame(() => { const target = invoker.current?.isConnected ? invoker.current : shell.current?.querySelector<HTMLElement>('button[aria-label="Task menu"]'); target?.focus(); }); };
   const openPreview = (id: string, mode: 'canvas' | 'fullscreen') => { previewInvoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setPreview({ id, mode }); };
   useEffect(() => {
     if (selectionSeen.current !== selectionIdentity) { selectionSeen.current = selectionIdentity; revealSelection.current = !!state.selected.length; }
@@ -43,8 +44,8 @@ export function App({ client = defaultClient, annotationAdapter }: { client?: St
   useEffect(() => { let closed = false; let unsubscribe = () => {}; void store.load().then(() => { if (!closed && store.state.manifest && !store.state.manifest.readOnly) unsubscribe = subscribeEvents(store); }); return () => { closed = true; unsubscribe(); }; }, [store]);
   return <main ref={shell} className={`studio-shell${dockOpen && !state.manifest?.readOnly ? ' studio-dock-open' : ''}`}>
     <div className="studio-workspace">
-      {state.manifest?.readOnly ? <section className="studio-canvas readonly-canvas" aria-label="Read-only design"><p role="alert">{state.manifest.upgradeNotice}</p>{state.manifest.variants.flatMap(variant => variant.artboards).map(board => <article key={board.id}><h2>{board.name}</h2><iframe title={`Read-only: ${board.name}`} src={client.projectionUrl(board.id)} sandbox="allow-same-origin" style={{ width: '100%', height: 600, border: 0 }} /></article>)}</section> : <InfiniteCanvas store={store} state={state} dockOpen={dockOpen} onReviewBrief={() => setReviewBrief(true)} onSelectArtboard={() => { store.select([]); setDockOpen(true); setTab('properties'); }} onOpenProperties={openProperties} onPreview={openPreview} />}
-      <StudioChrome store={store} state={state} dockOpen={dockOpen} onProperties={() => { if (dockOpen) closeProperties(); else openProperties(); }} onPreview={openPreview} />
+      {state.manifest?.readOnly ? <section className="studio-canvas readonly-canvas" aria-label="Read-only design"><p role="alert">{state.manifest.upgradeNotice}</p>{state.manifest.variants.flatMap(variant => variant.artboards).map(board => <article key={board.id}><h2>{board.name}</h2><iframe title={`Read-only: ${board.name}`} src={client.projectionUrl(board.id)} sandbox="allow-same-origin" style={{ width: '100%', height: 600, border: 0 }} /></article>)}</section> : <InfiniteCanvas tool={tool} onExport={async id => { if (store.state.active?.id !== id) await store.activate(id); setExportRequest(value => value + 1); }} store={store} state={state} dockOpen={dockOpen} onReviewBrief={() => setReviewBrief(true)} onSelectArtboard={() => { store.select([]); setDockOpen(true); setTab('properties'); }} onOpenProperties={openProperties} onPreview={openPreview} />}
+      <StudioChrome tool={tool} onTool={setTool} exportRequest={exportRequest} store={store} state={state} dockOpen={dockOpen} onProperties={() => { if (dockOpen) closeProperties(); else openProperties(); }} onPreview={openPreview} />
     </div>
     {dockOpen && !state.manifest?.readOnly && <StudioDock store={store} state={state} tab={tab} onTabChange={setTab} onClose={closeProperties} clipboard={clipboard} setClipboard={setClipboard} />}
     {reviewBrief && <BriefReview brief={state.brief} onClose={() => setReviewBrief(false)} />}

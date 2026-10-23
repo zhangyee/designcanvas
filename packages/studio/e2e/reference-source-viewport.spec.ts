@@ -1,4 +1,4 @@
-import { test, expect, core, confirmedBrief } from './fixture.js';
+import { viewOptions, zoomControl, test, expect, core, confirmedBrief } from './fixture.js';
 import { board } from '../test/editing-fixture.js';
 import type { Page } from '@playwright/test';
 const transform = (page: Page) => page.locator('.canvas-world').evaluate(element => { const m = new DOMMatrixReadOnly(getComputedStyle(element).transform); return { x: m.e, y: m.f, zoom: m.a }; });
@@ -26,8 +26,9 @@ test('source wheel classification and native gestures preserve the cursor withou
 
 test('view and theme restore for the matching project/task and canonical refresh keeps manual view', async ({ page, design }) => {
   await design.open({ properties: false });
-  await page.getByRole('spinbutton', { name: 'Canvas zoom percent' }).fill('50'); await page.getByRole('spinbutton', { name: 'Canvas zoom percent' }).press('Enter');
+  await (await zoomControl(page)).fill('50'); await (await zoomControl(page)).press('Enter');
   await page.locator('.canvas-viewport').dispatchEvent('wheel', { deltaX: 12.5, deltaY: 15.5 });
+  await viewOptions(page);
   await page.getByRole('combobox', { name: 'Canvas theme' }).selectOption('warm');
   const before = await transform(page);
   const task = await core.readTask(design.project, design.taskId);
@@ -52,7 +53,7 @@ test('world SVG grid scales its stroke and nonempty variants occupy separate row
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: task.taskRevision, operations: [{ type: 'variant.create', variantId: crypto.randomUUID(), artboards: [second, placed] }, { type: 'variant.create', variantId: crypto.randomUUID(), artboards: [] }] });
   await design.open({ properties: false, view: 'initial' });
   await expect(page.locator('.dc-sectionhead')).toHaveCount(2);
-  const zoom = page.getByRole('spinbutton', { name: 'Canvas zoom percent' }); await zoom.fill('50'); await zoom.press('Enter');
+  const zoom = (await zoomControl(page)); await zoom.fill('50'); await zoom.press('Enter');
   const first = await page.locator('[data-dc-artboard]').first().boundingBox(); const next = await page.locator(`[data-dc-artboard="${second.id}"]`).boundingBox();
   expect(next!.y - first!.y - first!.height).toBeCloseTo(175, 0);
   const grid = page.locator('.canvas-world .dc-world-grid'); await expect(grid).toHaveCount(1);
@@ -78,6 +79,7 @@ test('Fit all contains every section and iframe zoom anchors a lower row through
   await design.open({ properties: false, view: 'initial' });
   const chromeBottom = await page.locator('.studio-title-capsule,.canvas-tools').evaluateAll(elements => Math.max(...elements.map(element => element.getBoundingClientRect().bottom)));
   for (const item of await page.locator('.dc-sectionhead,.dc-card').all()) { const rect = (await item.boundingBox())!; expect(rect.y).toBeGreaterThanOrEqual(chromeBottom + 31); expect(rect.y + rect.height).toBeLessThan(834); }
+  await viewOptions(page);
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
   for (const item of await page.locator('.dc-sectionhead,.dc-card').all()) { const rect = (await item.boundingBox())!; expect(rect.y).toBeGreaterThanOrEqual(chromeBottom + 31); expect(rect.y + rect.height).toBeLessThan(834); }
   await page.locator(`[data-dc-artboard="${lower.id}"] .dc-card`).click({ position: { x: 50, y: 50 } });
@@ -158,6 +160,7 @@ for (const failure of ['asynchronous transaction', 'begin revision guard', 'pend
 
 for (const size of [{ width: 1097, height: 480 }, { width: 650, height: 420 }]) test(`Fit all uses actual chrome and maximizes the usable area at ${size.width}x${size.height}`, async ({ page, design }) => {
   await page.setViewportSize(size); await design.open({ properties: false, view: 'initial' });
+  await viewOptions(page);
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
   const scene = await page.locator('.dc-sectionhead,.dc-card').evaluateAll(elements => { const rects = elements.map(element => element.getBoundingClientRect()); return { top: Math.min(...rects.map(rect => rect.top)), bottom: Math.max(...rects.map(rect => rect.bottom)) }; });
   const chromeBottom = await page.locator('.studio-title-capsule,.canvas-tools').evaluateAll(elements => Math.max(...elements.map(element => element.getBoundingClientRect().bottom)));

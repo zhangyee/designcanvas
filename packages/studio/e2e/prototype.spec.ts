@@ -1,4 +1,4 @@
-import { test, expect, ids, core } from './fixture.js';
+import { taskAction, viewAction, test, expect, ids, core } from './fixture.js';
 
 test('prototype edits select and preview navigates with back and restart; snapshots restore forward', async ({ page, design }) => {
   await design.open();
@@ -9,7 +9,7 @@ test('prototype edits select and preview navigates with back and restart; snapsh
   expect(before.taskRevision).toBe(2);
   await page.frameLocator('.gjs-frame').locator(`[data-dc-id="${ids[0]}"]`).click();
   await expect(page.getByLabel('Editor: Page', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Preview prototype', exact: true }).click();
+  await (await taskAction(page, 'Preview prototype')).click();
   await page.getByRole('button', { name: 'Play on canvas', exact: true }).click();
   await page.frameLocator('iframe[title="Prototype: Page"]').locator(`[data-dc-id="${ids[0]}"]`).click();
   await expect(page.locator('iframe[title="Prototype: Second"]')).toBeVisible();
@@ -31,7 +31,7 @@ test('prototype edits select and preview navigates with back and restart; snapsh
   await page.getByRole('button', { name: 'Restore Linked design', exact: true }).click();
   await expect.poll(async () => (await core.readTask(design.project, design.taskId)).taskRevision).toBe(5);
   await expect(page.getByLabel('Navigate to artboard')).not.toHaveValue('');
-  await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
+  await expect((await taskAction(page, 'Undo'))).toBeDisabled();
 });
 
 test('prototype variants are explicitly created and never reuse numbers on deletion', async ({ page, design }) => {
@@ -69,7 +69,7 @@ test('prototype annotation shim registers one shell surface and resolves element
   expect(result.region).toMatchObject({ metadata: { ...metadata, label: 'Page' }, region: { x: 0, width: 50, height: 20 } });
   expect((result.region as { region: { y: number } }).region.y).toBeCloseTo(0, 1);
   expect(result.board).toEqual({ metadata: { ...metadata, label: 'Page' } });
-  await page.getByRole('button', { name: 'Zoom out', exact: true }).click();
+  await (await viewAction(page, 'Zoom out')).click();
   const scaled = (await node.boundingBox())!;
   const region = await page.evaluate(bounds => (window as unknown as { annotationSurfaces: { resolveRegion(rect: unknown): unknown }[] }).annotationSurfaces[0]!.resolveRegion({ x: bounds.x, y: bounds.y, width: bounds.width / 2, height: bounds.height / 2 }), scaled);
   const logical = (region as { region: { x: number; y: number; width: number; height: number } }).region;
@@ -84,7 +84,7 @@ test('prototype preview keeps form fields static and never executes scripts or r
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard }] });
   const remote: string[] = []; page.on('request', request => { if (request.url().startsWith('https://example.invalid')) remote.push(request.url()); });
   await design.open(); const url = page.url();
-  await page.getByRole('button', { name: 'Preview prototype', exact: true }).click();
+  await (await taskAction(page, 'Preview prototype')).click();
   await page.getByRole('button', { name: 'Play on canvas', exact: true }).click();
   const frame = page.frameLocator('iframe[title="Prototype: Page"]');
   const input = frame.locator(`[data-dc-id="${field}"]`); await input.click(); await input.press('End'); await input.press('A');

@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { runtimeToken } from '../../server/src/runtime.js';
-import { test, expect, core, confirmedBrief, ids } from './fixture.js';
+import { viewOptions, taskAction, zoomControl, test, expect, core, confirmedBrief, ids } from './fixture.js';
 import { board } from '../test/editing-fixture.js';
 import type { AnnotationSurface } from '../src/annotations/surface.js';
 
@@ -21,7 +21,7 @@ test('unconfirmed empty design has one centered review action that reads the rea
   await expect(dialog).toContainText('Review this actual goal'); await expect(dialog).toContainText('Awaiting confirmation');
   await expect(dialog).toContainText('Keep the actual navigation'); await expect(dialog).toContainText('Synthetic cover image'); await expect(dialog).toContainText('pending');
   await page.getByRole('button', { name: 'Close brief', exact: true }).click();
-  await page.getByRole('button', { name: 'Properties', exact: true }).click();
+  await (await taskAction(page, 'Properties')).click();
   await page.getByText('Artboard actions', { exact: true }).click();
   await expect(page.getByRole('button', { name: 'New artboard', exact: true })).toBeDisabled();
   await expect(page.locator('[data-dc-artboard]')).toHaveCount(0);
@@ -34,10 +34,11 @@ test('brief notes use reference tokens, update after a real transaction, and dis
   await design.open({ properties: false, view: 'initial' }); const note = page.getByRole('note', { name: 'Brief assumption 1' });
   await expect(note).toContainText('Synthetic copy for comparison'); await expect(note).toHaveCSS('background-color', 'rgb(254, 244, 168)');
   await expect(note).toHaveCSS('color', 'rgb(90, 74, 42)'); await expect(note).toHaveCSS('font-size', '14px'); await expect(note).toHaveCSS('line-height', '19.6px');
-  const zoom = page.getByRole('spinbutton', { name: 'Canvas zoom percent', exact: true });
+  const zoom = (await zoomControl(page));
   await zoom.fill('34'); await zoom.press('Enter'); const at34 = (await note.boundingBox())!.width; expect(at34).toBeLessThan(70);
   await zoom.fill('90'); await zoom.press('Enter'); const at90 = (await note.boundingBox())!.width;
   expect(at90 / at34).toBeCloseTo(90 / 34, 2);
+  await viewOptions(page);
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
   expect(await page.frameLocator('.gjs-frame').getByText('Synthetic copy for comparison').count()).toBe(0);
   const noteBox = (await note.boundingBox())!;
@@ -57,7 +58,8 @@ test('first populated overview fits mixed boards and chrome once, then preserves
   const title = (await page.locator('.dc-sectionhead').boundingBox())!; const capsule = (await page.locator('.studio-title-capsule').boundingBox())!;
   expect(title.y).toBeGreaterThan(capsule.y + capsule.height + 20);
   const note = (await page.getByRole('note').boundingBox())!; expect(note.x + note.width).toBeLessThan(1097); expect(note.y).toBeGreaterThan(100);
-  const zoom = page.getByRole('spinbutton', { name: 'Canvas zoom percent', exact: true }); await zoom.fill('34'); await zoom.press('Enter');
+  const zoom = (await zoomControl(page)); await zoom.fill('34'); await zoom.press('Enter');
+  await page.keyboard.press('Escape');
   await page.screenshot({ path: '.superpowers/sdd/2026-10-23-studio-reference-ui/task-3-dark-34.png' });
   const before = await page.locator('.canvas-world').getAttribute('style');
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 2, operations: [{ type: 'brief.set', brief: { ...confirmedBrief, contentAssumptions: ['Updated without moving view'] } }] });
@@ -68,9 +70,10 @@ test('focused arrow shortcuts leave a native selector alone and clean content re
   await page.setViewportSize({ width: 1097, height: 850 });
   await page.addInitScript(() => { const host = window as unknown as { designCanvasAnnotations: unknown; annotationSurface?: unknown }; host.designCanvasAnnotations = { registerSurface(surface: unknown) { host.annotationSurface = surface; return () => {}; } }; });
   await design.open({ properties: false, view: 'initial' }); await page.locator('.canvas-artboard').first().hover(); await page.getByRole('button', { name: 'Focus Page', exact: true }).click();
+  await viewOptions(page);
   const theme = page.getByLabel('Canvas theme', { exact: true }); await theme.focus(); await theme.press('ArrowRight');
   await expect(page.locator('.canvas-artboard').first().locator('.gjs-editor')).toHaveCount(1);
-  await theme.selectOption('light'); const zoom = page.getByRole('spinbutton', { name: 'Canvas zoom percent', exact: true }); await zoom.fill('90'); await zoom.press('Enter');
+  await theme.selectOption('light'); const zoom = (await zoomControl(page)); await zoom.fill('90'); await zoom.press('Enter');
   await expect(page.locator('.canvas-viewport')).toHaveCSS('background-color', 'rgb(237, 237, 235)');
   const focusedCard = (await page.locator('.dc-focused .dc-card').boundingBox())!;
   expect(focusedCard.x).toBeGreaterThanOrEqual(16); expect(focusedCard.x + focusedCard.width).toBeLessThanOrEqual(781);
@@ -111,10 +114,10 @@ test('focus fits the committed dock width, keeps manual zoom through dock toggle
   await page.locator('.canvas-artboard').first().hover(); await page.getByRole('button', { name: 'Focus Page', exact: true }).click();
   const card = page.locator('.dc-focused .dc-card');
   await expect.poll(async () => { const box = (await card.boundingBox())!; return box.x + box.width; }).toBeLessThanOrEqual(781);
-  const zoom = page.getByRole('spinbutton', { name: 'Canvas zoom percent', exact: true }); await zoom.fill('90'); await zoom.press('Enter');
-  await page.getByRole('button', { name: 'Close properties', exact: true }).click(); await expect(zoom).toHaveValue('90');
+  const zoom = (await zoomControl(page)); await zoom.fill('90'); await zoom.press('Enter');
+  await page.getByRole('button', { name: 'Close properties', exact: true }).click(); await expect(page.getByRole('button', { name: 'View options', exact: true })).toHaveText('90%');
   await expect.poll(async () => { const box = (await card.boundingBox())!; return box.x + box.width / 2; }).toBeCloseTo(548.5, 0);
-  await page.getByRole('button', { name: 'Properties', exact: true }).click(); await expect(zoom).toHaveValue('90');
+  await (await taskAction(page, 'Properties')).click(); await expect(page.getByRole('button', { name: 'View options', exact: true })).toHaveText('90%');
   await expect.poll(async () => { const box = (await card.boundingBox())!; return box.x + box.width; }).toBeLessThanOrEqual(781);
   await page.setViewportSize({ width: 997, height: 760 });
   await expect.poll(async () => { const box = (await card.boundingBox())!; return box.x; }).toBeGreaterThanOrEqual(16);
@@ -129,7 +132,7 @@ test('focus fits the committed dock width, keeps manual zoom through dock toggle
 test('real resize fits the latest canonical dimensions without refitting an external edit', async ({ page, design }) => {
   await page.setViewportSize({ width: 1097, height: 850 }); await design.open({ properties: false, view: 'initial' });
   await page.locator('.canvas-artboard').first().hover(); await page.getByRole('button', { name: 'Focus Page', exact: true }).click();
-  const zoom = page.getByRole('spinbutton', { name: 'Canvas zoom percent', exact: true }); await zoom.fill('90'); await zoom.press('Enter');
+  const zoom = (await zoomControl(page)); await zoom.fill('90'); await zoom.press('Enter');
   const before = await page.locator('.canvas-world').getAttribute('style');
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard: { ...design.artboard, width: 1000 } }] });
   await expect(page.getByLabel('Artboard width', { exact: true })).toHaveValue('1000'); await expect(page.locator('.canvas-world')).toHaveAttribute('style', before!);
@@ -154,7 +157,8 @@ for (const kind of ['tall stack', 'long wrapped text'] as const) test(`initial o
     }
   };
   await visibleScene();
-  const zoom = page.getByRole('spinbutton', { name: 'Canvas zoom percent', exact: true }); await zoom.fill('90'); await zoom.press('Enter');
+  const zoom = (await zoomControl(page)); await zoom.fill('90'); await zoom.press('Enter');
+  await viewOptions(page);
   await page.getByRole('button', { name: 'Fit all', exact: true }).click(); await visibleScene();
   const before = await page.locator('.canvas-world').getAttribute('style');
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 2, operations: [{ type: 'brief.set', brief: { ...confirmedBrief, contentAssumptions: [...assumptions, 'A later assumption must not refit the chosen view.'] } }] });

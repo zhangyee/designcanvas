@@ -14,7 +14,7 @@ export function readViewportPreference(raw: string | null): Preference | undefin
   } catch { return; }
 }
 /** UI-only preferences and source input kinetics; canonical writes never enter here. */
-export function useViewport(host: RefObject<HTMLDivElement | null>, world: RefObject<HTMLDivElement | null>, key: string | undefined, onBackground: () => void) {
+export function useViewport(host: RefObject<HTMLDivElement | null>, world: RefObject<HTMLDivElement | null>, key: string | undefined, onBackground: () => void, hand = false) {
   const current = useRef<CanvasTransform>({ ...initial }); const restored = useRef(false);
   const [revision, render] = useState(0); const themeRef = useRef<CanvasTheme>('dark');
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -100,8 +100,11 @@ export function useViewport(host: RefObject<HTMLDivElement | null>, world: RefOb
   const point = (x: number, y: number) => { const rect = host.current!.getBoundingClientRect(); return { x: x - rect.x, y: y - rect.y }; };
   const onPointerDown: PointerEventHandler<HTMLDivElement> = event => {
     const target = event.target as Element;
-    if (event.button !== 1 && (event.button !== 0 || target.closest('[data-dc-artboard],input,button,[contenteditable=true],.dc-editable'))) return;
-    event.preventDefault(); onBackground(); event.currentTarget.setPointerCapture(event.pointerId);
+    if (event.button !== 1 && (event.button !== 0 || (!hand && target.closest('[data-dc-artboard],input,button,[contenteditable=true],.dc-editable')))) return;
+    event.stopPropagation();
+    event.preventDefault();
+    if (!hand) { const active = host.current?.ownerDocument.activeElement; if (active instanceof HTMLButtonElement) active.blur(); onBackground(); }
+    event.currentTarget.setPointerCapture(event.pointerId);
     pointers.current.set(event.pointerId, point(event.clientX, event.clientY)); drag.current = { x: event.clientX - current.current.x, y: event.clientY - current.current.y };
     if (pointers.current.size === 2) { const [a, b] = [...pointers.current.values()] as [{ x: number; y: number }, { x: number; y: number }]; pinch.current = { distance: Math.hypot(a.x - b.x, a.y - b.y), center: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, view: current.current }; }
   };

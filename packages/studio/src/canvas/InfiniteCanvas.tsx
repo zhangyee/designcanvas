@@ -3,11 +3,10 @@ import type { StudioStore, StudioState } from '../state/studio-store.js';
 import { ArtboardEditor } from '../editor/ArtboardEditor.js';
 import { VirtualArtboard } from './VirtualArtboard.js';
 import { ArtboardFrame } from './ArtboardFrame.js';
+import { TaskName } from './InlineLabel.js';
 import { BriefNotes } from './BriefNotes.js';
 import { CanvasToolbar } from './CanvasToolbar.js';
-import { moveArtboard } from '../editor/commands.js';
-import { snapArtboard } from './geometry.js';
-import type { SnapGuide } from './geometry.js';
+import { useArtboardDrag } from './useArtboardDrag.js';
 import { fitBounds, zoomAt } from './viewport.js';
 import type { CanvasBounds, CanvasTransform } from './viewport.js';
 import { sectionLayouts } from './sections.js';
@@ -15,28 +14,30 @@ import { useViewport, viewportPreferenceKey } from './useViewport.js';
 export interface InfiniteCanvasProps {
   store: StudioStore; state: StudioState; selectedArtboardId?: string | undefined;
   onSelectArtboard?: ((id: string) => void) | undefined; onOpenProperties?: (() => void) | undefined;
-  dockOpen?: boolean | undefined;
+  dockOpen?: boolean | undefined; tool?: 'select' | 'hand'; onExport?: ((id: string) => void) | undefined;
   onReviewBrief?: (() => void) | undefined;
   onPreview?: ((id: string, mode: 'canvas' | 'fullscreen') => void) | undefined;
 }
-export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtboard, onOpenProperties, onPreview, onReviewBrief, dockOpen = false }: InfiniteCanvasProps) {
+export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtboard, onOpenProperties, onPreview, onReviewBrief, dockOpen = false, tool = 'select', onExport }: InfiniteCanvasProps) {
   const host = useRef<HTMLDivElement>(null); const world = useRef<HTMLDivElement>(null);
   const preferenceKey = state.projectHash && state.manifest ? viewportPreferenceKey(state.projectHash, state.manifest.taskId) : undefined;
-  const { view, current, setView, theme, setTheme, restored, pointerHandlers } = useViewport(host, world, preferenceKey, () => store.select([]));
+  const activeSeen = useRef<string | undefined>(undefined);
+  const [explicit, setExplicit] = useState<string>();
+  useEffect(() => { if (dockOpen && state.active) setExplicit(state.active.id); }, [dockOpen]);
+  useEffect(() => { if (state.active) { if (activeSeen.current && activeSeen.current !== state.active.id) setExplicit(state.active.id); activeSeen.current = state.active.id; } }, [state.active?.id]);
+  const { view, current, setView, theme, setTheme, restored, pointerHandlers } = useViewport(host, world, preferenceKey, () => { setExplicit(undefined); store.select([]); }, tool === 'hand');
   const [focus, setFocus] = useState<string>();
   const previous = useRef<CanvasTransform | undefined>(undefined);
-  const [temporary, setTemporary] = useState<{ id: string; x: number; y: number }>();
-  const [guides, setGuides] = useState<SnapGuide[]>([]);
-  const boardDrag = useRef<{ id: string; x: number; y: number; startX: number; startY: number } | undefined>(undefined);
   const sections = sectionLayouts(state.manifest, state.artboards, view.zoom);
   const layouts = sections.flatMap(section => section.boards);
+  const drag = useArtboardDrag(store, state, layouts, view.zoom);
   const layoutsRef = useRef(layouts); layoutsRef.current = layouts;
-  const selected = selectedArtboardId ?? state.active?.id;
+  const selected = selectedArtboardId ?? explicit ?? (state.selected.length ? state.active?.id : undefined);
   const initiallyFitted = useRef<string | undefined>(undefined);
   const notes = useRef<HTMLDivElement>(null);
   const noteOrigin = layouts.length ? { x: Math.max(...layouts.map(board => board.x + board.width)) + 32, y: Math.min(...layouts.map(board => board.y)) } : undefined;
   const fit = (all: boolean) => {
-    const candidates = all ? layouts : layouts.filter(board => board.id === selected);
+    const candidates = all ? layouts : layouts.filter(board => board.id === (selected ?? state.active?.id));
     if (!host.current || !candidates.length) return;
     const headings = [...(world.current?.querySelectorAll<HTMLElement>('.dc-sectionhead') ?? [])].map(element => ({ id: element.dataset.dcSection, rect: element.getBoundingClientRect() }));
     const noteBounds: CanvasBounds[] = [];
@@ -50,7 +51,7 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
     }
     const sceneAt = (zoom: number) => {
       const sectionsAt = sectionLayouts(state.manifest, state.artboards, zoom); const boards = sectionsAt.flatMap(section => section.boards);
-      const scene: CanvasBounds[] = all ? [...boards] : boards.filter(board => board.id === selected);
+      const scene: CanvasBounds[] = all ? [...boards] : boards.filter(board => board.id === (selected ?? state.active?.id));
       if (all) {
         for (const section of sectionsAt) { const heading = headings.find(item => item.id === section.id); if (heading) scene.push({ x: section.x, y: section.y, width: heading.rect.width / zoom, height: heading.rect.height / zoom }); }
         const origin = { x: Math.max(...boards.map(board => board.x + board.width)) + 32, y: Math.min(...boards.map(board => board.y)) };
@@ -97,7 +98,7 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
     return () => window.removeEventListener('resize', fitFocused);
   }, [focus, dockOpen]);
   const changeZoom = (zoom: number) => setView(value => zoomAt(value, { x: (host.current?.clientWidth ?? 0) / 2, y: (host.current?.clientHeight ?? 0) / 2 }, zoom));
-  const select = (id: string) => { onSelectArtboard?.(id); if (state.active?.id !== id) void store.activate(id); };
+  const select = (id: string) => { if (tool === 'hand') return; setExplicit(id); onSelectArtboard?.(id); if (state.active?.id !== id) void store.activate(id); };
   const focusBoard = (id: string) => {
     const board = layouts.find(board => board.id === id); if (!board || !host.current) return;
     if (!previous.current) previous.current = { ...current.current };
@@ -129,13 +130,8 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
     return () => window.removeEventListener('keydown', onKey);
   }, [focus]);
   useEffect(() => { if (focus && !layouts.some(board => board.id === focus)) exitFocus(); }, [focus, state.manifest]);
-  const snap = (id: string, x: number, y: number) => {
-    const document = state.artboards[id]!;
-    return snapArtboard({ x, y, width: document.width, height: document.height }, layouts.filter(board => board.id !== id), 5 / view.zoom);
-  };
-  const cancelMove = () => { if (boardDrag.current) { boardDrag.current = undefined; setTemporary(undefined); setGuides([]); store.cancel(); } };
-  return <section className={`studio-canvas dc-canvas${focus ? ' dc-focus-mode' : ''}`} data-theme={theme} aria-label="Design canvas">
-    <CanvasToolbar zoom={view.zoom} onZoom={changeZoom} onFit={fit} theme={theme} onTheme={setTheme} />
+  return <section className={`studio-canvas dc-canvas${tool === 'hand' ? ' dc-hand-tool' : ''}${focus ? ' dc-focus-mode' : ''}`} data-theme={theme} aria-label="Design canvas">
+    <CanvasToolbar state={state} zoom={view.zoom} onZoom={changeZoom} onFit={fit} theme={theme} onTheme={setTheme} />
     {focus && <div className="dc-focus-controls"><button onClick={() => { const index = layouts.findIndex(board => board.id === focus); const next = layouts[(index - 1 + layouts.length) % layouts.length]; if (next) focusBoard(next.id); }} aria-label="Previous artboard">←</button><span>{state.artboards[focus]?.name}</span><button onClick={() => { const index = layouts.findIndex(board => board.id === focus); const next = layouts[(index + 1) % layouts.length]; if (next) focusBoard(next.id); }} aria-label="Next artboard">→</button><button onClick={exitFocus}>Exit focus</button></div>}
     <div ref={host} className="canvas-viewport" {...pointerHandlers}>
       <div ref={world} className="canvas-world">
@@ -145,32 +141,19 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
         </div>)}
         {layouts.map(layout => {
           const document = state.artboards[layout.id]; const board = state.manifest!.variants.flatMap(variant => variant.artboards).find(board => board.id === layout.id)!;
-          const x = temporary?.id === board.id ? temporary.x : layout.x; const y = temporary?.id === board.id ? temporary.y : layout.y;
-          return <ArtboardFrame key={board.id} {...layout} x={x} y={y} name={board.name} selected={selected === board.id} focused={focus === board.id} hidden={!!focus && focus !== board.id} onSelect={() => select(board.id)} onFocus={() => focusBoard(board.id)} onOpenProperties={onOpenProperties ? () => { select(board.id); onOpenProperties(); } : undefined} onPreview={onPreview ? mode => onPreview(board.id, mode) : undefined}
-            onMoveStart={event => { if (event.button !== 0 || !document || state.pending) return; event.preventDefault(); event.stopPropagation(); store.begin(); boardDrag.current = { id: board.id, x, y, startX: event.clientX, startY: event.clientY }; event.currentTarget.setPointerCapture(event.pointerId); }}
-            onMove={event => { const moving = boardDrag.current; if (moving) { const next = snap(moving.id, moving.x + (event.clientX - moving.startX) / view.zoom, moving.y + (event.clientY - moving.startY) / view.zoom); setTemporary({ id: moving.id, x: next.x, y: next.y }); setGuides(next.guides); } }}
-            onMoveEnd={event => { const moving = boardDrag.current; if (!moving || !document) return; boardDrag.current = undefined; setTemporary(undefined); setGuides([]); const next = snap(moving.id, moving.x + (event.clientX - moving.startX) / view.zoom, moving.y + (event.clientY - moving.startY) / view.zoom); if (next.x === moving.x && next.y === moving.y) store.cancel(); else void store.end([{ type: 'artboard.replace', artboard: moveArtboard(document, next.x, next.y) }]); }} onMoveCancel={cancelMove}>
+          const base = drag.preview?.homes.find(home => home.id === board.id) ?? layout; const position = drag.preview?.positions[board.id]; const y = position?.y ?? layout.y;
+          return <ArtboardFrame key={board.id} {...layout} x={base.x} y={y} resetting={drag.resetting} offset={(position?.x ?? base.x) - base.x} pending={state.pending} dragging={drag.preview?.id === board.id && drag.preview.active} name={board.name} selected={selected === board.id} focused={focus === board.id} hidden={!!focus && focus !== board.id} onSelect={() => select(board.id)} onFocus={() => focusBoard(board.id)} onOpenProperties={onOpenProperties ? () => { select(board.id); onOpenProperties(); } : undefined} onPreview={onPreview ? mode => onPreview(board.id, mode) : undefined}
+            currentName={() => store.state.artboards[board.id]?.name ?? board.name}
+            onRename={name => { const current = store.state.artboards[board.id]; return current ? store.execute([{ type: 'artboard.replace', artboard: { ...current, name } }]) : Promise.resolve(false); }}
+            onDelete={() => { void store.execute([{ type: 'artboard.delete', artboardId: board.id }]); }} onExport={onExport ? () => onExport(board.id) : undefined}
+            onMoveStart={event => drag.start(board.id, event)} onMove={drag.move} onMoveEnd={drag.end} onMoveCancel={drag.cancel}>
             {state.active?.id === board.id ? <ArtboardEditor document={state.active} store={store} selected={state.selected} /> : <VirtualArtboard document={document} name={board.name} width={layout.width} height={layout.height} url={`${store.client.projectionUrl(board.id)}?revision=${state.projectionVersions[board.id] ?? 0}`} activate={() => select(board.id)} />}
           </ArtboardFrame>;
         })}
         {!focus && noteOrigin && <div ref={notes} className="dc-notes-anchor" style={{ left: noteOrigin.x, top: noteOrigin.y }}><BriefNotes assumptions={state.brief?.contentAssumptions ?? []} /></div>}
-        {guides.map(guide => <div key={guide.axis} data-testid="artboard-snap-guide" aria-hidden="true" style={{ position: 'absolute', pointerEvents: 'none', background: '#e348a0', zIndex: 5, ...(guide.axis === 'x' ? { left: guide.position, top: -1000, width: 1 / view.zoom, height: 4000 } : { top: guide.position, left: -1000, height: 1 / view.zoom, width: 4000 }) }} />)}
+        {drag.guides.map(guide => <div key={guide.axis} data-testid="artboard-snap-guide" aria-hidden="true" style={{ position: 'absolute', pointerEvents: 'none', background: '#e348a0', zIndex: 5, ...(guide.axis === 'x' ? { left: guide.position, top: -1000, width: 1 / view.zoom, height: 4000 } : { top: guide.position, left: -1000, height: 1 / view.zoom, width: 4000 }) }} />)}
       </div>
     </div>
     {!layouts.length && <div className="canvas-state">{!state.manifest ? <><h1>{state.error ? 'Unable to open this design' : 'Opening design…'}</h1><p>{state.error ? 'Check the local connection and reopen the design session.' : 'Loading your local task and artboards.'}</p></> : state.briefConfirmed ? <><h1>Your canvas is ready</h1><p>Create an artboard from Properties to start this confirmed brief.</p></> : <><h1>Review your design brief</h1><p>Confirm the brief in your agent conversation before generating artboards.</p><button onClick={onReviewBrief}>Review brief</button></>}</div>}
   </section>;
-}
-
-function TaskName({ name, store, pending, className }: { name: string; store: StudioStore; pending: boolean; className: string }) {
-  const editor = useRef<HTMLDivElement>(null);
-  // Disabling a focused contenteditable can remove focus without a blur event.
-  useLayoutEffect(() => { if (pending && editor.current) editor.current.textContent = store.state.manifest?.name ?? name; }, [name, pending, store]);
-  return <div ref={editor} className={`${className} dc-editable`} contentEditable={!pending} aria-readonly={pending} suppressContentEditableWarning role="textbox" aria-label="Task title" onBlur={async event => {
-    const element = event.currentTarget; const value = element.textContent?.trim() ?? '';
-    const restoreCanonical = () => { element.textContent = store.state.manifest?.name ?? name; };
-    // The canonical title remains visible while the guarded transaction runs.
-    // A skipped/failed commit must never strand rejected contenteditable text.
-    restoreCanonical();
-    if (value && value !== name && !pending && !store.state.pending) { await store.execute([{ type: 'task.rename', name: value }]); restoreCanonical(); }
-  }} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); } if (event.key === 'Escape') { event.preventDefault(); event.currentTarget.textContent = name; event.currentTarget.blur(); } }}>{name}</div>;
 }

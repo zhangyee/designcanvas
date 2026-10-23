@@ -1,4 +1,4 @@
-import { test, expect, core, ids } from './fixture.js';
+import { viewOptions, taskAction, test, expect, core, ids } from './fixture.js';
 
 test('overview is unobstructed and Properties reclaims exactly its dock width with keyboard focus return', async ({ page, design }) => {
   await page.setViewportSize({ width: 1097, height: 850 });
@@ -7,33 +7,33 @@ test('overview is unobstructed and Properties reclaims exactly its dock width wi
   const canvas = page.getByRole('region', { name: 'Design canvas', exact: true });
   expect((await canvas.boundingBox())!.width).toBe(1097);
   await page.screenshot({ path: '.superpowers/sdd/2026-10-23-studio-reference-ui/task-2-overview.png' });
-  const properties = page.getByRole('button', { name: 'Properties', exact: true });
+  const properties = (await taskAction(page, 'Properties'));
   await properties.click();
   await expect(page.getByRole('tab', { name: 'Properties', exact: true })).toBeVisible();
   expect((await canvas.boundingBox())!.width).toBe(797);
   await page.screenshot({ path: '.superpowers/sdd/2026-10-23-studio-reference-ui/task-2-properties.png' });
   await page.keyboard.press('Escape');
   await expect(page.getByRole('complementary', { name: 'Design properties' })).toHaveCount(0);
-  await expect(properties).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Task menu', exact: true })).toBeFocused();
   expect((await canvas.boundingBox())!.width).toBe(1097);
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
 });
 
 test('selecting an artboard or a canvas layer opens the context dock and narrow screens retain canvas width', async ({ page, design }) => {
   await design.open({ properties: false, view: 'initial' });
-  await page.getByLabel('Move artboard Page', { exact: true }).click({ position: { x: 35, y: 12 } });
+  await page.locator('.canvas-artboard').nth(1).locator('.dc-card').click({ position: { x: 200, y: 200 } });
   await expect(page.getByLabel('Artboard width', { exact: true })).toBeVisible();
-  await expect(page.locator('.canvas-artboard').first()).toHaveClass(/dc-selected/);
+  await expect(page.locator('.canvas-artboard').nth(1)).toHaveClass(/dc-selected/);
   await page.getByRole('button', { name: 'Close properties', exact: true }).click();
   await page.frameLocator('.gjs-frame').locator(`[data-dc-id="${ids[0]}"]`).click();
   await expect(page.getByLabel('Text content', { exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: /^Second #/ })).toBeEnabled();
-  await page.getByRole('button', { name: /^Second #/ }).click();
-  await expect(page.locator('.canvas-artboard').nth(1)).toHaveClass(/dc-selected/);
-  await expect(page.locator('.canvas-artboard').first()).not.toHaveClass(/dc-selected/);
+  await expect(page.getByRole('button', { name: /^Page #/ })).toBeEnabled();
+  await page.getByRole('button', { name: /^Page #/ }).click();
+  await expect(page.locator('.canvas-artboard').first()).toHaveClass(/dc-selected/);
+  await expect(page.locator('.canvas-artboard').nth(1)).not.toHaveClass(/dc-selected/);
   await page.getByRole('button', { name: 'Close properties', exact: true }).click();
   await page.setViewportSize({ width: 650, height: 850 });
-  await page.getByRole('button', { name: 'Properties', exact: true }).click();
+  await (await taskAction(page, 'Properties')).click();
   expect((await page.getByRole('region', { name: 'Design canvas', exact: true }).boundingBox())!.width).toBe(650);
   await page.keyboard.press('Escape');
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
@@ -41,7 +41,7 @@ test('selecting an artboard or a canvas layer opens the context dock and narrow 
 
 test('artboard and layer context commit width background radius and text once per action and survive reload', async ({ page, design }) => {
   await design.open({ properties: false, view: 'initial' });
-  await page.getByRole('button', { name: 'Properties', exact: true }).click();
+  await (await taskAction(page, 'Properties')).click();
   for (const [label, value, revision] of [['Artboard width', '850', 2], ['Artboard background', '#ddeeff', 3], ['Artboard radius', '12px', 4]] as const) {
     await page.getByLabel(label, { exact: true }).fill(value); await page.getByLabel(label, { exact: true }).press('Tab');
     await expect.poll(async () => (await core.readTask(design.project, design.taskId)).taskRevision).toBe(revision);
@@ -54,7 +54,7 @@ test('artboard and layer context commit width background radius and text once pe
   await expect(page.getByLabel('Projection HTML', { exact: true })).toContainText('&lt;script&gt;');
   expect(await page.evaluate(() => (window as unknown as { shellExecuted?: boolean }).shellExecuted)).toBeUndefined();
   await page.getByRole('tab', { name: 'Tweaks', exact: true }).click(); await expect(page.getByLabel('Min width', { exact: true })).toBeVisible();
-  await page.reload(); await page.getByRole('button', { name: 'Properties', exact: true }).click();
+  await page.reload(); await (await taskAction(page, 'Properties')).click();
   await expect(page.getByLabel('Artboard width', { exact: true })).toHaveValue('850');
   await expect(page.getByLabel('Artboard background', { exact: true })).toHaveValue('#ddeeff');
   await expect(page.getByLabel('Artboard radius', { exact: true })).toHaveValue('12px');
@@ -68,10 +68,10 @@ test('task actions and both static Play modes remain reachable without revisions
   await expect(page.getByLabel('Snapshot name', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'New variant', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: 'Export', exact: true }).click(); await expect(page.getByLabel('Export format', { exact: true })).toBeVisible();
+  await (await taskAction(page, 'Export')).click(); await expect(page.getByLabel('Export format', { exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   for (const mode of ['Play on canvas', 'Play full screen']) {
-    await page.getByRole('button', { name: 'Preview prototype', exact: true }).click(); await page.getByRole('button', { name: mode, exact: true }).click();
+    await (await taskAction(page, 'Preview prototype')).click(); await page.getByRole('button', { name: mode, exact: true }).click();
     const preview = page.getByRole('region', { name: 'Prototype preview', exact: true }); await expect(preview).toBeVisible();
     await expect(preview).toHaveAttribute('data-mode', mode === 'Play full screen' ? 'fullscreen' : 'canvas');
     await page.getByRole('button', { name: 'Close preview', exact: true }).click();
@@ -109,8 +109,9 @@ for (const intent of ['Code', 'closed'] as const) test(`an unchanged selection r
 
 test('light and warm view themes carry through to Properties and floating menus without canonical writes', async ({ page, design }) => {
   await design.open({ properties: false, view: 'initial' });
-  await page.getByRole('button', { name: 'Properties', exact: true }).click();
+  await (await taskAction(page, 'Properties')).click();
   for (const theme of ['light', 'warm']) {
+  await viewOptions(page);
     await page.getByLabel('Canvas theme', { exact: true }).selectOption(theme);
     await expect(page.getByRole('complementary', { name: 'Design properties' })).toHaveCSS('background-color', 'rgb(255, 255, 255)');
     await expect(page.getByRole('tab', { name: 'Properties', exact: true })).toHaveCSS('color', 'rgb(32, 32, 32)');
@@ -119,7 +120,7 @@ test('light and warm view themes carry through to Properties and floating menus 
     await page.keyboard.press('Escape');
     await page.locator('.canvas-artboard').first().hover();
     await page.getByLabel('Play Page', { exact: true }).click();
-    await expect(page.locator('.dc-play[open] .dc-menu')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(page.locator('.canvas-artboard .dc-menu')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
     await page.getByLabel('Play Page', { exact: true }).press('Escape');
   }
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);

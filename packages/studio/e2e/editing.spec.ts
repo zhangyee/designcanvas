@@ -1,4 +1,4 @@
-import { test, expect, ids, core, confirmedBrief } from './fixture.js';
+import { viewOptions, taskAction, test, expect, ids, core, confirmedBrief } from './fixture.js';
 test('one gesture commits once and survives reload', async ({ page, design }) => {
   await design.open();
   await page.getByRole('button', { name: 'Layer 1', exact: true }).click();
@@ -19,15 +19,15 @@ test('layer editing, grouping, inspector and session undo persist focused comman
   await page.getByRole('button', { name: 'Layer 2', exact: true }).click({ modifiers: ['Shift'] });
   await page.getByRole('button', { name: 'Group', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('saved');
-  await page.getByRole('button', { name: 'Undo', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Redo', exact: true })).toBeEnabled();
+  await (await taskAction(page, 'Undo')).click();
+  await expect((await taskAction(page, 'Redo'))).toBeEnabled();
   await expect(page.getByRole('button', { name: 'Layer 1', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Layer 1', exact: true }).click();
   await page.getByLabel('Text content', { exact: true }).fill('Updated heading');
   await page.getByLabel('Text content', { exact: true }).press('Tab');
   await expect(page.getByRole('status')).toContainText('saved'); await page.reload();
   await expect(page.frameLocator('.gjs-frame').locator(`[data-dc-id="${ids[0]}"]`)).toHaveText('Updated heading');
-  await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
+  await expect((await taskAction(page, 'Undo'))).toBeDisabled();
 });
 test('starts an immediate gesture on an unselected layer', async ({ page, design }) => {
   await design.open(); const node = page.frameLocator('.gjs-frame').locator(`[data-dc-id="${ids[0]}"]`);
@@ -35,12 +35,13 @@ test('starts an immediate gesture on an unselected layer', async ({ page, design
   await page.mouse.move(box.x + 10, box.y + 10); await page.mouse.down(); await page.mouse.move(box.x + 50, box.y + 22, { steps: 8 }); await page.mouse.up();
   await expect.poll(async () => (await core.readTask(design.project, design.taskId)).taskRevision).toBe(2);
 });
-test('moves and resizes an artboard, duplicates it, reorders it and reloads canonical positions', async ({ page, design }) => {
+test('moves and resizes an explicitly placed artboard, duplicates it, reorders it and reloads canonical positions', async ({ page, design }) => {
+  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard: { ...design.artboard, projectData: { ...design.artboard.projectData, dcCanvas: { x: 0, y: 0 } } } }] });
   await design.open(); const header = page.getByLabel('Move artboard Page', { exact: true }); const box = (await header.boundingBox())!;
-  await page.mouse.move(box.x + 30, box.y + 10); await page.mouse.down(); await page.mouse.move(box.x + 70, box.y + 40, { steps: 5 }); await page.mouse.up();
+  await page.mouse.move(box.x + 5, box.y + 10); await page.mouse.down(); await page.mouse.move(box.x + 45, box.y + 40, { steps: 5 }); await page.mouse.up();
   await expect(page.getByRole('status')).toHaveText('saved'); await page.reload();
-  await expect(page.getByLabel('Move artboard Page', { exact: true }).locator('..')).toHaveCSS('left', '40px');
-  await page.getByRole('button', { name: 'Properties', exact: true }).click(); await page.getByText('Artboard actions', { exact: true }).click();
+  await expect(page.getByLabel('Move artboard Page', { exact: true }).locator('xpath=ancestor::article')).toHaveCSS('left', '40px');
+  await (await taskAction(page, 'Properties')).click(); await page.getByText('Artboard actions', { exact: true }).click();
   const width = page.getByLabel('Artboard width', { exact: true }); await width.fill('900'); await width.press('Tab'); await expect(page.getByRole('status')).toHaveText('saved');
   await page.getByRole('button', { name: 'Duplicate artboard', exact: true }).click();
   await expect(page.getByRole('button', { name: /^Page copy/ })).toBeVisible();
@@ -52,7 +53,7 @@ test('resizes, copies, pastes, hides, locks and deletes selected layers', async 
   const handle = page.frameLocator('.gjs-frame').locator('.moveable-control[data-direction="se"]'); await expect(handle).toBeVisible();
   const box = (await handle.boundingBox())!; await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await page.mouse.down(); await page.mouse.move(box.x + box.width / 2 + 40, box.y + box.height / 2 + 20, { steps: 5 }); await page.mouse.up();
   const node = page.frameLocator('.gjs-frame').locator(`[data-dc-id="${ids[0]}"]`); await expect(node).toHaveCSS('width', '140px'); await expect(node).toHaveCSS('height', '60px');
-  await page.getByRole('button', { name: 'Copy', exact: true }).click(); await page.getByRole('button', { name: 'Paste', exact: true }).click(); await expect(page.getByText('3 layers ·', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: 'Copy', exact: true }).click(); await page.getByRole('button', { name: 'Paste', exact: true }).click(); await page.getByRole('button', { name: 'Save status details', exact: true }).click(); await expect(page.getByText('3 layers ·', { exact: false })).toBeVisible();
   await page.getByRole('button', { name: 'Show / hide', exact: true }).click(); await expect(node).toBeHidden();
   await page.getByRole('button', { name: 'Show / hide', exact: true }).click(); await expect(node).toBeVisible();
   await page.getByRole('button', { name: 'Lock / unlock', exact: true }).click(); await expect(page.getByRole('status')).toHaveText('saved');
@@ -74,10 +75,10 @@ test('dragging an imported CSS flow layout reorders without making it absolute',
 });
 test('session undo and redo also cover artboard creation and deletion', async ({ page, design }) => {
   await design.open(); await page.getByRole('button', { name: 'New artboard', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeEnabled();
-  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect((await taskAction(page, 'Undo'))).toBeEnabled();
+  await (await taskAction(page, 'Undo')).click();
   await expect.poll(async () => (await core.readTask(design.project, design.taskId)).variants[0]!.artboards.length).toBe(2);
-  await page.getByRole('button', { name: 'Redo', exact: true }).click();
+  await (await taskAction(page, 'Redo')).click();
   await expect.poll(async () => (await core.readTask(design.project, design.taskId)).variants[0]!.artboards.length).toBe(3);
 });
 test('artboard creation requires an explicitly confirmed brief', async ({ page, design }) => {
@@ -103,7 +104,7 @@ test('resizing from the northwest preserves the opposite corner in Free layout',
 test('Fit brings a moved active artboard back into view', async ({ page, design }) => {
   const document = structuredClone(design.artboard); document.projectData.dcCanvas = { x: 4000, y: 2000 };
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard: document }] });
-  await design.open(); await page.getByRole('button', { name: 'Fit', exact: true }).click();
+  await design.open(); await viewOptions(page); await page.getByRole('button', { name: 'Fit', exact: true }).click();
   const viewport = (await page.locator('.canvas-viewport').boundingBox())!; const artboard = (await page.getByLabel('Move artboard Page', { exact: true }).boundingBox())!;
   expect(artboard.x).toBeGreaterThanOrEqual(viewport.x); expect(artboard.x).toBeLessThan(viewport.x + viewport.width);
   expect(artboard.y).toBeGreaterThanOrEqual(viewport.y); expect(artboard.y).toBeLessThan(viewport.y + viewport.height);

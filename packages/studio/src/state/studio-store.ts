@@ -78,7 +78,8 @@ export class StudioStore {
             const id = operation.type === 'node.patch' ? operation.artboardId : operation.artboard.id;
             const document = this.before.artboards[id];
             if (document && !restored.has(id)) { undo.push({ type: 'artboard.replace', artboard: document }); restored.add(id); }
-          } else if (operation.type === 'artboard.create') undo.push({ type: 'artboard.delete', artboardId: operation.artboard.id });
+          } else if (operation.type === 'task.rename' && this.before.manifest) undo.push({ type: 'task.rename', name: this.before.manifest.name });
+          else if (operation.type === 'artboard.create') undo.push({ type: 'artboard.delete', artboardId: operation.artboard.id });
           else if (operation.type === 'artboard.delete') {
             const variant = this.before.manifest?.variants.find(variant => variant.artboards.some(board => board.id === operation.artboardId)); const document = this.before.artboards[operation.artboardId];
             if (variant && document) undo.push({ type: 'artboard.create', variantId: variant.id, artboard: document }, { type: 'artboard.reorder', variantId: variant.id, artboardIds: variant.artboards.map(board => board.id) });

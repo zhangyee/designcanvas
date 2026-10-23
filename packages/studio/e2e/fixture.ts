@@ -1,4 +1,4 @@
-import { test as base, expect } from '@playwright/test';
+import { test as base, expect, type Page } from '@playwright/test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,6 +6,22 @@ import * as core from '../../core/src/index.js';
 import { startServer, stopServer, runtimeToken } from '../../server/src/runtime.js';
 import { board, ids } from '../test/editing-fixture.js';
 export { expect, ids, core };
+export async function taskAction(page: Page, name: string) {
+  const action = page.getByRole('button', { name, exact: true });
+  if (!await action.isVisible()) await page.getByRole('button', { name: 'Task menu', exact: true }).click();
+  return action;
+}
+export async function viewOptions(page: Page) {
+  if (!await page.getByRole('dialog', { name: 'View options', exact: true }).isVisible()) await page.getByRole('button', { name: 'View options', exact: true }).click();
+}
+export async function viewAction(page: Page, name: string) { await viewOptions(page); return page.getByRole('button', { name, exact: true }); }
+export async function zoomControl(page: Page) { await viewOptions(page); return page.getByRole('spinbutton', { name: 'Canvas zoom percent', exact: true }); }
+async function smoothPan(page: Page, x: number, y: number) {
+  // Fractional paired pulses guarantee trackpad pan classification even when
+  // an exact vertical integer correction would otherwise resemble a notch.
+  await page.locator('.canvas-viewport').dispatchEvent('wheel', { deltaX: .5, deltaY: y });
+  await page.locator('.canvas-viewport').dispatchEvent('wheel', { deltaX: x - .5, deltaY: 0 });
+}
 export const confirmedBrief: core.BriefV1 = { schemaVersion: 1, goal: 'Edit design', audience: 'Designers', designType: 'web', target: { width: 800, height: 600 }, artboards: [{ name: 'Page', semanticSlot: 'page', width: 800, height: 600 }], designSystem: [], assets: [], preserve: [], mayChange: [], contentAssumptions: [], navigation: [], missingAssets: [], confirmed: true };
 export const test = base.extend<{ design: { project: core.ProjectContext; taskId: string; artboard: core.ArtboardDocumentV1; origin: string; open: (options?: { properties?: boolean; view?: 'initial' | 'editing' }) => Promise<void> } }>({
   design: async ({ page }, use) => {
@@ -25,21 +41,21 @@ export const test = base.extend<{ design: { project: core.ProjectContext; taskId
       if (view === 'editing') {
         // Geometry/gesture fixtures deliberately start at 1:1 and the original
         // editing origin. Reference tests opt into the real initial overview.
-        const zoom = page.getByRole('spinbutton', { name: 'Canvas zoom percent', exact: true });
-        await zoom.fill('100'); await zoom.press('Enter');
+        const zoom = await zoomControl(page);
+        await zoom.fill('100'); await zoom.press('Enter'); await page.keyboard.press('Escape');
         const origin = await page.locator('.canvas-world').evaluate(element => {
           const rect = element.getBoundingClientRect();
           return { x: rect.x, y: rect.y };
         });
-        await page.locator('.canvas-viewport').dispatchEvent('wheel', { deltaX: origin.x - 60, deltaY: origin.y - 184 });
+        await smoothPan(page, origin.x - 60, origin.y - 184);
         // Composited translate3d coordinates use float precision, while CSS
         // matrix serialization drops significant digits. Correct the remaining
         // rendered residual so native ownership oracles retain their exact home.
         const residual = await page.locator('.canvas-world').evaluate(element => { const rect = element.getBoundingClientRect(); return { x: rect.x - 60, y: rect.y - 184 }; });
-        if (residual.x || residual.y) await page.locator('.canvas-viewport').dispatchEvent('wheel', { deltaX: residual.x, deltaY: residual.y });
+        if (residual.x || residual.y) await smoothPan(page, residual.x, residual.y);
       }
       if (properties) {
-        await page.getByRole('button', { name: 'Properties', exact: true }).click();
+        await (await taskAction(page, 'Properties')).click();
         await page.getByText('Artboard actions', { exact: true }).click();
         await page.getByText('Layer actions', { exact: true }).click();
       }

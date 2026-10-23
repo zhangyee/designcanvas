@@ -1,0 +1,7 @@
+export function Icon({ name }: { name: 'grip' | 'more' | 'expand' | 'down' | 'select' | 'hand' | 'undo' | 'redo' | 'properties' | 'play' | 'export' | 'close' | 'minus' | 'plus' }) {
+  if (name === 'grip') return <svg aria-hidden="true" width="9" height="13" viewBox="0 0 9 13" fill="currentColor">{[2,6.5,11].flatMap(y => [2,7].map(x => <circle key={`${x}:${y}`} cx={x} cy={y} r="1.1" />))}</svg>;
+  if (name === 'more') return <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="currentColor">{[2.5,6,9.5].map(x => <circle key={x} cx={x} cy="6" r="1.1" />)}</svg>;
+  if (name === 'expand') return <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><path d="M7 1h4v4M5 11H1V7M11 1L7.5 4.5M1 11l3.5-3.5" /></svg>;
+  const paths = { down: 'm4 6 4 4 4-4', select: 'm3 2 10 6-5 1-2 5Z', hand: 'M5 8V4a1 1 0 0 1 2 0v3-5a1 1 0 0 1 2 0v5-4a1 1 0 0 1 2 0v5-2a1 1 0 0 1 2 0v4c0 4-2 5-5 5-2 0-3-1-4-3L2 8c-1-2 1-3 3 0Z', undo: 'M5 3 2 6l3 3M2 6h7a4 4 0 0 1 0 8', redo: 'm11 3 3 3-3 3M14 6H7a4 4 0 0 0 0 8', properties: 'M2 2h12v12H2ZM9 2v12', play: 'm4 2 9 6-9 6Z', export: 'M8 2v9m-4-4 4 4 4-4M2 12v2h12v-2', close: 'm4 4 8 8M12 4l-8 8', minus: 'M3 8h10', plus: 'M3 8h10M8 3v10' };
+  return <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]} /></svg>;
+}

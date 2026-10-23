@@ -1,4 +1,4 @@
-import { test, expect, ids, core } from './fixture.js';
+import { taskAction, test, expect, ids, core } from './fixture.js';
 
 test('Free drag uses rendered percentage coordinates as its pixel baseline', async ({ page, design }) => {
   const document = structuredClone(design.artboard);
@@ -38,7 +38,7 @@ test('artboard display number survives reorder, deletion and reload', async ({ p
   await expect(page.getByRole('button', { name: /^Second/ })).toHaveText('Second #2');
   await page.getByRole('button', { name: /^Page #/ }).click(); await page.getByRole('button', { name: 'Delete artboard', exact: true }).click();
   await expect(page.getByRole('status')).toHaveText('saved'); await page.reload();
-  await page.getByRole('button', { name: 'Properties', exact: true }).click();
+  await (await taskAction(page, 'Properties')).click();
   await expect(page.getByRole('button', { name: /^Second/ })).toHaveText('Second #2');
 });
 
@@ -61,7 +61,7 @@ test('duplicate and cross-artboard paste preserve ID CSS with state and media ru
   await page.reload();
   const projection = page.frameLocator('iframe[title="Preview: Second"]').locator('[data-dc-id]').last();
   await expect(projection).toHaveCSS('background-color', 'rgb(23, 45, 67)'); await expect(projection).toHaveCSS('color', 'rgb(12, 34, 56)');
-  await page.getByRole('button', { name: 'Properties', exact: true }).click();
+  await (await taskAction(page, 'Properties')).click();
   await page.getByRole('button', { name: /^Second/ }).click();
   await expect(page.frameLocator('.gjs-frame').locator('[data-dc-id]').last()).toHaveCSS('background-color', 'rgb(23, 45, 67)');
 });
@@ -94,11 +94,12 @@ test('ungroup preserves member geometry after group translation and scale', asyn
 });
 
 test('artboard dragging snaps edges and shows temporary guides without frame writes', async ({ page, design }) => {
+  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard: { ...design.artboard, projectData: { ...design.artboard.projectData, dcCanvas: { x: 0, y: 0 } } } }] });
   await design.open(); const header = page.getByLabel('Move artboard Page', { exact: true }); const before = (await header.boundingBox())!;
-  await page.mouse.move(before.x + 20, before.y + 10); await page.mouse.down(); await page.mouse.move(before.x + 65, before.y + 10, { steps: 5 });
+  await page.mouse.move(before.x + 5, before.y + 10); await page.mouse.down(); await page.mouse.move(before.x + 50, before.y + 10, { steps: 5 });
   await expect(page.getByTestId('artboard-snap-guide').first()).toBeVisible();
-  expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
-  await page.mouse.up(); await expect(page.getByRole('status')).toHaveText('saved');
-  await expect(header.locator('..')).toHaveCSS('left', '48px'); await expect(page.getByTestId('artboard-snap-guide')).toHaveCount(0);
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(2);
+  await page.mouse.up(); await expect(page.getByRole('status')).toHaveText('saved');
+  await expect(header.locator('xpath=ancestor::article')).toHaveCSS('left', '48px'); await expect(page.getByTestId('artboard-snap-guide')).toHaveCount(0);
+  expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(3);
 });

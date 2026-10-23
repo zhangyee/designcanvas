@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { runtimeToken } from '../../server/src/runtime.js';
 import { futureAssetTask } from '../../../test/fixtures/future-task.js';
 import { png } from '../../../test/fixtures/assets.js';
-import { test, expect, core } from './fixture.js';
+import { taskAction, viewAction, test, expect, core } from './fixture.js';
 test.setTimeout(20000);
 
 for (const nested of [false, true]) test(`Studio renders a future ${nested ? 'all-nested' : 'asset-only'} task read-only and serves its validated image without writes`, async ({ page, design }) => {
@@ -10,7 +10,7 @@ for (const nested of [false, true]) test(`Studio renders a future ${nested ? 'al
   const opening = await fetch(`${design.origin}/internal/open`, { method: 'POST', headers: { authorization: `Bearer ${await runtimeToken(design.project)}`, 'content-type': 'application/json' }, body: JSON.stringify({ taskId: design.taskId }) });
   expect(opening.status).toBe(200); await page.goto((await opening.json() as { url: string }).url);
   await expect(page.getByRole('alert')).toHaveText(/newer schema.*upgrade.*read-only/i); await expect(page.locator('.gjs-editor')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
+  await expect((await taskAction(page, 'Undo'))).toBeDisabled();
   const staticFrame = page.frameLocator('iframe[title="Read-only: Page"]'); await expect(staticFrame.locator(`[data-dc-id="${design.artboard.nodes[0]!.id}"]`)).toHaveCSS('background-image', new RegExp(`/assets/${future.hash}`));
   const asset = await page.request.get(`${design.origin}/assets/${future.hash}`); expect(asset.status()).toBe(200); expect(await asset.body()).toEqual(png);
   expect(await readFile(future.path, 'utf8')).toBe(future.bytes);
@@ -58,14 +58,14 @@ for (const [name, direction, flex, alignment, firstX, firstY, otherX, otherY] of
   const board = core.importArtboardHtml({ html: `<style>.parent{position:relative;width:600px;height:200px;display:flex;flex-direction:${flex};direction:${direction}}.a{width:100px;height:30px}.b{width:180px;height:30px}</style><section class="parent"><div class="a">First</div><div class="b">Other</div></section>`, id: design.artboard.id, name: 'Physical align', semanticSlot: 'page', width: 800, height: 600 });
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard: board }] }); await design.open();
   const [, firstId, otherId] = board.nodes.map(node => node.id);
-  for (let index = 0; index < 3; index++) await page.getByRole('button', { name: 'Zoom out', exact: true }).click();
+  for (let index = 0; index < 3; index++) await (await viewAction(page, 'Zoom out')).click();
   await page.locator(`[data-layer-id="${firstId}"]`).click(); await page.locator(`[data-layer-id="${otherId}"]`).click({ modifiers: ['Shift'] }); await page.getByLabel('Align / distribute').selectOption(alignment);
   await expect.poll(async () => (await core.readTask(design.project, design.taskId)).taskRevision).toBe(3); await expect(page.getByRole('status')).toHaveText('saved');
   if (name === 'Column RTL left') {
     await expect.poll(() => page.frameLocator('.gjs-frame').locator(`[data-dc-id="${otherId}"]`).evaluate(element => (element as HTMLElement).offsetLeft)).toBe(0);
-    await page.getByRole('button', { name: 'Undo', exact: true }).click(); await expect.poll(async () => (await core.readTask(design.project, design.taskId)).taskRevision).toBe(4);
+    await (await taskAction(page, 'Undo')).click(); await expect.poll(async () => (await core.readTask(design.project, design.taskId)).taskRevision).toBe(4);
     await expect.poll(() => page.frameLocator('.gjs-frame').locator(`[data-dc-id="${otherId}"]`).evaluate(element => (element as HTMLElement).offsetLeft)).toBe(420);
-    await page.getByRole('button', { name: 'Redo', exact: true }).click(); await expect.poll(async () => (await core.readTask(design.project, design.taskId)).taskRevision).toBe(5);
+    await (await taskAction(page, 'Redo')).click(); await expect.poll(async () => (await core.readTask(design.project, design.taskId)).taskRevision).toBe(5);
   }
   await page.reload(); await expect(page.locator('.gjs-editor')).toHaveCount(1);
   const box = (element: Element) => ({ x: (element as HTMLElement).offsetLeft, y: (element as HTMLElement).offsetTop });
@@ -87,14 +87,14 @@ for (const [name, direction, alignment, firstX, firstY, otherX, otherY] of [
   const board = core.importArtboardHtml({ html: `<style>.parent{position:relative;width:600px;height:200px;display:grid;grid-template-columns:repeat(2,300px);grid-auto-rows:200px;direction:${direction}}.a{width:100px;height:30px}.b{width:180px;height:30px}</style><section class="parent"><div class="a">First</div><div class="b">Other</div></section>`, id: design.artboard.id, name: 'Physical grid align', semanticSlot: 'page', width: 800, height: 600 });
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard: board }] }); await design.open();
   const [, firstId, otherId] = board.nodes.map(node => node.id);
-  for (let index = 0; index < 3; index++) await page.getByRole('button', { name: 'Zoom out', exact: true }).click();
+  for (let index = 0; index < 3; index++) await (await viewAction(page, 'Zoom out')).click();
   await page.locator(`[data-layer-id="${firstId}"]`).click(); await page.locator(`[data-layer-id="${otherId}"]`).click({ modifiers: ['Shift'] }); await page.getByLabel('Align / distribute').selectOption(alignment);
   await expect.poll(async () => (await core.readTask(design.project, design.taskId)).taskRevision).toBe(3); await expect(page.getByRole('status')).toHaveText('saved');
   if (name === 'Grid RTL left') {
     await expect.poll(() => page.frameLocator('.gjs-frame').locator(`[data-dc-id="${firstId}"]`).evaluate(element => (element as HTMLElement).offsetLeft)).toBe(300);
-    await page.getByRole('button', { name: 'Undo', exact: true }).click(); await expect.poll(async () => (await core.readTask(design.project, design.taskId)).taskRevision).toBe(4);
+    await (await taskAction(page, 'Undo')).click(); await expect.poll(async () => (await core.readTask(design.project, design.taskId)).taskRevision).toBe(4);
     await expect.poll(() => page.frameLocator('.gjs-frame').locator(`[data-dc-id="${firstId}"]`).evaluate(element => (element as HTMLElement).offsetLeft)).toBe(500);
-    await page.getByRole('button', { name: 'Redo', exact: true }).click(); await expect.poll(async () => (await core.readTask(design.project, design.taskId)).taskRevision).toBe(5);
+    await (await taskAction(page, 'Redo')).click(); await expect.poll(async () => (await core.readTask(design.project, design.taskId)).taskRevision).toBe(5);
   }
   await page.reload(); await expect(page.locator('.gjs-editor')).toHaveCount(1);
   const box = (element: Element) => ({ x: (element as HTMLElement).offsetLeft, y: (element as HTMLElement).offsetTop });
