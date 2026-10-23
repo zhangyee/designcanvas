@@ -104,15 +104,21 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
     moveable.on('resizeGroupStart', event => { if (!start()) event.stop(); });
     moveable.on('resizeGroup', event => { changed = true; for (const child of event.events) { const target = child.target as HTMLElement; target.style.width = `${child.width}px`; target.style.height = `${child.height}px`; target.style.transform = child.drag.transform; } });
     moveable.on('resizeGroupEnd', event => { try { finish(event.events.flatMap(child => resizeOperations(child.target as HTMLElement, child.lastEvent?.drag.beforeDist))); } catch (error) { reset(); store.cancel(); store.fail(error); } });
+    let pendingPress: MouseEvent | undefined;
+    const releasePress = () => { pendingPress = undefined; };
     const down = (event: MouseEvent) => {
       if (event.button !== 0) return;
       const target = (event.target as Element).closest<HTMLElement>('[data-dc-id]');
       if (!target || (event.target as Element).closest('.moveable-control-box')) return;
       if (event.shiftKey) { const id = target.dataset.dcId!; const ids = targets.map(item => item.dataset.dcId!); const next = ids.includes(id) ? ids.filter(item => item !== id) : [...ids, id]; store.select(next); setSelection(next); return; }
       if (!targets.includes(target)) {
+        pendingPress = event;
         const ready = moveable.waitToChangeTarget();
         store.select([target.dataset.dcId!]); setSelection([target.dataset.dcId!]);
-        event.stopPropagation(); void ready.then(() => moveable.dragStart(event));
+        // A quick click can release before the asynchronous target update.
+        // Starting that stale press would begin a transaction after mouseup,
+        // leaving no corresponding dragEnd to cancel the unchanged gesture.
+        event.stopPropagation(); void ready.then(() => { if (pendingPress === event) moveable.dragStart(event); });
       } else {
         // A panel selection updates targets before Croact moves native listeners.
         // The public wrapper flushes its queued target update before starting;
@@ -121,7 +127,9 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
       }
     };
     body.addEventListener('mousedown', down);
-    cleanup = () => { body.removeEventListener('mousedown', down); unregisterChrome(); moveable.destroy(); selecto.destroy(); };
+    body.ownerDocument.addEventListener('mouseup', releasePress, true);
+    window.addEventListener('mouseup', releasePress, true);
+    cleanup = () => { releasePress(); body.removeEventListener('mousedown', down); body.ownerDocument.removeEventListener('mouseup', releasePress, true); window.removeEventListener('mouseup', releasePress, true); unregisterChrome(); moveable.destroy(); selecto.destroy(); };
   };
   editor.on('load', mount);
   return { select: (ids: string[]) => updateSelection(ids), destroy: () => { editor.off('load', mount); cleanup(); } };

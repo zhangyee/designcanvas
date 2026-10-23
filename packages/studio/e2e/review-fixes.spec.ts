@@ -38,6 +38,7 @@ test('artboard display number survives reorder, deletion and reload', async ({ p
   await expect(page.getByRole('button', { name: /^Second/ })).toHaveText('Second #2');
   await page.getByRole('button', { name: /^Page #/ }).click(); await page.getByRole('button', { name: 'Delete artboard', exact: true }).click();
   await expect(page.getByRole('status')).toHaveText('saved'); await page.reload();
+  await page.getByRole('button', { name: 'Properties', exact: true }).click();
   await expect(page.getByRole('button', { name: /^Second/ })).toHaveText('Second #2');
 });
 
@@ -60,6 +61,7 @@ test('duplicate and cross-artboard paste preserve ID CSS with state and media ru
   await page.reload();
   const projection = page.frameLocator('iframe[title="Preview: Second"]').locator('[data-dc-id]').last();
   await expect(projection).toHaveCSS('background-color', 'rgb(23, 45, 67)'); await expect(projection).toHaveCSS('color', 'rgb(12, 34, 56)');
+  await page.getByRole('button', { name: 'Properties', exact: true }).click();
   await page.getByRole('button', { name: /^Second/ }).click();
   await expect(page.frameLocator('.gjs-frame').locator('[data-dc-id]').last()).toHaveCSS('background-color', 'rgb(23, 45, 67)');
 });

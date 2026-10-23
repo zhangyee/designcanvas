@@ -18,3 +18,15 @@ it('rejects failed sessions and server command failures', async () => {
   await expect(client.bootstrap()).rejects.toThrow('401');
   await expect(client.manifest()).rejects.toThrow('session');
 });
+it('reads authenticated sanitized projection as text without parsing or executing markup', async () => {
+  const requests: { path: string; init?: RequestInit }[] = [];
+  const html = '<!doctype html><p>&lt;script&gt;example&lt;/script&gt;</p>';
+  const client = createStudioClient(async (input, init) => {
+    requests.push({ path: String(input), ...(init ? { init } : {}) });
+    return new Response(String(input) === '/session' ? JSON.stringify({ taskId: 'task /1', csrf: 'secret' }) : html);
+  });
+  await client.bootstrap();
+  expect(await client.projectionHtml('board /2')).toBe(html);
+  expect(requests[1]!.path).toBe('/tasks/task%20%2F1/artboards/board%20%2F2/projection');
+  expect(requests[1]!.init).toMatchObject({ credentials: 'same-origin', redirect: 'error', cache: 'no-store' });
+});

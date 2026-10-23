@@ -40,6 +40,7 @@ test('moves and resizes an artboard, duplicates it, reorders it and reloads cano
   await page.mouse.move(box.x + 30, box.y + 10); await page.mouse.down(); await page.mouse.move(box.x + 70, box.y + 40, { steps: 5 }); await page.mouse.up();
   await expect(page.getByRole('status')).toHaveText('saved'); await page.reload();
   await expect(page.getByLabel('Move artboard Page', { exact: true }).locator('..')).toHaveCSS('left', '40px');
+  await page.getByRole('button', { name: 'Properties', exact: true }).click(); await page.getByText('Artboard actions', { exact: true }).click();
   const width = page.getByLabel('Artboard width', { exact: true }); await width.fill('900'); await width.press('Tab'); await expect(page.getByRole('status')).toHaveText('saved');
   await page.getByRole('button', { name: 'Duplicate artboard', exact: true }).click();
   await expect(page.getByRole('button', { name: /^Page copy/ })).toBeVisible();

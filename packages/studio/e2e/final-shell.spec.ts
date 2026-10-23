@@ -18,7 +18,7 @@ test('a newer task opens as a safe read-only Studio view with upgrade notice and
 });
 
 test('Studio exports current PNG at 2x through the native contract without a canonical revision', async ({ page, design }) => {
-  await design.open(); const output = join(design.project.root, 'ui-png'); const before = await core.readTask(design.project, design.taskId);
+  await design.open(); await page.getByRole('button', { name: 'Export', exact: true }).click(); const output = join(design.project.root, 'ui-png'); const before = await core.readTask(design.project, design.taskId);
   await expect(page.getByRole('button', { name: 'Export artboards', exact: true })).toBeVisible({ timeout: 1500 });
   await page.getByLabel('Export format', { exact: true }).selectOption('png'); await page.getByLabel('PNG scale', { exact: true }).selectOption('2');
   await page.getByLabel('Export scope', { exact: true }).selectOption('current'); await page.getByLabel('Export destination', { exact: true }).fill(output);
@@ -29,7 +29,7 @@ test('Studio exports current PNG at 2x through the native contract without a can
 });
 
 test('Studio shows each native batch partial failure and retains successful files', async ({ page, design }) => {
-  await design.open(); const output = join(design.project.root, 'ui-partial'); await mkdir(output);
+  await design.open(); await page.getByRole('button', { name: 'Export', exact: true }).click(); const output = join(design.project.root, 'ui-partial'); await mkdir(output);
   await writeFile(join(output, `${design.artboard.id}.png`), 'existing user file');
   await expect(page.getByRole('button', { name: 'Export artboards', exact: true })).toBeVisible({ timeout: 1500 });
   await page.getByLabel('Export scope', { exact: true }).selectOption('all'); await page.getByLabel('Export destination', { exact: true }).fill(output);
@@ -42,7 +42,7 @@ test('Studio shows each native batch partial failure and retains successful file
 });
 
 test('Studio exports selected artboards as PDF and uses the frozen 2x PDF rule', async ({ page, design }) => {
-  await design.open(); const output = join(design.project.root, 'ui-pdf');
+  await design.open(); await page.getByRole('button', { name: 'Export', exact: true }).click(); const output = join(design.project.root, 'ui-pdf');
   await expect(page.getByRole('button', { name: 'Export artboards', exact: true })).toBeVisible({ timeout: 1500 });
   await page.getByLabel('Export format', { exact: true }).selectOption('pdf'); await expect(page.getByLabel('PNG scale', { exact: true })).toHaveCount(0);
   await page.getByLabel('Export scope', { exact: true }).selectOption('selected'); await page.getByLabel('Export Second', { exact: true }).check();

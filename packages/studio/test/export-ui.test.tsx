@@ -17,6 +17,7 @@ it('exposes export controls and a truthful unsupported native response through t
   const container = document.createElement('div'); document.body.append(container); const root = createRoot(container);
   try {
     await act(async () => root.render(<App client={client} />));
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Export"]')!.click());
     const button = [...container.querySelectorAll('button')].find(item => item.textContent === 'Export artboards');
     expect(button).toBeDefined();
     const destination = container.querySelector<HTMLInputElement>('[aria-label="Export destination"]')!;

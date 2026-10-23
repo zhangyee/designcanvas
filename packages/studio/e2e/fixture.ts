@@ -7,7 +7,7 @@ import { startServer, stopServer, runtimeToken } from '../../server/src/runtime.
 import { board, ids } from '../test/editing-fixture.js';
 export { expect, ids, core };
 export const confirmedBrief: core.BriefV1 = { schemaVersion: 1, goal: 'Edit design', audience: 'Designers', designType: 'web', target: { width: 800, height: 600 }, artboards: [{ name: 'Page', semanticSlot: 'page', width: 800, height: 600 }], designSystem: [], assets: [], preserve: [], mayChange: [], contentAssumptions: [], navigation: [], missingAssets: [], confirmed: true };
-export const test = base.extend<{ design: { project: core.ProjectContext; taskId: string; artboard: core.ArtboardDocumentV1; origin: string; open: () => Promise<void> } }>({
+export const test = base.extend<{ design: { project: core.ProjectContext; taskId: string; artboard: core.ArtboardDocumentV1; origin: string; open: (options?: { properties?: boolean }) => Promise<void> } }>({
   design: async ({ page }, use) => {
     const browserErrors: string[] = [];
     page.on('pageerror', error => { browserErrors.push(error.message); console.error('Browser error:', error.stack); });
@@ -18,10 +18,15 @@ export const test = base.extend<{ design: { project: core.ProjectContext; taskId
     const task = await core.createTask(project, { name: 'Editing test' }); const artboard = board();
     await core.applyTransaction(project, { schemaVersion: 1, taskId: task.taskId, baseTaskRevision: 0, operations: [{ type: 'brief.set', brief: confirmedBrief }, { type: 'variant.create', variantId: crypto.randomUUID(), artboards: [artboard, { ...board(), name: 'Second' }] }] });
     const runtime = await startServer(project); const origin = `http://127.0.0.1:${runtime.port}`;
-    const open = async () => {
+    const open = async ({ properties = true }: { properties?: boolean } = {}) => {
       const response = await fetch(`${origin}/internal/open`, { method: 'POST', headers: { authorization: `Bearer ${await runtimeToken(project)}`, 'content-type': 'application/json' }, body: JSON.stringify({ taskId: task.taskId }) });
       const result = await response.json() as { url: string };
       await page.goto(result.url); await expect(page.locator('.gjs-editor')).toHaveCount(1);
+      if (properties) {
+        await page.getByRole('button', { name: 'Properties', exact: true }).click();
+        await page.getByText('Artboard actions', { exact: true }).click();
+        await page.getByText('Layer actions', { exact: true }).click();
+      }
     };
     try { await use({ project, taskId: task.taskId, artboard, origin, open }); expect(browserErrors).toEqual([]); }
     finally { await page.close(); await stopServer(project); await rm(root, { recursive: true, force: true }); }

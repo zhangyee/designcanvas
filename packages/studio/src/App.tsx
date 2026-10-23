@@ -5,15 +5,10 @@ import type { StudioClient } from './api/client.js';
 import { StudioStore } from './state/studio-store.js';
 import { subscribeEvents } from './sync/events.js';
 import { InfiniteCanvas } from './canvas/InfiniteCanvas.js';
-import { TaskNav } from './panels/TaskNav.js';
-import { LayersPanel } from './panels/LayersPanel.js';
-import { Inspector } from './panels/Inspector.js';
-import { StatusBar } from './panels/StatusBar.js';
-import { VariantsPanel } from './panels/VariantsPanel.js';
-import { SnapshotsPanel } from './panels/SnapshotsPanel.js';
-import { InteractionsPanel } from './prototype/InteractionsPanel.js';
+import { StudioChrome } from './shell/StudioChrome.js';
+import { StudioDock } from './shell/StudioDock.js';
+import type { DockTab } from './shell/StudioDock.js';
 import { Preview } from './prototype/Preview.js';
-import { ExportPanel } from './panels/ExportPanel.js';
 import { detectAnnotationAdapter, registerAnnotationSurface } from './annotations/surface.js';
 import type { AnnotationAdapter } from './annotations/surface.js';
 const defaultClient = createStudioClient();
@@ -21,15 +16,34 @@ export function App({ client = defaultClient, annotationAdapter }: { client?: St
   const store = useMemo(() => new StudioStore(client), [client]);
   const state = useSyncExternalStore(store.subscribe, store.snapshot);
   const [clipboard, setClipboard] = useState<LayerClipboard>();
-  const [preview, setPreview] = useState<string>(); const shell = useRef<HTMLElement>(null);
+  const [dockOpen, setDockOpen] = useState(false); const [tab, setTab] = useState<DockTab>('properties');
+  const [preview, setPreview] = useState<{ id: string; mode: 'canvas' | 'fullscreen' }>();
+  const shell = useRef<HTMLElement>(null); const invoker = useRef<HTMLElement | null>(null); const previewInvoker = useRef<HTMLElement | null>(null);
+  const selectionSeen = useRef(state.selected); const revealSelection = useRef(false);
+  const openProperties = () => { invoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setTab('properties'); setDockOpen(true); requestAnimationFrame(() => shell.current?.querySelector<HTMLElement>('[role=tab][aria-selected=true]')?.focus()); };
+  const closeProperties = () => { setDockOpen(false); requestAnimationFrame(() => { const target = invoker.current?.isConnected ? invoker.current : shell.current?.querySelector<HTMLElement>('button[aria-label="Properties"]'); target?.focus(); }); };
+  const openPreview = (id: string, mode: 'canvas' | 'fullscreen') => { previewInvoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setPreview({ id, mode }); };
+  useEffect(() => {
+    if (selectionSeen.current !== state.selected) { selectionSeen.current = state.selected; revealSelection.current = !!state.selected.length; }
+    if (!revealSelection.current || state.pending) return;
+    // Selection begins on mousedown. Keep the viewport stable until Moveable
+    // has finished that gesture before revealing a dock that changes its width.
+    const frame = requestAnimationFrame(() => { if (!store.state.pending) { revealSelection.current = false; setDockOpen(true); setTab('properties'); } });
+    return () => cancelAnimationFrame(frame);
+  }, [state.selected, state.pending, store]);
+  useEffect(() => {
+    if (!dockOpen || preview) return;
+    const key = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); closeProperties(); } };
+    window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
+  }, [dockOpen, preview]);
   useEffect(() => { const adapter = annotationAdapter ?? detectAnnotationAdapter(window); if (shell.current && adapter) return registerAnnotationSurface(shell.current, store.snapshot, adapter); }, [store, annotationAdapter]);
   useEffect(() => { let closed = false; let unsubscribe = () => {}; void store.load().then(() => { if (!closed && store.state.manifest && !store.state.manifest.readOnly) unsubscribe = subscribeEvents(store); }); return () => { closed = true; unsubscribe(); }; }, [store]);
-  if (state.manifest?.readOnly) return <main className="studio-shell"><header><strong>DesignCanvas</strong><span>{state.manifest.name}</span><button disabled>Undo</button><button disabled>Redo</button></header><aside><p role="alert">{state.manifest.upgradeNotice}</p>{state.manifest.variants.map(variant => <section key={variant.id}><h2>{variant.name}</h2>{variant.artboards.map(board => <p key={board.id}>{board.name}</p>)}</section>)}</aside><section className="studio-canvas" aria-label="Read-only design">{state.manifest.variants.flatMap(variant => variant.artboards).map(board => <article key={board.id}><h2>{board.name}</h2><iframe title={`Read-only: ${board.name}`} src={client.projectionUrl(board.id)} sandbox="allow-same-origin" style={{ width: '100%', height: 600, border: 0 }} /></article>)}</section><aside /><StatusBar state={state} /></main>;
-  return <main ref={shell} className="studio-shell">
-    <header><strong>DesignCanvas</strong><span>{state.manifest?.name ?? 'Loading session…'}</span><button disabled={!state.canUndo || state.pending} onClick={() => { void store.undo(); }}>Undo</button><button disabled={!state.canRedo || state.pending} onClick={() => { void store.redo(); }}>Redo</button><button disabled={!state.active || state.pending} onClick={() => setPreview(state.active?.id)}>Preview prototype</button></header>
-    <aside className="navigation"><TaskNav store={store} state={state} />{state.active && <LayersPanel document={state.active} selected={state.selected} select={ids => store.select(ids)} execute={ops => { void store.execute(ops); }} fail={error => store.fail(error)} disabled={state.pending} clipboard={clipboard} setClipboard={setClipboard} />}<InteractionsPanel store={store} state={state} /><ExportPanel store={store} state={state} /><VariantsPanel store={store} state={state} /><SnapshotsPanel store={store} state={state} /></aside>
-    {preview ? <Preview store={store} state={state} start={preview} close={() => setPreview(undefined)} /> : <InfiniteCanvas store={store} state={state} />}
-    {state.active ? <Inspector document={state.active} selected={state.selected} execute={ops => { void store.execute(ops); }} fail={error => store.fail(error)} disabled={state.pending} /> : <aside aria-label="Inspector" />}
-    <StatusBar state={state} />
+  return <main ref={shell} className={`studio-shell${dockOpen && !state.manifest?.readOnly ? ' studio-dock-open' : ''}`}>
+    <div className="studio-workspace">
+      {state.manifest?.readOnly ? <section className="studio-canvas readonly-canvas" aria-label="Read-only design"><p role="alert">{state.manifest.upgradeNotice}</p>{state.manifest.variants.flatMap(variant => variant.artboards).map(board => <article key={board.id}><h2>{board.name}</h2><iframe title={`Read-only: ${board.name}`} src={client.projectionUrl(board.id)} sandbox="allow-same-origin" style={{ width: '100%', height: 600, border: 0 }} /></article>)}</section> : <InfiniteCanvas store={store} state={state} onSelectArtboard={() => { store.select([]); setDockOpen(true); setTab('properties'); }} onOpenProperties={openProperties} onPreview={openPreview} />}
+      <StudioChrome store={store} state={state} dockOpen={dockOpen} onProperties={() => { if (dockOpen) closeProperties(); else openProperties(); }} onPreview={openPreview} />
+    </div>
+    {dockOpen && !state.manifest?.readOnly && <StudioDock store={store} state={state} tab={tab} onTabChange={setTab} onClose={closeProperties} clipboard={clipboard} setClipboard={setClipboard} />}
+    {preview && <Preview store={store} state={state} start={preview.id} mode={preview.mode} close={() => { setPreview(undefined); requestAnimationFrame(() => { const target = previewInvoker.current?.isConnected ? previewInvoker.current : shell.current?.querySelector<HTMLElement>('button[aria-label="Preview prototype"]'); target?.focus(); }); }} />}
   </main>;
 }

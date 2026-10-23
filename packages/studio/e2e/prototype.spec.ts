@@ -10,6 +10,7 @@ test('prototype edits select and preview navigates with back and restart; snapsh
   await page.frameLocator('.gjs-frame').locator(`[data-dc-id="${ids[0]}"]`).click();
   await expect(page.getByLabel('Editor: Page', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Preview prototype', exact: true }).click();
+  await page.getByRole('button', { name: 'Play on canvas', exact: true }).click();
   await page.frameLocator('iframe[title="Prototype: Page"]').locator(`[data-dc-id="${ids[0]}"]`).click();
   await expect(page.locator('iframe[title="Prototype: Second"]')).toBeVisible();
   await page.getByRole('button', { name: 'Back', exact: true }).click();
@@ -20,11 +21,13 @@ test('prototype edits select and preview navigates with back and restart; snapsh
   await expect(page.locator('iframe[title="Prototype: Page"]')).toHaveAttribute('sandbox', 'allow-same-origin');
   await page.getByRole('button', { name: 'Close preview', exact: true }).click();
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(2);
+  await page.getByRole('button', { name: 'Task menu', exact: true }).click(); await page.getByRole('button', { name: 'Versions', exact: true }).click();
   await page.getByLabel('Snapshot name').fill('Linked design');
   await page.getByRole('button', { name: 'Save snapshot', exact: true }).click();
   await expect(page.getByRole('status')).toHaveText('saved');
   await page.getByLabel('Navigate to artboard').selectOption('');
   await expect(page.getByRole('status')).toHaveText('saved');
+  await page.getByRole('button', { name: 'Task menu', exact: true }).click(); await page.getByRole('button', { name: 'Versions', exact: true }).click();
   await page.getByRole('button', { name: 'Restore Linked design', exact: true }).click();
   await expect.poll(async () => (await core.readTask(design.project, design.taskId)).taskRevision).toBe(5);
   await expect(page.getByLabel('Navigate to artboard')).not.toHaveValue('');
@@ -33,6 +36,7 @@ test('prototype edits select and preview navigates with back and restart; snapsh
 
 test('prototype variants are explicitly created and never reuse numbers on deletion', async ({ page, design }) => {
   await design.open();
+  await page.getByRole('button', { name: 'Task menu', exact: true }).click(); await page.getByRole('button', { name: 'Versions', exact: true }).click();
   await page.getByRole('button', { name: 'New variant', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Delete Variant #2', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Delete Variant #2', exact: true }).click();
@@ -81,6 +85,7 @@ test('prototype preview keeps form fields static and never executes scripts or r
   const remote: string[] = []; page.on('request', request => { if (request.url().startsWith('https://example.invalid')) remote.push(request.url()); });
   await design.open(); const url = page.url();
   await page.getByRole('button', { name: 'Preview prototype', exact: true }).click();
+  await page.getByRole('button', { name: 'Play on canvas', exact: true }).click();
   const frame = page.frameLocator('iframe[title="Prototype: Page"]');
   const input = frame.locator(`[data-dc-id="${field}"]`); await input.click(); await input.press('End'); await input.press('A');
   await expect(input).toHaveValue('Static value');
