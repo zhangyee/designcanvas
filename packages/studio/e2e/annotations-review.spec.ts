@@ -61,7 +61,7 @@ test('annotations ignore sidebar-hidden regions and clip partially visible regio
   }, { bounds, viewport });
   expect(result.hiddenPoint).toBeUndefined(); expect(result.hiddenRegion).toBeUndefined();
   expect(result.partial?.metadata.artboard).toBe(design.artboard.id);
-  expect(result.partial?.region).toEqual({ x: 176, y: 120, width: 40, height: 20 });
+  expect(result.partial?.region).toEqual({ x: viewport.x - bounds.x, y: 120, width: 40, height: 20 });
 });
 
 test('annotations resolve only the top visible artboard in an overlap', async ({ page, design }) => {
@@ -82,7 +82,7 @@ test('annotations resolve only the top visible artboard in an overlap', async ({
 });
 
 for (const zoomed of [false, true]) for (const coverage of ['full', 'partial'] as const) {
-  test(`annotations exclude ${coverage} Edit button coverage from passive design pixels (zoomed: ${zoomed})`, async ({ page, design }) => {
+  test(`annotations exclude ${coverage} tool coverage from passive design pixels (zoomed: ${zoomed})`, async ({ page, design }) => {
     await installShim(page);
     const manifest = await core.readTask(design.project, design.taskId); const ref = manifest.variants[0]!.artboards[1]!;
     const artboard = core.ArtboardDocumentV1Schema.parse(JSON.parse(Buffer.from(await core.getObject(core.openTask(design.project, design.taskId), ref.object)).toString()));
@@ -92,7 +92,10 @@ for (const zoomed of [false, true]) for (const coverage of ['full', 'partial'] a
     const frame = page.locator('iframe[title="Preview: Second"]');
     await expect(frame.contentFrame().locator('body')).toHaveAttribute('data-dc-task-revision', '2');
     if (zoomed) await page.getByRole('button', { name: 'Zoom out', exact: true }).click();
-    const button = page.getByRole('button', { name: 'Edit Second', exact: true });
+    // Artboard actions use outside-card chrome; activation uses the passive host.
+    // Preserve native ownership checks with a real tool-sized obstruction in its old home.
+    await frame.evaluate(element => { const tool = document.createElement('button'); tool.textContent = 'Synthetic tool'; tool.setAttribute('aria-label', 'Synthetic tool'); tool.style.cssText = 'position:absolute;left:4px;top:4px;width:90px;height:28px;margin:0;padding:0;z-index:2'; element.parentElement!.append(tool); });
+    const button = page.getByRole('button', { name: 'Synthetic tool', exact: true });
     const bounds = (await button.boundingBox())!;
     // Independently read the button's logical layout boundary; no resolver helper builds expectations.
     const right = await button.evaluate(element => (element as HTMLElement).offsetLeft + parseFloat(getComputedStyle(element).width));

@@ -93,10 +93,10 @@ test('ungroup preserves member geometry after group translation and scale', asyn
 
 test('artboard dragging snaps edges and shows temporary guides without frame writes', async ({ page, design }) => {
   await design.open(); const header = page.getByLabel('Move artboard Page', { exact: true }); const before = (await header.boundingBox())!;
-  await page.mouse.move(before.x + 20, before.y + 10); await page.mouse.down(); await page.mouse.move(before.x + 57, before.y + 10, { steps: 5 });
+  await page.mouse.move(before.x + 20, before.y + 10); await page.mouse.down(); await page.mouse.move(before.x + 65, before.y + 10, { steps: 5 });
   await expect(page.getByTestId('artboard-snap-guide').first()).toBeVisible();
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
   await page.mouse.up(); await expect(page.getByRole('status')).toHaveText('saved');
-  await expect(header.locator('..')).toHaveCSS('left', '40px'); await expect(page.getByTestId('artboard-snap-guide')).toHaveCount(0);
+  await expect(header.locator('..')).toHaveCSS('left', '48px'); await expect(page.getByTestId('artboard-snap-guide')).toHaveCount(0);
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(2);
 });
