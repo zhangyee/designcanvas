@@ -76,9 +76,10 @@ test('Fit all contains every section and iframe zoom anchors a lower row through
   await page.setViewportSize({ width: 1097, height: 850 }); const lower = board();
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'variant.create', variantId: crypto.randomUUID(), artboards: [lower] }] });
   await design.open({ properties: false, view: 'initial' });
-  for (const item of await page.locator('.dc-sectionhead,.dc-card').all()) { const rect = (await item.boundingBox())!; expect(rect.y).toBeGreaterThan(90); expect(rect.y + rect.height).toBeLessThan(834); }
+  const chromeBottom = await page.locator('.studio-title-capsule,.canvas-tools').evaluateAll(elements => Math.max(...elements.map(element => element.getBoundingClientRect().bottom)));
+  for (const item of await page.locator('.dc-sectionhead,.dc-card').all()) { const rect = (await item.boundingBox())!; expect(rect.y).toBeGreaterThanOrEqual(chromeBottom + 31); expect(rect.y + rect.height).toBeLessThan(834); }
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
-  for (const item of await page.locator('.dc-sectionhead,.dc-card').all()) { const rect = (await item.boundingBox())!; expect(rect.y).toBeGreaterThan(90); expect(rect.y + rect.height).toBeLessThan(834); }
+  for (const item of await page.locator('.dc-sectionhead,.dc-card').all()) { const rect = (await item.boundingBox())!; expect(rect.y).toBeGreaterThanOrEqual(chromeBottom + 31); expect(rect.y + rect.height).toBeLessThan(834); }
   await page.locator(`[data-dc-artboard="${lower.id}"] .dc-card`).click({ position: { x: 50, y: 50 } });
   const frame = page.locator('.gjs-frame'); const before = (await frame.boundingBox())!;
   const old = await transform(page); const local = { x: 100, y: 100 };
@@ -123,4 +124,57 @@ test('native gestures in the active iframe own pinch and suppress the concurrent
   await expect.poll(async () => (await transform(page)).zoom).toBeCloseTo(1.5, 4);
   const after = (await frame.boundingBox())!; expect(after.x + 300).toBeCloseTo(before.x + 200, 0); expect(after.y + 225).toBeCloseTo(before.y + 150, 0);
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
+});
+
+for (const failure of ['asynchronous transaction', 'begin revision guard', 'pending refresh'] as const) test(`rejected task heading restores the latest canonical name after ${failure}`, async ({ page, design }) => {
+  await design.open({ properties: false }); const title = page.getByRole('textbox', { name: 'Task title', exact: true });
+  if (failure === 'asynchronous transaction') {
+    await page.route('**/commands', async route => {
+      const body = route.request().postDataJSON() as { command: string; input: { operations?: Array<{ type: string }> } };
+      if (body.command === 'transaction apply' && body.input.operations?.some(operation => operation.type === 'task.rename')) await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: false, error: { code: 'REVISION_CONFLICT', message: 'Synthetic rename rejection' } }) });
+      else await route.continue();
+    });
+    await title.fill('Rejected async title'); await title.press('Enter');
+    await expect(page.getByRole('alert')).toContainText('Synthetic rename rejection'); await expect(title).toHaveAttribute('contenteditable', 'true');
+    await expect(title).toHaveText('Editing test');
+  } else if (failure === 'begin revision guard') {
+    await page.route('**/manifest', async route => { const response = await route.fetch(); const manifest = await response.json() as core.TaskReadView; await route.fulfill({ response, json: { ...manifest, taskRevision: manifest.taskRevision + 1 } }); });
+    await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'task.rename', name: 'Latest canonical title' }] });
+    await expect(title).toHaveText('Latest canonical title'); await expect(title).toHaveAttribute('contenteditable', 'true');
+    await title.fill('Rejected guarded title'); await title.press('Enter');
+    await expect(page.getByRole('alert')).toContainText('CONTEXT_REFRESHING');
+    await expect(title).toHaveText('Latest canonical title');
+  } else {
+    let release!: () => void; const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/manifest', async route => { await held; await route.continue(); });
+    await title.fill('Rejected pending title');
+    await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'brief.set', brief: { ...confirmedBrief, goal: 'Refresh while editing the task title' } }] });
+    await expect(title).toHaveAttribute('contenteditable', 'false');
+    await title.press('Enter'); release(); await expect(title).toHaveAttribute('contenteditable', 'true');
+    await expect(title).toHaveText('Editing test');
+  }
+  expect((await core.readTask(design.project, design.taskId)).name).toBe(failure === 'begin revision guard' ? 'Latest canonical title' : 'Editing test');
+});
+
+for (const size of [{ width: 1097, height: 480 }, { width: 650, height: 420 }]) test(`Fit all uses actual chrome and maximizes the usable area at ${size.width}x${size.height}`, async ({ page, design }) => {
+  await page.setViewportSize(size); await design.open({ properties: false, view: 'initial' });
+  await page.getByRole('button', { name: 'Fit all', exact: true }).click();
+  const scene = await page.locator('.dc-sectionhead,.dc-card').evaluateAll(elements => { const rects = elements.map(element => element.getBoundingClientRect()); return { top: Math.min(...rects.map(rect => rect.top)), bottom: Math.max(...rects.map(rect => rect.bottom)) }; });
+  const chromeBottom = await page.locator('.studio-title-capsule,.canvas-tools').evaluateAll(elements => Math.max(...elements.map(element => element.getBoundingClientRect().bottom)));
+  expect(scene.top).toBeCloseTo(chromeBottom + 32, 0); expect(scene.bottom).toBeCloseTo(size.height - 32, 0);
+  expect(scene.bottom - scene.top).toBeCloseTo(size.height - chromeBottom - 64, 0);
+});
+
+test('same-frame document replacement releases only its native gesture owner', async ({ page, design }) => {
+  await design.open({ properties: false }); const frame = page.locator('.gjs-frame'); const viewport = page.locator('.canvas-viewport');
+  await frame.evaluate(element => { element.setAttribute('data-gesture-frame', 'same'); (element as HTMLIFrameElement).contentDocument!.dispatchEvent(new Event('gesturestart', { bubbles: true, cancelable: true })); });
+  const reload = () => frame.evaluate(element => new Promise<void>(resolve => { element.addEventListener('load', () => resolve(), { once: true }); (element as HTMLIFrameElement).contentWindow!.location.reload(); }));
+  await reload(); await expect(frame).toHaveAttribute('data-gesture-frame', 'same');
+  const before = await transform(page); await viewport.dispatchEvent('wheel', { deltaX: 3.5, deltaY: 10.5 });
+  await expect.poll(() => transform(page)).toEqual({ ...before, x: before.x - 3.5, y: before.y - 10.5 });
+  await viewport.dispatchEvent('gesturestart'); const parentStart = await transform(page);
+  await reload(); await viewport.dispatchEvent('wheel', { deltaX: 4.5, deltaY: 11.5 });
+  expect(await transform(page)).toEqual(parentStart);
+  await viewport.dispatchEvent('gestureend'); await viewport.dispatchEvent('wheel', { deltaX: 4.5, deltaY: 11.5 });
+  await expect.poll(() => transform(page)).toEqual({ ...parentStart, x: parentStart.x - 4.5, y: parentStart.y - 11.5 });
 });

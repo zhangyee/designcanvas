@@ -59,26 +59,26 @@ export function useViewport(host: RefObject<HTMLDivElement | null>, world: RefOb
   }, [host, setView]);
   useLayoutEffect(() => {
     const element = host.current; if (!element) return;
-    let gesturing = false; let startScale = 1;
+    let gestureOwner: EventTarget | null = null; let startScale = 1;
     const wheel = (event: WheelEvent) => {
-      event.preventDefault(); if (gesturing) return;
+      event.preventDefault(); if (gestureOwner) return;
       const notched = event.deltaMode !== 0 || (event.deltaX === 0 && Number.isInteger(event.deltaY) && Math.abs(event.deltaY) >= 40);
       if (notched || event.ctrlKey || event.metaKey) {
         const factor = Math.exp(notched ? -Math.sign(event.deltaY) * .18 : -event.deltaY * .01);
         zoom(event.clientX, event.clientY, current.current.zoom * factor, event.target instanceof HTMLIFrameElement ? event.target : undefined);
       } else setView(value => ({ ...value, x: value.x - event.deltaX, y: value.y - event.deltaY }));
     };
-    const start = (event: Event) => { event.preventDefault(); gesturing = true; startScale = current.current.zoom; };
-    const change = (event: Event, frame?: HTMLIFrameElement) => { event.preventDefault(); const gesture = event as Event & { scale: number; clientX: number; clientY: number }; if (gesturing && Number.isFinite(gesture.scale)) zoom(gesture.clientX, gesture.clientY, startScale * gesture.scale, frame); };
+    const start = (event: Event) => { event.preventDefault(); gestureOwner = event.currentTarget; startScale = current.current.zoom; };
+    const change = (event: Event, frame?: HTMLIFrameElement) => { event.preventDefault(); const gesture = event as Event & { scale: number; clientX: number; clientY: number }; if (gestureOwner === event.currentTarget && Number.isFinite(gesture.scale)) zoom(gesture.clientX, gesture.clientY, startScale * gesture.scale, frame); };
     const parentChange = (event: Event) => change(event);
-    const end = (event: Event) => { event.preventDefault(); gesturing = false; };
+    const end = (event: Event) => { event.preventDefault(); if (gestureOwner === event.currentTarget) gestureOwner = null; };
     element.addEventListener('wheel', wheel, { passive: false }); element.addEventListener('gesturestart', start, { passive: false }); element.addEventListener('gesturechange', parentChange, { passive: false }); element.addEventListener('gestureend', end, { passive: false });
     // GrapesJS already forwards wheel/pointer events. Safari gesture* is the
     // exception: listen from the parent on its owned active editor document.
     // Passive projections stay script-free and receive no installed listeners.
     const frames = new Map<HTMLIFrameElement, { load: () => void; detach: () => void }>();
     const observeFrames = () => {
-      for (const [frame, entry] of frames) if (!element.contains(frame)) { frame.removeEventListener('load', entry.load); entry.detach(); frames.delete(frame); gesturing = false; }
+      for (const [frame, entry] of frames) if (!element.contains(frame)) { frame.removeEventListener('load', entry.load); entry.detach(); frames.delete(frame); }
       for (const frame of element.querySelectorAll<HTMLIFrameElement>('iframe.gjs-frame')) {
         if (frames.has(frame)) continue;
         let document: Document | null = null; let detach = () => {};
@@ -87,7 +87,7 @@ export function useViewport(host: RefObject<HTMLDivElement | null>, world: RefOb
           if (!next || next === document) return; detach(); document = next;
           const frameChange = (event: Event) => change(event, frame);
           next.addEventListener('gesturestart', start, { passive: false }); next.addEventListener('gesturechange', frameChange, { passive: false }); next.addEventListener('gestureend', end, { passive: false });
-          detach = () => { next.removeEventListener('gesturestart', start); next.removeEventListener('gesturechange', frameChange); next.removeEventListener('gestureend', end); };
+          detach = () => { if (gestureOwner === next) gestureOwner = null; next.removeEventListener('gesturestart', start); next.removeEventListener('gesturechange', frameChange); next.removeEventListener('gestureend', end); };
         };
         frames.set(frame, { load, detach: () => detach() }); frame.addEventListener('load', load); load();
       }

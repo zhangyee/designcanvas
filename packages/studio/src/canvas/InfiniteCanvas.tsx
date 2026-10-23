@@ -61,13 +61,19 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
         return { x, y, width: Math.max(bounds.x + bounds.width, item.x + item.width) - x, height: Math.max(bounds.y + bounds.height, item.y + item.height) - y };
       }, scene[0]!);
     };
-    const viewport = { width: host.current.clientWidth, height: Math.max(1, host.current.clientHeight - 216) };
+    const hostRect = host.current.getBoundingClientRect();
+    const chrome = host.current.closest('.studio-workspace')?.querySelectorAll<HTMLElement>('.studio-title-capsule,.canvas-tools') ?? [];
+    const obscuredTop = [...chrome].reduce((bottom, element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.width && rect.height && rect.right > hostRect.left && rect.left < hostRect.right && rect.top < hostRect.bottom && rect.bottom > hostRect.top ? Math.max(bottom, Math.min(hostRect.height, rect.bottom - hostRect.top)) : bottom;
+    }, 0);
+    const viewport = { width: host.current.clientWidth, height: Math.max(1, host.current.clientHeight - obscuredTop) };
     // Section reflow depends on inverse zoom. Solve against the final layout,
     // rather than fitting stale bounds and clipping the lower rows afterwards.
     let low = .1; let high = 8;
     for (let step = 0; step < 32; step++) { const zoom = (low + high) / 2; const bounds = sceneAt(zoom); if (bounds.width * zoom <= viewport.width - 64 && bounds.height * zoom <= viewport.height - 64) low = zoom; else high = zoom; }
     const bounds = sceneAt(low); const fitted = { zoom: low, x: (viewport.width - bounds.width * low) / 2 - bounds.x * low, y: (viewport.height - bounds.height * low) / 2 - bounds.y * low };
-    setView({ ...fitted, y: fitted.y + 216 });
+    setView({ ...fitted, y: fitted.y + obscuredTop });
   };
   useEffect(() => {
     if (preferenceKey && initiallyFitted.current !== preferenceKey && layouts.length && layouts.every(board => state.artboards[board.id])) { initiallyFitted.current = preferenceKey; if (!restored.current) fit(true); }
@@ -156,8 +162,15 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
 }
 
 function TaskName({ name, store, pending, className }: { name: string; store: StudioStore; pending: boolean; className: string }) {
-  return <div className={`${className} dc-editable`} contentEditable={!pending} aria-readonly={pending} suppressContentEditableWarning role="textbox" aria-label="Task title" onBlur={event => {
-    const value = event.currentTarget.textContent?.trim() ?? ''; event.currentTarget.textContent = value || name;
-    if (value && value !== name && !pending && !store.state.pending) { store.begin(); void store.end([{ type: 'task.rename', name: value }]); }
+  const editor = useRef<HTMLDivElement>(null);
+  // Disabling a focused contenteditable can remove focus without a blur event.
+  useLayoutEffect(() => { if (pending && editor.current) editor.current.textContent = store.state.manifest?.name ?? name; }, [name, pending, store]);
+  return <div ref={editor} className={`${className} dc-editable`} contentEditable={!pending} aria-readonly={pending} suppressContentEditableWarning role="textbox" aria-label="Task title" onBlur={async event => {
+    const element = event.currentTarget; const value = element.textContent?.trim() ?? '';
+    const restoreCanonical = () => { element.textContent = store.state.manifest?.name ?? name; };
+    // The canonical title remains visible while the guarded transaction runs.
+    // A skipped/failed commit must never strand rejected contenteditable text.
+    restoreCanonical();
+    if (value && value !== name && !pending && !store.state.pending) { await store.execute([{ type: 'task.rename', name: value }]); restoreCanonical(); }
   }} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); } if (event.key === 'Escape') { event.preventDefault(); event.currentTarget.textContent = name; event.currentTarget.blur(); } }}>{name}</div>;
 }
