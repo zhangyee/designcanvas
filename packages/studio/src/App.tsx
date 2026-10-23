@@ -19,18 +19,19 @@ export function App({ client = defaultClient, annotationAdapter }: { client?: St
   const [dockOpen, setDockOpen] = useState(false); const [tab, setTab] = useState<DockTab>('properties');
   const [preview, setPreview] = useState<{ id: string; mode: 'canvas' | 'fullscreen' }>();
   const shell = useRef<HTMLElement>(null); const invoker = useRef<HTMLElement | null>(null); const previewInvoker = useRef<HTMLElement | null>(null);
-  const selectionSeen = useRef(state.selected); const revealSelection = useRef(false);
+  const selectionIdentity = JSON.stringify([state.active?.id, state.selected]);
+  const selectionSeen = useRef(selectionIdentity); const revealSelection = useRef(false);
   const openProperties = () => { invoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setTab('properties'); setDockOpen(true); requestAnimationFrame(() => shell.current?.querySelector<HTMLElement>('[role=tab][aria-selected=true]')?.focus()); };
   const closeProperties = () => { setDockOpen(false); requestAnimationFrame(() => { const target = invoker.current?.isConnected ? invoker.current : shell.current?.querySelector<HTMLElement>('button[aria-label="Properties"]'); target?.focus(); }); };
   const openPreview = (id: string, mode: 'canvas' | 'fullscreen') => { previewInvoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setPreview({ id, mode }); };
   useEffect(() => {
-    if (selectionSeen.current !== state.selected) { selectionSeen.current = state.selected; revealSelection.current = !!state.selected.length; }
+    if (selectionSeen.current !== selectionIdentity) { selectionSeen.current = selectionIdentity; revealSelection.current = !!state.selected.length; }
     if (!revealSelection.current || state.pending) return;
     // Selection begins on mousedown. Keep the viewport stable until Moveable
     // has finished that gesture before revealing a dock that changes its width.
     const frame = requestAnimationFrame(() => { if (!store.state.pending) { revealSelection.current = false; setDockOpen(true); setTab('properties'); } });
     return () => cancelAnimationFrame(frame);
-  }, [state.selected, state.pending, store]);
+  }, [selectionIdentity, state.pending, store]);
   useEffect(() => {
     if (!dockOpen || preview) return;
     const key = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); closeProperties(); } };

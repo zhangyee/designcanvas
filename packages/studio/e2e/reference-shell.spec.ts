@@ -79,6 +79,34 @@ test('task actions and both static Play modes remain reachable without revisions
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
 });
 
+test('saving a Tweaks field keeps the selected Tweaks tab and the canonical style', async ({ page, design }) => {
+  await design.open();
+  await page.getByRole('button', { name: 'Layer 1', exact: true }).click();
+  await page.getByRole('tab', { name: 'Tweaks', exact: true }).click();
+  await page.getByLabel('Min width', { exact: true }).fill('120px');
+  await page.getByLabel('Min width', { exact: true }).press('Tab');
+  await expect.poll(async () => (await core.readTask(design.project, design.taskId)).taskRevision).toBe(2);
+  await expect(page.frameLocator('.gjs-frame').locator(`[data-dc-id="${ids[0]}"]`)).toHaveCSS('min-width', '120px');
+  await expect(page.getByRole('tab', { name: 'Tweaks', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByLabel('Min width', { exact: true })).toHaveValue('120px');
+});
+
+for (const intent of ['Code', 'closed'] as const) test(`an unchanged selection refresh preserves ${intent} dock intent`, async ({ page, design }) => {
+  await design.open();
+  await page.getByRole('button', { name: 'Layer 1', exact: true }).click();
+  if (intent === 'Code') await page.getByRole('tab', { name: 'Code', exact: true }).click();
+  else await page.getByRole('button', { name: 'Close properties', exact: true }).click();
+  const artboard = structuredClone(design.artboard);
+  (artboard.projectData.pages as { component: { components: { components: { content: string }[] }[] } }[])[0]!.component.components[0]!.components[0]!.content = 'External refresh with same selected ID';
+  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard }] });
+  await expect(page.frameLocator('.gjs-frame').locator(`[data-dc-id="${ids[0]}"]`)).toHaveText('External refresh with same selected ID');
+  if (intent === 'Code') {
+    await expect(page.getByLabel('Projection HTML', { exact: true })).toContainText('External refresh with same selected ID');
+    await expect(page.getByRole('tab', { name: 'Code', exact: true })).toHaveAttribute('aria-selected', 'true');
+  } else await expect(page.getByRole('complementary', { name: 'Design properties' })).toHaveCount(0);
+  expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(2);
+});
+
 test('light and warm view themes carry through to Properties and floating menus without canonical writes', async ({ page, design }) => {
   await design.open({ properties: false });
   await page.getByRole('button', { name: 'Properties', exact: true }).click();
