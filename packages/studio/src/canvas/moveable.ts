@@ -8,10 +8,14 @@ import { assertEditable, layers, patchProperties, record } from '../editor/comma
 import type { Operation } from '../editor/commands.js';
 import { registerEditorChrome } from '../annotations/editor-chrome.js';
 export function attachGestures(editor: Editor, document: ArtboardDocumentV1, store: StudioStore) {
+  let mountedBody: HTMLElement | undefined;
   let cleanup = () => {}; let updateSelection = (_ids: string[]) => {};
   const mount = () => {
-    cleanup();
-    const body = editor.Canvas.getBody(); if (!body) return;
+    const body = editor.Canvas.getBody(); if (!body || body === mountedBody) return;
+    // Reordering keyed hosts can replace the iframe browsing context without
+    // replacing its canonical document or editor. Retire old document listeners
+    // and tool ownership, then bind only to the newly rendered body.
+    cleanup(); mountedBody = body;
     editor.getWrapper()?.onAll(component => component.set({ draggable: false, droppable: false, selectable: false, hoverable: false, editable: false, resizable: false }));
     for (const node of document.nodes) {
       const element = body.querySelector<HTMLElement>(`[data-dc-id="${node.id}"]`);
@@ -131,6 +135,6 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
     window.addEventListener('mouseup', releasePress, true);
     cleanup = () => { releasePress(); body.removeEventListener('mousedown', down); body.ownerDocument.removeEventListener('mouseup', releasePress, true); window.removeEventListener('mouseup', releasePress, true); unregisterChrome(); moveable.destroy(); selecto.destroy(); };
   };
-  editor.on('load', mount);
-  return { select: (ids: string[]) => updateSelection(ids), destroy: () => { editor.off('load', mount); cleanup(); } };
+  editor.on('load', mount); editor.on('canvas:frame:load:body', mount);
+  return { select: (ids: string[]) => updateSelection(ids), destroy: () => { editor.off('load', mount); editor.off('canvas:frame:load:body', mount); cleanup(); mountedBody = undefined; } };
 }

@@ -123,3 +123,25 @@ test('an empty dcCanvas object retains ordinary row reorder rather than becoming
   await page.mouse.move(grip.x + 5, grip.y + 5); await page.mouse.down(); await page.mouse.move(grip.x + 5 + second.x - first.x, grip.y + 5, { steps: 5 }); await page.mouse.up();
   await expect.poll(() => revision(design)).toBe(3); expect((await core.readTask(design.project, design.taskId)).variants[0]!.artboards[1]!.id).toBe(design.artboard.id);
 });
+test('row reorder keeps actual layer selection and manipulation alive through edit and Undo', async ({ page, design }) => {
+  await design.open({ properties: false, view: 'initial' });
+  const active = page.locator(`[data-dc-artboard="${design.artboard.id}"]`);
+  const first = (await active.boundingBox())!; const second = (await page.locator('.canvas-artboard').nth(1).boundingBox())!;
+  const grip = (await page.getByRole('button', { name: 'Move artboard Page', exact: true }).boundingBox())!;
+  await page.mouse.move(grip.x + 5, grip.y + 5); await page.mouse.down(); await page.mouse.move(grip.x + 5 + second.x - first.x, grip.y + 5, { steps: 5 }); await page.mouse.up();
+  await expect.poll(() => revision(design)).toBe(2); expect((await core.readTask(design.project, design.taskId)).variants[0]!.artboards[1]!.id).toBe(design.artboard.id);
+  await expect(active).toHaveCSS('transform', 'none');
+  const node = active.frameLocator('.gjs-frame').getByText('Layer 1', { exact: true });
+  const handles = active.frameLocator('.gjs-frame').locator('.moveable-control[data-direction="se"]');
+  await node.click(); await expect(handles).toBeVisible(); await expect(page.getByLabel('Text content', { exact: true })).toHaveValue('Layer 1');
+  const dragNode = async () => { const box = (await node.boundingBox())!; await page.mouse.move(box.x + 10, box.y + 10); await page.mouse.down(); await page.mouse.move(box.x + 50, box.y + 22, { steps: 8 }); await page.mouse.up(); };
+  await dragNode(); await expect.poll(() => revision(design)).toBe(3); await expect(handles).toBeVisible();
+  expect(await node.evaluate(element => parseFloat((element as HTMLElement).style.left))).toBeGreaterThan(30);
+  await page.getByLabel('Text content', { exact: true }).fill('Edited after reorder'); await page.getByLabel('Text content', { exact: true }).press('Tab'); await expect.poll(() => revision(design)).toBe(4);
+  await expect(active.frameLocator('.gjs-frame').getByText('Edited after reorder', { exact: true })).toBeVisible();
+  await (await taskAction(page, 'Undo')).click(); await expect.poll(() => revision(design)).toBe(5); await expect(node).toBeVisible();
+  await (await taskAction(page, 'Undo')).click(); await expect.poll(() => revision(design)).toBe(6); await expect(node).toHaveCSS('left', '0px');
+  await (await taskAction(page, 'Undo')).click(); await expect.poll(() => revision(design)).toBe(7); expect((await core.readTask(design.project, design.taskId)).variants[0]!.artboards[0]!.id).toBe(design.artboard.id);
+  await node.click(); await expect(handles).toBeVisible(); await dragNode(); await expect.poll(() => revision(design)).toBe(8);
+  await expect(handles).toBeVisible(); await expect(page.locator('.gjs-editor')).toHaveCount(1);
+});
