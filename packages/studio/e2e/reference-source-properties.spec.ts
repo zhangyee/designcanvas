@@ -93,7 +93,10 @@ test('selected editor places Play and panel beside the accessible percent, with 
   await expect(controls.getByRole('button', { name: 'Zoom: 90%', exact: true })).toBeVisible();
   await expect(controls.getByRole('button', { name: 'Preview prototype', exact: true })).toBeVisible();
   await expect(controls.getByRole('button', { name: 'Properties', exact: true })).toBeVisible();
-  await expect(page.locator('.studio-title-capsule').getByRole('button')).toHaveCount(3);
+  const capsuleButtons = page.locator('.studio-title-capsule').getByRole('button');
+  const expectedControls = ['Task menu', 'Select', 'Hand', 'Comments'];
+  await expect.poll(() => capsuleButtons.evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label')))).toEqual(expectedControls);
+  for (const name of expectedControls) await expect(page.locator('.studio-title-capsule').getByRole('button', { name, exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Task menu' }).click(); await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeVisible(); await expect(page.getByRole('button', { name: 'Export', exact: true })).toBeVisible(); await page.keyboard.press('Escape');
   await controls.getByRole('button', { name: 'Preview prototype' }).click(); await expect(page.getByRole('dialog', { name: 'Play options' })).toBeVisible(); await page.keyboard.press('Escape'); await expect(controls.getByRole('button', { name: 'Preview prototype' })).toBeFocused();
   await viewOptions(page); await page.getByLabel('Canvas theme', { exact: true }).selectOption('light');
