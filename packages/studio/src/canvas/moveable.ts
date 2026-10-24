@@ -1,4 +1,5 @@
 import Moveable from 'moveable';
+import { attachInlineText } from '../editor/inline-text.js';
 import Selecto from 'selecto';
 import type { Editor } from 'grapesjs';
 import type { ArtboardDocumentV1 } from '@designcanvas/core';
@@ -27,10 +28,12 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
     const moveable = new Moveable(body, { target: null, draggable: true, resizable: true, snappable: true, snapThreshold: 5, elementGuidelines: Array.from(body.querySelectorAll<HTMLElement>('[data-dc-id]')), origin: false, container: body });
     const selecto = new Selecto({ container: body, dragContainer: body, selectableTargets: ['[data-dc-id]'], selectByClick: true, selectFromInside: false, hitRate: 0, toggleContinueSelect: 'shift', keyContainer: body.ownerDocument.defaultView! });
     const unregisterChrome = registerEditorChrome(body.ownerDocument, [moveable.getControlBoxElement(), ...Array.from(body.children).filter(element => !existingChildren.has(element))]);
+    const inline = attachInlineText(body, document, store);
     let targets: HTMLElement[] = []; let changed = false;
     const originals = new Map<HTMLElement, string>();
     const origins = new Map<HTMLElement, { x: number; y: number }>();
     const setSelection = (ids: string[]) => {
+      inline.select(ids);
       const next = ids.flatMap(id => { const target = body.querySelector<HTMLElement>(`[data-dc-id="${id}"]`); return target ? [target] : []; });
       if (next.length === targets.length && next.every((target, index) => target === targets[index])) return;
       targets = next;
@@ -44,6 +47,7 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
     selecto.on('dragStart', event => { if ((event.inputEvent.target as Element).closest('[data-dc-id],.moveable-control-box')) event.stop(); });
     selecto.on('selectEnd', event => { if (store.state.pending) return; const ids = event.selected.map(element => element.getAttribute('data-dc-id')!).filter(Boolean); store.select(ids); setSelection(ids); });
     const start = () => {
+      if (inline.editing) return false;
       try { assertEditable(document, targets.map(target => target.dataset.dcId!)); store.begin(); changed = false; for (const target of targets) {
         originals.set(target, target.getAttribute('style') ?? '');
         const computed = body.ownerDocument.defaultView!.getComputedStyle(target);
@@ -113,7 +117,7 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
     const releasePress = () => { pendingPress = undefined; };
     const down = (event: MouseEvent) => {
       shiftSelectionTarget = undefined;
-      if (event.button !== 0) return;
+      if (event.button !== 0 || inline.editing) return;
       const target = (event.target as Element).closest<HTMLElement>('[data-dc-id]');
       if (!target || (event.target as Element).closest('.moveable-control-box')) return;
       if (event.shiftKey) { shiftSelectionTarget = target; const id = target.dataset.dcId!; const ids = targets.map(item => item.dataset.dcId!); const next = ids.includes(id) ? ids.filter(item => item !== id) : [...ids, id]; store.select(next); setSelection(next); return; }
@@ -142,7 +146,7 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
     body.addEventListener('click', click, true);
     body.ownerDocument.addEventListener('mouseup', releasePress, true);
     window.addEventListener('mouseup', releasePress, true);
-    cleanup = () => { releasePress(); shiftSelectionTarget = undefined; body.removeEventListener('mousedown', down); body.removeEventListener('click', click, true); body.ownerDocument.removeEventListener('mouseup', releasePress, true); window.removeEventListener('mouseup', releasePress, true); unregisterChrome(); moveable.destroy(); selecto.destroy(); };
+    cleanup = () => { inline.destroy(); releasePress(); shiftSelectionTarget = undefined; body.removeEventListener('mousedown', down); body.removeEventListener('click', click, true); body.ownerDocument.removeEventListener('mouseup', releasePress, true); window.removeEventListener('mouseup', releasePress, true); unregisterChrome(); moveable.destroy(); selecto.destroy(); };
   };
   editor.on('load', mount); editor.on('canvas:frame:load:body', mount);
   return { select: (ids: string[]) => updateSelection(ids), destroy: () => { editor.off('load', mount); editor.off('canvas:frame:load:body', mount); cleanup(); mountedBody = undefined; } };

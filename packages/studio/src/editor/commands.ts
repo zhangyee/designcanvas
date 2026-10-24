@@ -152,6 +152,10 @@ export function replaceText(document: ArtboardDocumentV1, ids: string[], text: s
   for (const id of ids) {
     const target = layers(next).find(layer => layer.id === id); if (!target) continue;
     target.component.components = [{ type: 'textnode', content: text }]; delete target.component.content;
+    if (text.includes('\n')) {
+      const style = record(target.component.style) ? target.component.style : {};
+      if (!['pre', 'pre-wrap', 'pre-line', 'break-spaces'].includes(String(style['white-space']))) target.component.style = { ...style, 'white-space': 'pre-wrap' };
+    }
   }
   const remaining = new Set(layers(next).map(layer => layer.id)); next.nodes = next.nodes.filter(node => remaining.has(node.id)); next.interactions = next.interactions.filter(link => remaining.has(link.triggerNodeId)); return next;
 }

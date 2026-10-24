@@ -21,7 +21,7 @@ export function StudioDock({ store, state, tab, onTabChange, onClose, clipboard,
         <TaskNav store={store} state={state}>
         {state.active && <LayersPanel document={state.active} selected={state.selected} select={ids => store.select(ids)} execute={execute} fail={error => store.fail(error)} disabled={state.pending} clipboard={clipboard} setClipboard={setClipboard} actionsOpen={layerActionsOpen} onActionsToggle={setLayerActionsOpen} />}
         </TaskNav>
-        {state.active && (state.selected.length ? <Inspector document={state.active} selected={state.selected} execute={execute} fail={error => store.fail(error)} disabled={state.pending} mode={tab} /> : <ArtboardProperties store={store} state={state} />)}
+        {state.active && (state.selected.length ? <Inspector store={store} document={state.active} selected={state.selected} execute={execute} fail={error => store.fail(error)} disabled={state.pending} mode={tab} /> : <ArtboardProperties store={store} state={state} />)}
         {tab === 'properties' && (!!state.selected.length || !!state.active?.interactions.length) && <InteractionsPanel store={store} state={state} />}
       </>}
     </div>

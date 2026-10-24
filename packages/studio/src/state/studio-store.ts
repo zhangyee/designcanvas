@@ -7,6 +7,7 @@ export interface StudioState {
   manifest?: TaskReadView; active?: ArtboardDocumentV1 | undefined; selected: string[]; status: SaveStatus;
   /** Canonical refresh outcome; transport status and diagnostic text are independent. */
   refreshFailed?: boolean;
+  textDraftDirty: boolean;
   error?: string | undefined; pending: boolean; projectionVersions: Record<string, number>; canUndo: boolean; canRedo: boolean;
   artboards: Record<string, ArtboardDocumentV1>;
   briefConfirmed: boolean;
@@ -16,7 +17,7 @@ export interface StudioState {
 }
 interface HistoryEntry { undo: Operation[]; redo: Operation[] }
 export class StudioStore {
-  state: StudioState = { selected: [], status: 'saved', pending: false, projectionVersions: {}, canUndo: false, canRedo: false, artboards: {}, briefConfirmed: false };
+  state: StudioState = { textDraftDirty: false, selected: [], status: 'saved', pending: false, projectionVersions: {}, canUndo: false, canRedo: false, artboards: {}, briefConfirmed: false };
   private listeners = new Set<() => void>(); private queue?: TransactionQueue;
   private updates = Promise.resolve(); private history: HistoryEntry[] = []; private future: HistoryEntry[] = [];
   private ownRevision?: number; private before: StudioState | undefined; private request = 0;
@@ -60,6 +61,7 @@ export class StudioStore {
     ++this.request; this.update({ active: undefined, activeVariantId: id, selected: [] });
     if (variant.artboards[0]) await this.activate(variant.artboards[0].id);
   }
+  setTextDraftDirty(dirty: boolean) { if (this.state.textDraftDirty !== dirty) this.update({ textDraftDirty: dirty }); }
   select(ids: string[]) { if (!this.state.pending) this.update({ selected: ids }); }
   begin() {
     if (this.state.manifest?.readOnly) throw new Error('SCHEMA_TOO_NEW: Upgrade DesignCanvas before editing this task');
@@ -95,6 +97,8 @@ export class StudioStore {
       return true;
     } catch (error) {
       await this.updates;
+      // A missed SSE must not leave the queue/manifest behind the refetched board.
+      await this.reconnect(); await this.updates;
       // Remove transient Grapes state even when no remote event accompanied the failure.
       const id = this.state.active?.id;
       if (id) try { this.update({ active: await this.client.artboard(id) }); } catch { /* Offline keeps last canonical state. */ }
@@ -102,7 +106,8 @@ export class StudioStore {
       return false;
     } finally { this.before = undefined; this.update({ pending: false, canUndo: !!this.history.length, canRedo: !!this.future.length }); }
   }
-  async execute(operations: Operation[], remember = true) {
+  async execute(operations: Operation[], remember = true, expectedRevision?: number) {
+    if (expectedRevision !== undefined && (expectedRevision !== this.state.manifest?.taskRevision || this.state.pending)) { this.fail(new Error('Text draft discarded because the canonical design changed.')); return false; }
     if (this.state.pending || !operations.length) return false;
     if (!this.state.briefConfirmed && operations.some(op => op.type === 'artboard.create')) { this.fail(new Error('BRIEF_CONFIRMATION_REQUIRED')); return false; }
     try { this.begin(); return await this.end(operations, remember); } catch (error) { this.fail(error); return false; }
