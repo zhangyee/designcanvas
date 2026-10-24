@@ -16,13 +16,16 @@ async function directory(path: string): Promise<void> {
   if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid?.()) throw new DesignCanvasError('UNSAFE_PATH', 'Runtime must be a privately owned directory');
   await chmod(path, 0o700);
 }
-export async function taskLockDirectory(project: ProjectContext, taskId: string): Promise<string> {
+async function lockDirectory(project: ProjectContext, taskId: string, namespace: 'locks' | 'comments-locks'): Promise<string> {
   validateTaskId(taskId);
   if (project.runtimeRoot === project.dataRoot || project.runtimeRoot.startsWith(`${project.dataRoot}/`)) throw new DesignCanvasError('UNSAFE_PATH', 'Runtime cannot be canonical task data');
   let path = project.runtimeRoot;
   await directory(path);
-  for (const part of [project.projectHash, 'locks', taskId]) { path = join(path, part); await directory(path); }
+  for (const part of [project.projectHash, namespace, taskId]) { path = join(path, part); await directory(path); }
   return path;
+}
+export async function taskLockDirectory(project: ProjectContext, taskId: string): Promise<string> {
+  return lockDirectory(project, taskId, 'locks');
 }
 function alive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (error) { if (isFsError(error, 'ESRCH')) return false; return true; }
@@ -79,7 +82,13 @@ async function claims(path: string, owner: ProcessIdentity, identities: Map<numb
  * not retain dead owners. Live owners are never stolen, including suspended ones.
  */
 export async function withTaskLock<T>(project: ProjectContext, taskId: string, action: () => Promise<T>, timeoutMs = 10_000, probe: ProcessIdentityProbe = readProcessIdentities): Promise<T> {
-  const directoryPath = await taskLockDirectory(project, taskId);
+  return withBakeryLock(await taskLockDirectory(project, taskId), action, timeoutMs, probe, 'LOCK_BUSY');
+}
+/** Independent exclusion: callers must never nest this with a design task lock. */
+export async function withCommentsLock<T>(project: ProjectContext, taskId: string, action: () => Promise<T>): Promise<T> {
+  return withBakeryLock(await lockDirectory(project, taskId, 'comments-locks'), action, 2_000, readProcessIdentities, 'COMMENTS_LOCK_BUSY');
+}
+async function withBakeryLock<T>(directoryPath: string, action: () => Promise<T>, timeoutMs: number, probe: ProcessIdentityProbe, busyCode: string): Promise<T> {
   const identities = new Map(await probeIdentities(probe, [process.pid]));
   const owner = identities.get(process.pid);
   if (!owner) throw new DesignCanvasError('LOCK_IDENTITY_UNAVAILABLE', 'Cannot identify this process', { retryable: true });
@@ -94,7 +103,7 @@ export async function withTaskLock<T>(project: ProjectContext, taskId: string, a
   try {
     await publish(0);
     const ticket = Math.max(0, ...[...(await claims(directoryPath, owner, identities, probe)).values()].map(claim => claim.ticket)) + 1;
-    if (!Number.isSafeInteger(ticket)) throw new DesignCanvasError('LOCK_BUSY', 'Lock ticket capacity reached', { retryable: true });
+    if (!Number.isSafeInteger(ticket)) throw new DesignCanvasError(busyCode, 'Lock ticket capacity reached', { retryable: true });
     await publish(ticket);
     const start = Date.now();
     const blockedBy = (records: Map<string, Claim>) => [...records].some(([other, claim]) => other !== name && (claim.ticket === 0 || claim.ticket < ticket || (claim.ticket === ticket && other < name)));
@@ -106,7 +115,7 @@ export async function withTaskLock<T>(project: ProjectContext, taskId: string, a
         // this wait without spawning native probes on every 5ms polling pass.
         identities.clear(); identities.set(process.pid, owner);
         if (!blockedBy(await claims(directoryPath, owner, identities, probe))) return await action();
-        throw new DesignCanvasError('LOCK_BUSY', 'Task is busy', { retryable: true });
+        throw new DesignCanvasError(busyCode, 'Task is busy', { retryable: true });
       }
       await setTimeout(5);
     }

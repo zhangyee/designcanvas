@@ -62,6 +62,9 @@ export function taskDirectory(project: ProjectContext, taskId: string, trashed =
   validateTaskId(taskId);
   return assertSafePath(project, join(project.dataRoot, trashed ? 'trash' : 'tasks', taskId));
 }
+export function commentsPath(project: ProjectContext, taskId: string): string {
+  return assertSafePath(project, join(taskDirectory(project, taskId), 'comments.json'));
+}
 export function openTask(project: ProjectContext, taskId: string): TaskContext {
   const root = taskDirectory(project, taskId);
   try {

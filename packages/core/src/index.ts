@@ -19,3 +19,4 @@ export * from './assets.js';
 export * from './asset-input.js';
 export * from './json-stream.js';
 export * from './input-limits.js';
+export * from './comments.js';

@@ -16,6 +16,36 @@ const size = z.number().finite().positive();
 const timestamp = z.string().datetime();
 const version = z.literal(1);
 
+export const CommentAnchorV1Schema = z.object({
+  artboardId: UuidSchema,
+  nodeId: UuidSchema.optional(),
+  region: z.object({
+    x: z.number().finite().nonnegative(), y: z.number().finite().nonnegative(),
+    width: z.number().finite().nonnegative(), height: z.number().finite().nonnegative(),
+  }).strict().optional(),
+  baseTaskRevision: revision,
+  baseArtboardRevision: revision,
+}).strict();
+export const CommentV1Schema = z.object({
+  id: UuidSchema, anchor: CommentAnchorV1Schema, body: z.string().min(1).max(4096),
+  status: z.enum(['open', 'resolved']), createdAt: timestamp, updatedAt: timestamp,
+  resolvedAt: timestamp.optional(), resolvedBy: z.enum(['user', 'agent']).optional(),
+}).strict().superRefine((comment, context) => {
+  if (comment.status === 'resolved' ? comment.resolvedAt === undefined || comment.resolvedBy === undefined : comment.resolvedAt !== undefined || comment.resolvedBy !== undefined) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Comment resolution metadata must match its status' });
+  }
+});
+export const CommentSidecarV1Schema = z.object({
+  schemaVersion: version, taskId: UuidSchema, revision, comments: z.array(CommentV1Schema),
+}).strict().superRefine((sidecar, context) => {
+  if (new Set(sidecar.comments.map(comment => comment.id)).size !== sidecar.comments.length) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Comment IDs must be unique' });
+  }
+});
+export type CommentAnchorV1 = z.infer<typeof CommentAnchorV1Schema>;
+export type CommentV1 = z.infer<typeof CommentV1Schema>;
+export type CommentSidecarV1 = z.infer<typeof CommentSidecarV1Schema>;
+
 export const PrototypeInteractionV1Schema = z.object({
   triggerNodeId: UuidSchema,
   event: z.literal('click'),
