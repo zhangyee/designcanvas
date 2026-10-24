@@ -161,3 +161,16 @@ export class StudioStore {
     this.update({ error: detail?.code === 'ARTBOARD_HAS_INBOUND_LINKS' ? `${detail.code}: ${message}. ${(detail.details?.links ?? []).map(link => `${link.artboardId} / ${link.triggerNodeId}`).join(', ')}` : message });
   }
 }
+
+const viewPublications = new WeakMap<StudioStore, Promise<unknown>>();
+/** Ephemeral view sidecar: never enters the canonical transaction/document path. */
+export async function publishView(store: StudioStore, changed: { visibleArtboardIds: string[] }): Promise<void> {
+  const state = store.snapshot(); if (!state.manifest || state.manifest.readOnly) return;
+  const input = { schemaVersion: 1, taskId: state.manifest.taskId,
+    ...(state.active ? { activeArtboardId: state.active.id } : {}), selectedNodeIds: state.active ? state.selected : [],
+    visibleArtboardIds: changed.visibleArtboardIds, dirty: state.pending || state.textDraftDirty,
+  };
+  const publication = (viewPublications.get(store) ?? Promise.resolve()).catch(() => {}).then(() => store.client.command('view set', input));
+  viewPublications.set(store, publication);
+  try { await publication; } finally { if (viewPublications.get(store) === publication) viewPublications.delete(store); }
+}

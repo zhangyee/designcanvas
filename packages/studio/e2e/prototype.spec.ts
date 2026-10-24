@@ -1,3 +1,4 @@
+import { installAnnotationHarness } from './annotation-harness.js';
 import { taskAction, viewAction, test, expect, ids, core } from './fixture.js';
 
 test('prototype edits select and preview navigates with back and restart; snapshots restore forward', async ({ page, design }) => {
@@ -50,11 +51,7 @@ test('prototype variants are explicitly created and never reuse numbers on delet
 });
 
 test('prototype annotation shim registers one shell surface and resolves element region and artboard with minimal metadata', async ({ page, design }) => {
-  await page.addInitScript(() => {
-    const host = window as unknown as { designCanvasAnnotations: unknown; annotationSurfaces: unknown[] };
-    host.annotationSurfaces = [];
-    host.designCanvasAnnotations = { registerSurface(surface: unknown) { host.annotationSurfaces.push(surface); return () => { host.annotationSurfaces = host.annotationSurfaces.filter(item => item !== surface); }; } };
-  });
+  await installAnnotationHarness(page);
   await design.open();
   const node = page.frameLocator('.gjs-frame').locator(`[data-dc-id="${ids[0]}"]`); await expect(node).toBeVisible();
   const bounds = (await node.boundingBox())!;

@@ -1,3 +1,4 @@
+import { installAnnotationHarness } from './annotation-harness.js';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { runtimeToken } from '../../server/src/runtime.js';
@@ -29,7 +30,7 @@ test('unconfirmed empty design has one centered review action that reads the rea
 });
 
 test('brief notes use reference tokens, update after a real transaction, and disappear when assumptions are cleared', async ({ page, design }) => {
-  await page.addInitScript(() => { const host = window as unknown as { designCanvasAnnotations: unknown; annotationSurface?: unknown }; host.designCanvasAnnotations = { registerSurface(surface: unknown) { host.annotationSurface = surface; return () => {}; } }; });
+  await installAnnotationHarness(page);
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'brief.set', brief: { ...confirmedBrief, contentAssumptions: ['Synthetic copy for comparison'] } }] });
   await design.open({ properties: false, view: 'initial' }); const note = page.getByRole('note', { name: 'Brief assumption 1' });
   await expect(note).toContainText('Synthetic copy for comparison'); await expect(note).toHaveCSS('background-color', 'rgb(254, 244, 168)');
@@ -68,7 +69,7 @@ test('first populated overview fits mixed boards and chrome once, then preserves
 
 test('editing arrow shortcuts leave a native selector alone and clean content remains editable with correct annotation mapping', async ({ page, design }) => {
   await page.setViewportSize({ width: 1097, height: 850 });
-  await page.addInitScript(() => { const host = window as unknown as { designCanvasAnnotations: unknown; annotationSurface?: unknown }; host.designCanvasAnnotations = { registerSurface(surface: unknown) { host.annotationSurface = surface; return () => {}; } }; });
+  await installAnnotationHarness(page);
   await design.open({ properties: false });
   await viewOptions(page);
   const theme = page.getByLabel('Canvas theme', { exact: true }); await theme.focus(); await theme.press('ArrowRight');

@@ -10,13 +10,8 @@ export interface AnnotationSurface {
   resolveRegion(region: Region): AnnotationTarget | undefined;
   resolveArtboard(id: string): AnnotationTarget | undefined;
 }
-/** Injection seam only; the real active-conversation IAB binding is a Task 12 release gate.
- * No annotation body, send events or lifecycle methods belong to this contract. */
+/** Explicit metadata-only adapter seam. Local comments reuse the owned hit-test helpers. */
 export interface AnnotationAdapter { registerSurface(surface: AnnotationSurface): () => void }
-export function detectAnnotationAdapter(host: unknown): AnnotationAdapter | undefined {
-  const candidate = (host as { designCanvasAnnotations?: AnnotationAdapter } | undefined)?.designCanvasAnnotations;
-  return candidate && typeof candidate.registerSurface === 'function' ? candidate : undefined;
-}
 export function annotationMetadata(hit: AnnotationMetadata): AnnotationMetadata {
   return { project: hit.project, task: hit.task, variant: hit.variant, artboard: hit.artboard, ...(hit.node ? { node: hit.node } : {}), revision: hit.revision, label: hit.label.replace(/\s+/g, ' ').trim().slice(0, 80) };
 }

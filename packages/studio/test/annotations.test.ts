@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { nearestStableNode } from '../src/annotations/hit-test.js';
-import { annotationMetadata, detectAnnotationAdapter } from '../src/annotations/surface.js';
+import { annotationMetadata } from '../src/annotations/surface.js';
 import { ids } from './editing-fixture.js';
 
 it('emits only minimal metadata and no annotation body, canvas or history', async () => {
@@ -13,7 +13,6 @@ it('ignores unrecognized IDs, uses the nearest canonical ancestor and keeps labe
   expect(nearestStableNode(inner, new Set(ids))).toBe(outer);
   expect(nearestStableNode(inner, new Set())).toBeUndefined();
   expect(annotationMetadata({ project: 'p', task: 't', variant: 'v', artboard: 'a', revision: 2, label: 'x'.repeat(200) }).label).toHaveLength(80);
-  expect(detectAnnotationAdapter({})).toBeUndefined();
 });
 it('clamps region coordinates to logical artboard coordinates', async () => {
   const hitTest = await import('../src/annotations/hit-test.js');

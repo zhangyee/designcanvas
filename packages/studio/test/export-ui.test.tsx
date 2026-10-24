@@ -11,6 +11,8 @@ it('exposes export controls and a truthful unsupported native response through t
     if (url === '/session') return new Response(JSON.stringify({ taskId: manifest.taskId, csrf: 'secret' }));
     if (String(url).endsWith('/manifest')) return new Response(JSON.stringify(manifest));
     const body = JSON.parse(String(init?.body)) as { command: string };
+    if (body.command === 'comments list') return new Response(JSON.stringify({ ok: true, data: { revision: 0, comments: [], staleIds: [] } }));
+    if (body.command === 'view set') return new Response(JSON.stringify({ ok: true, data: { ok: true } }));
     if (body.command.startsWith('export ')) return new Response(JSON.stringify({ ok: false, error: { code: 'UNSUPPORTED_PLATFORM', message: 'Native export requires macOS 14 or newer', retryable: false } }), { status: 400 });
     return new Response(JSON.stringify({ ok: true, data: body.command === 'brief show' ? { schemaVersion: 1, goal: 'Export synthetic design', audience: 'Reviewers', designType: 'web', target: { width: 800, height: 600 }, artboards: [{ name: goldenArtboard.name, semanticSlot: goldenArtboard.semanticSlot, width: 800, height: 600 }], designSystem: [], assets: [], preserve: [], mayChange: [], contentAssumptions: [], navigation: [], missingAssets: [], confirmed: true } : { artboard: goldenArtboard } }));
   });

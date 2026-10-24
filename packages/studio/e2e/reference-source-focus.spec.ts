@@ -1,9 +1,10 @@
+import { installAnnotationHarness } from './annotation-harness.js';
 import { test, expect, core, ids } from './fixture.js';
 import { board } from '../test/editing-fixture.js';
 import type { AnnotationSurface } from '../src/annotations/surface.js';
 const revision = async (design: { project: core.ProjectContext; taskId: string }) => (await core.readTask(design.project, design.taskId)).taskRevision;
 async function annotations(page: import('@playwright/test').Page) {
-  await page.addInitScript(() => { const host = window as unknown as { annotationSurface?: unknown; registrations: number; maximum: number; designCanvasAnnotations: unknown }; host.registrations = 0; host.maximum = 0; host.designCanvasAnnotations = { registerSurface(surface: unknown) { host.annotationSurface = surface; host.maximum = Math.max(host.maximum, ++host.registrations); return () => { host.registrations--; delete host.annotationSurface; }; } }; });
+  await installAnnotationHarness(page);
 }
 async function openFocus(page: import('@playwright/test').Page) { const button = page.getByRole('button', { name: 'Focus Page', exact: true }); await button.focus(); await button.click(); return page.getByRole('dialog', { name: 'Artboard focus preview', exact: true }); }
 test('source modal preserves editor document, selection, overview and dock while passive peers navigate without writes', async ({ page, design }) => {

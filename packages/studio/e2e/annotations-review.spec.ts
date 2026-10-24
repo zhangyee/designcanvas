@@ -1,12 +1,10 @@
+import { installAnnotationHarness } from './annotation-harness.js';
 import { viewAction, test, expect, core } from './fixture.js';
 import type { AnnotationSurface } from '../src/annotations/surface.js';
 import type { Page } from '@playwright/test';
 
 async function installShim(page: Page) {
-  await page.addInitScript(() => {
-    const host = window as unknown as { designCanvasAnnotations: unknown; annotationSurface?: unknown };
-    host.designCanvasAnnotations = { registerSurface(surface: unknown) { host.annotationSurface = surface; return () => { delete host.annotationSurface; }; } };
-  });
+  await installAnnotationHarness(page);
 }
 
 test('annotations reject an old visible projection while its replacement is loading', async ({ page, design }) => {

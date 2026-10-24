@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { publishView } from '../state/studio-store.js';
+import { visibleFrameRect } from '../annotations/hit-test.js';
 import type { StudioStore, StudioState } from '../state/studio-store.js';
 import { ArtboardEditor } from '../editor/ArtboardEditor.js';
 import { VirtualArtboard } from './VirtualArtboard.js';
@@ -77,6 +79,25 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
   useEffect(() => {
     if (preferenceKey && initiallyFitted.current !== preferenceKey && layouts.length && layouts.every(board => state.artboards[board.id])) { initiallyFitted.current = preferenceKey; if (!restored.current) fit(true); }
   }, [state.manifest, state.artboards]);
+  useEffect(() => {
+    if (!host.current || !state.manifest) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let disposed = false;
+    const publish = () => { clearTimeout(timer); timer = setTimeout(() => {
+      if (disposed || !host.current) return;
+      const visibleArtboardIds = [...host.current.querySelectorAll<HTMLElement>('article[data-dc-artboard]')].filter(article => {
+        const frame = article.querySelector('iframe'); if (frame) return !!visibleFrameRect(frame);
+        const rect = article.getBoundingClientRect(); const viewport = host.current!.getBoundingClientRect();
+        return rect.right > Math.max(0, viewport.left) && rect.left < Math.min(window.innerWidth, viewport.right) && rect.bottom > Math.max(0, viewport.top) && rect.top < Math.min(window.innerHeight, viewport.bottom);
+      }).map(article => article.dataset.dcArtboard!);
+      void publishView(store, { visibleArtboardIds }).catch(() => {});
+    }, 150); };
+    publish(); const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(publish); observer?.observe(host.current);
+    const mutations = new MutationObserver(publish); if (world.current) mutations.observe(world.current, { attributes: true, attributeFilter: ['style'] });
+    window.addEventListener('resize', publish); host.current.addEventListener('load', publish, true);
+    const element = host.current;
+    return () => { disposed = true; clearTimeout(timer); observer?.disconnect(); mutations.disconnect(); window.removeEventListener('resize', publish); element.removeEventListener('load', publish, true); };
+  }, [store, state.manifest, state.active?.id, state.selected, state.pending, state.textDraftDirty, view, dockOpen]);
   const changeZoom = (zoom: number) => setView(value => zoomAt(value, { x: (host.current?.clientWidth ?? 0) / 2, y: (host.current?.clientHeight ?? 0) / 2 }, zoom));
   const select = (id: string) => { if (tool === 'hand') return; setExplicit(id); onSelectArtboard?.(id); if (state.active?.id !== id) void store.activate(id); };
   return <section className={`studio-canvas dc-canvas${tool === 'hand' ? ' dc-hand-tool' : ''}`} data-theme={theme} aria-label="Design canvas">

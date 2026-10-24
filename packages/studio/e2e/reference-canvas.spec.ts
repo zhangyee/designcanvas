@@ -1,3 +1,4 @@
+import { installAnnotationHarness } from './annotation-harness.js';
 import { taskAction, zoomControl, test, expect, core, ids } from './fixture.js';
 import type { AnnotationSurface } from '../src/annotations/surface.js';
 import { board } from '../test/editing-fixture.js';
@@ -5,7 +6,7 @@ import { board } from '../test/editing-fixture.js';
 test('reference headers keep screen size, first click activates, and focus restores the mounted editor and viewport', async ({ page, design }) => {
   const task = await core.readTask(design.project, design.taskId); const third = { ...board(), name: 'Third synthetic board' };
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.create', variantId: task.variants[0]!.id, artboard: third }] });
-  await page.addInitScript(() => { const host = window as unknown as { designCanvasAnnotations: unknown; annotationSurface?: unknown }; host.designCanvasAnnotations = { registerSurface(surface: unknown) { host.annotationSurface = surface; return () => { delete host.annotationSurface; }; } }; });
+  await installAnnotationHarness(page);
   await design.open();
   for (const zoom of [34, 90]) {
     await (await zoomControl(page)).fill(String(zoom));
