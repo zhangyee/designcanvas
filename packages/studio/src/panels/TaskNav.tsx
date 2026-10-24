@@ -7,12 +7,13 @@ import { layerCommand, duplicateArtboard, layers } from '../editor/commands.js';
 export function TaskNav({ store, state, children }: { store: StudioStore; state: StudioState; children?: ReactNode }) {
   const active = state.active;
   const all = active ? layers(active) : [];
-  const selectionKey = JSON.stringify([active?.id, state.selected.map(id => {
+  const selectionPaths = state.selected.map(id => {
     const path = [id]; let layer = all.find(item => item.id === id);
     while (layer?.parentId) { path.push(layer.parentId); layer = all.find(item => item.id === layer!.parentId); }
     return path;
-  })]);
-  const tree = useHierarchyTree(selectionKey);
+  });
+  const selectionKey = JSON.stringify([active?.id, selectionPaths]);
+  const tree = useHierarchyTree(selectionKey, selectionPaths);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   useEffect(() => { if (active) setCollapsed(previous => { const next = new Set(previous); next.delete(active.id); return next; }); }, [active?.id, selectionKey]);
   const variant = state.manifest?.variants.find(item => item.id === state.activeVariantId) ?? state.manifest?.variants.find(item => item.artboards.some(board => board.id === active?.id)) ?? state.manifest?.variants[0];

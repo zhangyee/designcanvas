@@ -2,7 +2,9 @@ import { useLayoutEffect, useRef } from 'react';
 
 /** One roving row across artboards and nested layers. Selection is explicit;
  * Shift navigation extends it. F2 enters hide/lock actions, Escape returns. */
-export function useHierarchyTree(revealKey: string) {
+export function useHierarchyTree(revealKey: string, selectionPaths: string[][]) {
+  const previousPaths = useRef<string[][]>([]);
+  const revealTarget = useRef<string | undefined>(undefined);
   const tree = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const root = tree.current; if (!root) return;
@@ -73,10 +75,19 @@ export function useHierarchyTree(revealKey: string) {
   }, []);
   useLayoutEffect(() => {
     const root = tree.current; if (!root) return;
-    // Ancestor disclosures render after selection. Wait for the row, then
-    // reveal once for this selection/ancestry identity, never on style refresh.
+    const previous = previousPaths.current;
+    const added = selectionPaths.filter(path => !previous.some(old => old[0] === path[0]));
+    const reparented = selectionPaths.filter(path => previous.some(old => old[0] === path[0] && JSON.stringify(old) !== JSON.stringify(path)));
+    // Prefer the newly added canvas target. With retained IDs, reveal the last
+    // reparented selection; otherwise retain the previous target if still selected.
+    const target = added.at(-1)?.[0] ?? reparented.at(-1)?.[0]
+      ?? selectionPaths.find(path => path[0] === revealTarget.current)?.[0] ?? selectionPaths.at(-1)?.[0];
+    previousPaths.current = selectionPaths; revealTarget.current = target;
+    // Ancestor disclosures render after selection. Wait for this specific row,
+    // then reveal once for the identity, never on unrelated style refresh.
     const reveal = () => {
-      const row = root.querySelector<HTMLElement>('[role=treeitem][aria-selected=true] > .hierarchy-row');
+      const row = target ? root.querySelector<HTMLElement>(`[data-layer-row="${target}"]`)
+        : root.querySelector<HTMLElement>('[role=treeitem][aria-selected=true] > .hierarchy-row');
       if (!row) return;
       const bounds = root.getBoundingClientRect(); const rect = row.getBoundingClientRect();
       const top = bounds.top + root.clientTop; const bottom = top + root.clientHeight;

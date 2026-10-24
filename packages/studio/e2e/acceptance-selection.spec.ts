@@ -19,12 +19,12 @@ async function longHierarchy(design: Design) {
   const children = root.components as core.JsonValue[];
   const prefix = Array.from({ length: 28 }, (_, index) => {
     const id = crypto.randomUUID(); document.nodes.push({ id, hidden: false, locked: false, semanticRole: `Earlier ${index}` });
-    return { tagName: 'div', attributes: { 'data-dc-id': id }, style: { position: 'absolute', left: '500px', top: '400px', width: '10px', height: '10px' } };
+    return { tagName: 'div', attributes: { 'data-dc-id': id }, style: { position: 'absolute', left: index ? '500px' : '200px', top: index ? '400px' : '100px', width: index ? '10px' : '100px', height: index ? '10px' : '40px' } };
   });
   const nested = crypto.randomUUID(); const destination = crypto.randomUUID();
   document.nodes.push({ id: ids[2]!, hidden: false, locked: false, semanticRole: 'Outer group' }, { id: nested, hidden: false, locked: false, semanticRole: 'Inner group' }, { id: destination, hidden: false, locked: false, semanticRole: 'Destination group' });
   root.components = [...prefix, { tagName: 'section', attributes: { 'data-dc-id': ids[2]! }, components: [{ tagName: 'section', attributes: { 'data-dc-id': nested }, components: [children[0]!] }] }, { tagName: 'section', attributes: { 'data-dc-id': destination }, components: [children[1]!] }];
-  await replace(design, document); return { nested, destination };
+  await replace(design, document); return { nested, destination, early: prefix[0]!.attributes['data-dc-id'] };
 }
 async function inTreeViewport(tree: Locator, id: string) {
   return tree.evaluate((element, id) => {
@@ -53,6 +53,39 @@ test('canvas selection reveals a deep offscreen row only inside the hierarchy wi
   // Nearest reveal does not put the selected row at the top of this scrollport.
   const remaining = await tree.evaluate((element, id) => element.querySelector(`[data-layer-row="${id}"]`)!.getBoundingClientRect().top - element.getBoundingClientRect().top, ids[0]!);
   expect(remaining).toBeGreaterThan(150);
+});
+
+test('canvas Shift-click reveals the newly added deep row while retaining the early selection and view ownership', async ({ page, design }) => {
+  const { early } = await longHierarchy(design); await design.open({ layersExpanded: false });
+  const tree = page.getByRole('tree', { name: 'Artboards and layers' });
+  const frame = page.frameLocator('.gjs-frame');
+  await frame.locator(`[data-dc-id="${early}"]`).click();
+  await expect(tree.locator(`[data-layer-id="${early}"]`)).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => inTreeViewport(tree, early)).toBe(true);
+  await expect(tree.locator(`[data-layer-id="${ids[0]}"]`)).toHaveCount(0);
+  const before = { transform: await transform(page), scroll: await pageScroll(page), dockScroll: await page.locator('.dock-content').evaluate(element => element.scrollTop) };
+  expect(await page.evaluate(() => document.activeElement === document.querySelector('.gjs-frame'))).toBe(true);
+  await frame.locator(`[data-dc-id="${ids[0]}"]`).click({ modifiers: ['Shift'] });
+  await expect(tree.locator(`[data-layer-id="${early}"]`)).toHaveAttribute('aria-pressed', 'true');
+  await expect(tree.locator(`[data-layer-id="${ids[0]}"]`)).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => inTreeViewport(tree, ids[0]!)).toBe(true);
+  expect(await transform(page)).toBe(before.transform); expect(await pageScroll(page)).toEqual(before.scroll);
+  expect(await page.locator('.dock-content').evaluate(element => element.scrollTop)).toBe(before.dockScroll);
+  expect(await page.evaluate(() => document.activeElement === document.querySelector('.gjs-frame'))).toBe(true);
+  expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(2);
+  // No added ID on refresh: reveal the retained selection whose ancestry changed,
+  // even when the most recently Shift-added ID is another selected node.
+  const current = await readBoard(design); const root = rootComponent(current);
+  const components = root.components as { attributes: Record<string, string>; components?: core.JsonValue[] }[];
+  const retained = components.find(component => component.attributes['data-dc-id'] === early)!;
+  const destination = components.at(-1)!;
+  destination.components!.push(retained); root.components = components.filter(component => component !== retained);
+  await replace(design, current);
+  await expect(frame.locator(`[data-dc-id="${destination.attributes['data-dc-id']}"] > [data-dc-id="${early}"]`)).toBeVisible();
+  await expect(tree.locator(`[data-layer-id="${early}"]`)).toHaveAttribute('aria-pressed', 'true');
+  await expect(tree.locator(`[data-layer-id="${ids[0]}"]`)).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => inTreeViewport(tree, early)).toBe(true);
+  expect(await transform(page)).toBe(before.transform); expect(await pageScroll(page)).toEqual(before.scroll);
 });
 
 test('retained selection reveals after external reparenting and unrelated refresh preserves manual scroll and disclosure', async ({ page, design }) => {

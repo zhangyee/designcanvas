@@ -109,12 +109,14 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
     moveable.on('resizeGroup', event => { changed = true; for (const child of event.events) { const target = child.target as HTMLElement; target.style.width = `${child.width}px`; target.style.height = `${child.height}px`; target.style.transform = child.drag.transform; } });
     moveable.on('resizeGroupEnd', event => { try { finish(event.events.flatMap(child => resizeOperations(child.target as HTMLElement, child.lastEvent?.drag.beforeDist))); } catch (error) { reset(); store.cancel(); store.fail(error); } });
     let pendingPress: MouseEvent | undefined;
+    let shiftSelectionTarget: HTMLElement | undefined;
     const releasePress = () => { pendingPress = undefined; };
     const down = (event: MouseEvent) => {
+      shiftSelectionTarget = undefined;
       if (event.button !== 0) return;
       const target = (event.target as Element).closest<HTMLElement>('[data-dc-id]');
       if (!target || (event.target as Element).closest('.moveable-control-box')) return;
-      if (event.shiftKey) { const id = target.dataset.dcId!; const ids = targets.map(item => item.dataset.dcId!); const next = ids.includes(id) ? ids.filter(item => item !== id) : [...ids, id]; store.select(next); setSelection(next); return; }
+      if (event.shiftKey) { shiftSelectionTarget = target; const id = target.dataset.dcId!; const ids = targets.map(item => item.dataset.dcId!); const next = ids.includes(id) ? ids.filter(item => item !== id) : [...ids, id]; store.select(next); setSelection(next); return; }
       if (!targets.includes(target)) {
         pendingPress = event;
         const ready = moveable.waitToChangeTarget();
@@ -130,10 +132,17 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
         moveable.dragStart(event);
       }
     };
+    const click = (event: MouseEvent) => {
+      const target = shiftSelectionTarget; shiftSelectionTarget = undefined;
+      // The parent-owned Shift press already selected the node. Grapes' native
+      // selection is disabled and cannot resolve a selectable model here.
+      if (target && event.button === 0 && event.shiftKey && (event.target as Element).closest('[data-dc-id]') === target) event.stopPropagation();
+    };
     body.addEventListener('mousedown', down);
+    body.addEventListener('click', click, true);
     body.ownerDocument.addEventListener('mouseup', releasePress, true);
     window.addEventListener('mouseup', releasePress, true);
-    cleanup = () => { releasePress(); body.removeEventListener('mousedown', down); body.ownerDocument.removeEventListener('mouseup', releasePress, true); window.removeEventListener('mouseup', releasePress, true); unregisterChrome(); moveable.destroy(); selecto.destroy(); };
+    cleanup = () => { releasePress(); shiftSelectionTarget = undefined; body.removeEventListener('mousedown', down); body.removeEventListener('click', click, true); body.ownerDocument.removeEventListener('mouseup', releasePress, true); window.removeEventListener('mouseup', releasePress, true); unregisterChrome(); moveable.destroy(); selecto.destroy(); };
   };
   editor.on('load', mount); editor.on('canvas:frame:load:body', mount);
   return { select: (ids: string[]) => updateSelection(ids), destroy: () => { editor.off('load', mount); editor.off('canvas:frame:load:body', mount); cleanup(); mountedBody = undefined; } };
