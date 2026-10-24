@@ -30,7 +30,10 @@ async function inTreeViewport(tree: Locator, id: string) {
   return tree.evaluate((element, id) => {
     const row = element.querySelector<HTMLElement>(`[data-layer-row="${id}"]`); if (!row) return false;
     const viewport = element.getBoundingClientRect(); const rect = row.getBoundingClientRect();
-    return rect.top >= viewport.top + element.clientTop && rect.bottom <= viewport.top + element.clientTop + element.clientHeight;
+    const dock = element.closest<HTMLElement>('.dock-content')!; const dockBounds = dock.getBoundingClientRect();
+    const top = Math.max(viewport.top + element.clientTop, dockBounds.top + dock.clientTop);
+    const bottom = Math.min(viewport.top + element.clientTop + element.clientHeight, dockBounds.top + dock.clientTop + dock.clientHeight);
+    return rect.top >= top && rect.bottom <= bottom;
   }, id);
 }
 async function blankClick(page: Page) { await page.mouse.click(20, 1000); }
@@ -53,6 +56,29 @@ test('canvas selection reveals a deep offscreen row only inside the hierarchy wi
   // Nearest reveal does not put the selected row at the top of this scrollport.
   const remaining = await tree.evaluate((element, id) => element.querySelector(`[data-layer-row="${id}"]`)!.getBoundingClientRect().top - element.getBoundingClientRect().top, ids[0]!);
   expect(remaining).toBeGreaterThan(150);
+});
+
+test('canvas selection reveals the row through both hierarchy and outer dock after native inspector scrolling', async ({ page, design }) => {
+  await page.setViewportSize({ width: 1600, height: 450 });
+  await longHierarchy(design); await design.open({ layersExpanded: false });
+  const tree = page.getByRole('tree', { name: 'Artboards and layers' }); const dock = page.locator('.dock-content');
+  const frame = page.frameLocator('.gjs-frame');
+  await frame.locator(`[data-dc-id="${ids[1]}"]`).click();
+  const text = page.getByLabel('Text content', { exact: true });
+  // Native control focus and wheel scroll the inspector independently of its
+  // hierarchy, which can still contain the selected row while fully clipped.
+  await text.click(); await text.fill('Cancelled inspector draft'); await text.press('Escape');
+  await dock.hover({ position: { x: 290, y: 390 } }); await page.mouse.wheel(0, 400);
+  await expect.poll(() => dock.evaluate(element => element.scrollTop)).toBeGreaterThan(300);
+  await expect.poll(() => inTreeViewport(tree, ids[1]!)).toBe(false);
+  const before = { transform: await transform(page), scroll: await pageScroll(page) };
+  await frame.locator(`[data-dc-id="${ids[0]}"]`).click();
+  await expect(tree.locator(`[data-layer-id="${ids[0]}"]`)).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => inTreeViewport(tree, ids[0]!)).toBe(true);
+  expect(await tree.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+  expect(await transform(page)).toBe(before.transform); expect(await pageScroll(page)).toEqual(before.scroll);
+  expect(await page.evaluate(() => document.activeElement === document.querySelector('.gjs-frame'))).toBe(true);
+  expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(2);
 });
 
 test('canvas Shift-click reveals the newly added deep row while retaining the early selection and view ownership', async ({ page, design }) => {

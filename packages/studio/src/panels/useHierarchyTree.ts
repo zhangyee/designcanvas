@@ -89,10 +89,15 @@ export function useHierarchyTree(revealKey: string, selectionPaths: string[][]) 
       const row = target ? root.querySelector<HTMLElement>(`[data-layer-row="${target}"]`)
         : root.querySelector<HTMLElement>('[role=treeitem][aria-selected=true] > .hierarchy-row');
       if (!row) return;
-      const bounds = root.getBoundingClientRect(); const rect = row.getBoundingClientRect();
-      const top = bounds.top + root.clientTop; const bottom = top + root.clientHeight;
-      if (rect.top < top) root.scrollTop += rect.top - top;
-      else if (rect.bottom > bottom) root.scrollTop += rect.bottom - bottom;
+      // The inspector can scroll the entire hierarchy out of view. Reveal from
+      // the inner tree outward, touching only these two owned scrollports.
+      for (const scrollport of [root, root.closest<HTMLElement>('.dock-content')]) {
+        if (!scrollport) continue;
+        const bounds = scrollport.getBoundingClientRect(); const rect = row.getBoundingClientRect();
+        const top = bounds.top + scrollport.clientTop; const bottom = top + scrollport.clientHeight;
+        if (rect.top < top) scrollport.scrollTop += rect.top - top;
+        else if (rect.bottom > bottom) scrollport.scrollTop += rect.bottom - bottom;
+      }
       observer.disconnect();
     };
     const observer = new MutationObserver(reveal);
