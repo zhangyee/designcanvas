@@ -1,12 +1,13 @@
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
-import { DesignCanvasError, MAX_JSON_INPUT_BYTES, openProject, parseJsonStream } from '@designcanvas/core';
+import { DesignCanvasError, MAX_JSON_INPUT_BYTES, UuidSchema, openProject, parseJsonStream } from '@designcanvas/core';
 import { z } from 'zod';
 import { successEnvelope, toEnvelope } from './envelope.js';
 
-export interface Arguments { command: string; json: boolean; input?: string; projectRoot: string }
+export interface Arguments { command: string; json: boolean; input?: string; projectRoot: string; taskId?: string }
 export function parseArguments(args: string[]): Arguments {
   const words: string[] = []; let json = false; let input: string | undefined; let projectRoot = process.cwd();
+  let taskId: string | undefined;
   const seen = new Set<string>();
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
@@ -14,15 +15,25 @@ export function parseArguments(args: string[]): Arguments {
       if (seen.has(arg)) throw new DesignCanvasError('INVALID_ARGUMENTS', `Duplicate option: ${arg}`);
       seen.add(arg);
       if (arg === '--json') json = true;
-      else if (arg === '--input' || arg === '--project') {
+      else if (arg === '--input' || arg === '--project' || arg === '--task') {
         const value = args[++index];
         if (!value || value.startsWith('--')) throw new DesignCanvasError('INVALID_ARGUMENTS', `${arg} requires a value`);
-        if (arg === '--input') input = value; else projectRoot = value;
+        if (arg === '--input') input = value;
+        else if (arg === '--project') projectRoot = value;
+        else { if (!UuidSchema.safeParse(value).success) throw new DesignCanvasError('INVALID_ARGUMENTS', '--task requires a task UUID'); taskId = value; }
       } else throw new DesignCanvasError('INVALID_ARGUMENTS', 'Unknown option; use the documented CLI flags');
     } else if (arg.startsWith('-')) throw new DesignCanvasError('INVALID_ARGUMENTS', 'Unknown option; use the documented CLI flags');
     else words.push(arg);
   }
-  return { command: words.join(' '), json, projectRoot, ...(input === undefined ? {} : { input }) };
+  return { command: words.join(' '), json, projectRoot, ...(input === undefined ? {} : { input }), ...(taskId === undefined ? {} : { taskId }) };
+}
+
+export function withTaskArgument(input: unknown, taskId?: string): unknown {
+  if (taskId === undefined) return input;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new DesignCanvasError('INVALID_INPUT', 'Task input must be an object');
+  if ('taskId' in input && input.taskId !== taskId) throw new DesignCanvasError('INVALID_INPUT', '--task and input taskId must agree');
+  // Keep prepared-asset identities intact; no deep clone or JSON buffering.
+  return { ...input, taskId };
 }
 
 export async function readInput(path?: string, options: { projectRoot?: string; command?: string } = {}): Promise<unknown> {

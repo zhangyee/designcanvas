@@ -11,6 +11,10 @@ import { serverCommands } from './server.js';
 import { exportCommands } from './export.js';
 import { skillCommands } from './skill.js';
 import { doctorCommands } from './doctor.js';
+import { commentsCommands } from './comments.js';
+import { viewCommands } from './view.js';
+import type { ViewStateStore } from '../../../server/src/view-state.js';
 
-export interface Command { execute(project: ProjectContext, input: unknown): Promise<unknown> }
-export const commands: Record<string, Command> = { ...projectCommands, ...taskCommands, ...briefCommands, ...variantCommands, ...artboardCommands, ...transactionCommands, ...snapshotCommands, ...contextCommands, ...serverCommands, ...exportCommands, ...skillCommands, ...doctorCommands };
+export interface CommandContext { viewState: ViewStateStore }
+export interface Command { execute(project: ProjectContext, input: unknown, context?: CommandContext): Promise<unknown> }
+export const commands: Record<string, Command> = { ...projectCommands, ...taskCommands, ...briefCommands, ...variantCommands, ...artboardCommands, ...transactionCommands, ...snapshotCommands, ...contextCommands, ...serverCommands, ...exportCommands, ...skillCommands, ...doctorCommands, ...commentsCommands, ...viewCommands };

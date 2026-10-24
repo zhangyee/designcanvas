@@ -19,8 +19,8 @@ export async function fixture(localBin = false) {
   const project = join(root, 'project');
   const runtime = join(root, 'runtime');
   await Promise.all([mkdir(project), mkdir(runtime)]);
-  const cli = async (args: string[], input?: unknown, file = false) => {
-    const flags = ['--json'];
+  const cli = async (args: string[], input?: unknown, file = false, json = true) => {
+    const flags = json ? ['--json'] : [];
     if (input !== undefined) {
       if (file) { const path = join(root, `${randomUUID()}.json`); await writeFile(path, JSON.stringify(input)); flags.push('--input', path); }
       else flags.push('--input', '-');

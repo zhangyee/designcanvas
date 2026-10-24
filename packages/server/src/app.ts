@@ -16,9 +16,11 @@ import { commands } from '../../cli/src/commands/index.js';
 import { studioAssets } from '../../cli/src/packaged-assets.js';
 import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { createViewState } from './view-state.js';
 export interface AppOptions { token: string; origin: () => string; stop: () => void; activity: () => void; busy: (delta: number) => void; log: (event: { command: string; durationMs: number; code: string; revision?: number }) => Promise<void>; healthIdentity?: () => Record<string, unknown>; browserTokenMs?: number; sessionMs?: number }
 export function createApp(project: ProjectContext, options: AppOptions) {
   const auth = new Auth(options.browserTokenMs, options.sessionMs, `dc-session-${project.projectHash}`); const events = new Events(project);
+  const context = { viewState: createViewState() };
   events.subscribe(event => { void options.log({ command: 'commit', durationMs: 0, code: 'OK', revision: event.revision }); });
   const app = new Hono<{ Variables: { session: Session } }>();
   app.use('*', async (c, next) => {
@@ -80,7 +82,7 @@ export function createApp(project: ProjectContext, options: AppOptions) {
       async function* chunks() { const reader = c.req.raw.body?.getReader(); if (!reader) return; try { while (true) { const part = await reader.read(); if (part.done) break; yield part.value; } } finally { reader.releaseLock(); } }
       body = await parseJsonStream(chunks(), project);
       if (body && typeof body === 'object' && 'command' in body && typeof body.command === 'string' && Object.hasOwn(commands, body.command)) command = body.command;
-      return c.json(successEnvelope(await executeCommand(project, body, path === '/commands' ? c.get('session').taskId : undefined)));
+      return c.json(successEnvelope(await executeCommand(project, body, path === '/commands' ? c.get('session').taskId : undefined, context)));
     } catch (error) { const envelope = toEnvelope(error); code = envelope.error.code; return c.json(envelope, code === 'FORBIDDEN' ? 403 : 400); }
     finally { await disposePreparedAssets(body); await options.log({ command, durationMs: Date.now() - start, code }); }
   });
@@ -102,5 +104,5 @@ export function createApp(project: ProjectContext, options: AppOptions) {
     if (c.req.query('taskId') !== c.get('session').taskId) return c.json({ error: 'Forbidden' }, 403);
     return eventStream(c, project, c.get('session'), events, options.activity);
   });
-  return { app, dispose: events.dispose };
+  return { app, dispose: () => { context.viewState.dispose(); events.dispose(); } };
 }

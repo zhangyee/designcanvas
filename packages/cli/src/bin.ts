@@ -1,4 +1,5 @@
-import { emitFailure, emitSuccess, parseArguments, readInput } from './io.js';
+import { emitFailure, emitSuccess, parseArguments, readInput, withTaskArgument } from './io.js';
+import { presentComments } from './commands/comments.js';
 import { execute } from './server-client.js';
 import { disposePreparedAssets, openProject } from '@designcanvas/core';
 import { startServer, stopServer } from '../../server/src/index.js';
@@ -12,6 +13,6 @@ if (process.argv[2] === '__serve' && process.send) {
 } else try {
   const args = parseArguments(process.argv.slice(2)); json = args.json;
   const input = await readInput(args.input, { projectRoot: args.projectRoot, command: args.command });
-  try { emitSuccess(await execute(args.command, input, args.projectRoot), json); }
+  try { emitSuccess(presentComments(args.command, await execute(args.command, withTaskArgument(input, args.taskId), args.projectRoot), json), json); }
   finally { await disposePreparedAssets(input); }
 } catch (error) { emitFailure(error, json); process.exitCode = 1; }

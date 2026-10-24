@@ -1,0 +1,75 @@
+import { randomUUID } from 'node:crypto';
+import { cp, readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { expect, it } from 'vitest';
+import { applyTransaction, createTask, readTask, resolveComments } from '@designcanvas/core';
+import { readDocument } from '../../core/test/transaction-fixture.js';
+import { executeOffline } from '../../cli/src/offline-client.js';
+import { writeOpenSession } from '../../cli/src/hosts/open-sessions.js';
+import { service } from './fixture.js';
+
+it('uses authenticated task-scoped commands for live state and returns full private comments to Studio', async () => {
+  const s = await service(); const browser = await s.browser();
+  const input = { schemaVersion: 1, taskId: s.taskId };
+  const state = { activeArtboardId: s.artboard.id, selectedNodeIds: [s.artboard.nodes[0]!.id], visibleArtboardIds: [s.artboard.id], dirty: false };
+  const call = async (command: string, payload: object, headers = { cookie: browser.cookie, origin: s.origin, 'x-csrf-token': browser.csrf }) => {
+    const response = await fetch(s.origin + '/commands', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ command, input: payload }) });
+    return { status: response.status, body: await response.json() as any };
+  };
+  expect((await call('view get', input)).body.error.code).toBe('VIEW_UNAVAILABLE');
+  expect((await call('view set', { ...input, ...state }, { cookie: browser.cookie, origin: s.origin, 'x-csrf-token': '' })).status).toBe(403);
+  expect((await call('view set', { ...input, ...state, taskId: randomUUID() })).status).toBe(403);
+  expect((await call('view set', { ...input, ...state })).body.data).toEqual({ ok: true });
+  const secret = 'PRIVATE Studio comment body';
+  const created = await call('comments create', { ...input, baseRevision: 0, anchor: { artboardId: s.artboard.id, baseTaskRevision: 1, baseArtboardRevision: 1 }, body: secret });
+  expect(created.body.data.comment.body).toBe(secret);
+  expect((await call('comments list', input)).body.data.comments[0].body).toBe(secret);
+  expect((await call('view get', input)).body.data).toEqual({ taskId: s.taskId, taskName: 'Test', taskRevision: 1, ...state, openCommentCount: 1 });
+  await writeOpenSession(s.project, { taskId: s.taskId, browserPageId: 'test-page', port: s.runtime.port, openedAt: new Date().toISOString() });
+  expect(await executeOffline('status', { schemaVersion: 1 }, s.project.root, { runtimeRoot: s.project.runtimeRoot })).toMatchObject({ tasks: [{ commentsOpen: 1 }] });
+  await resolveComments(s.project, s.taskId, { baseRevision: 1, all: true });
+  await applyTransaction(s.project, { ...input, schemaVersion: 1, baseTaskRevision: 1, operations: [{ type: 'task.rename', name: 'Renamed' }] });
+  expect((await call('view', input)).body.data).toMatchObject({ taskName: 'Renamed', taskRevision: 2, openCommentCount: 0 });
+  await expect(executeOffline('view get', input, s.project.root, { runtimeRoot: s.project.runtimeRoot })).rejects.toMatchObject({ code: 'VIEW_UNAVAILABLE' });
+  await writeOpenSession(s.project, { taskId: s.taskId, browserPageId: 'test-page', port: s.runtime.port, openedAt: new Date().toISOString() });
+  const status = await executeOffline('status', { schemaVersion: 1 }, s.project.root, { runtimeRoot: s.project.runtimeRoot });
+  expect(status).toMatchObject({ tasks: [{ taskId: s.taskId, commentsOpen: 0 }] }); expect(JSON.stringify(status)).not.toContain(secret);
+  for (const file of await readdir(join(s.project.runtimeRoot, s.project.projectHash, 'logs'))) expect(await readFile(join(s.project.runtimeRoot, s.project.projectHash, 'logs', file), 'utf8')).not.toContain(secret);
+  expect(await readFile(join(s.project.runtimeRoot, s.project.projectHash, 'server.json'), 'utf8')).not.toContain(secret);
+});
+it('validates selection ownership and visible boards before replacing published state', async () => {
+  const s = await service(); const input = { schemaVersion: 1, taskId: s.taskId };
+  const call = async (command: string, extra = {}) => (await (await s.cli('/internal/command', { command, input: { ...input, ...extra } })).json()) as any;
+  const state = { activeArtboardId: s.artboard.id, selectedNodeIds: [s.artboard.nodes[0]!.id], visibleArtboardIds: [s.artboard.id], dirty: false };
+  expect((await call('view set', state)).ok).toBe(true);
+  for (const [extra, code] of [[{ ...state, activeArtboardId: randomUUID() }, 'ARTBOARD_NOT_FOUND'], [{ ...state, selectedNodeIds: [randomUUID()] }, 'NODE_NOT_FOUND'], [{ ...state, visibleArtboardIds: [randomUUID()] }, 'ARTBOARD_NOT_FOUND'], [{ selectedNodeIds: [s.artboard.nodes[0]!.id], dirty: false }, 'INVALID_INPUT']] as const) expect((await call('view set', extra)).error.code).toBe(code);
+  expect((await call('view get')).data).toMatchObject(state);
+  expect((await call('view set', { selectedNodeIds: [], dirty: true })).ok).toBe(true);
+  expect((await call('view get')).data.visibleArtboardIds).toEqual([]);
+  await call('view set', state);
+  await applyTransaction(s.project, { ...input, schemaVersion: 1, baseTaskRevision: 1, operations: [{ type: 'artboard.delete', artboardId: s.artboard.id }] });
+  expect((await call('view get')).error.code).toBe('ARTBOARD_NOT_FOUND');
+});
+it('rejects metadata-only orphan selections and leaves canonical task files untouched when publishing a view', async () => {
+  const s = await service(); const board = await readDocument(s.project, s.taskId); const orphanId = randomUUID();
+  board.nodes.push({ id: orphanId, locked: false, hidden: false });
+  await applyTransaction(s.project, { schemaVersion: 1, taskId: s.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard: board }] });
+  const taskRoot = join(s.project.dataRoot, 'tasks', s.taskId);
+  const files = await readdir(taskRoot); const manifest = await readFile(join(taskRoot, 'task.json'));
+  const input = { schemaVersion: 1, taskId: s.taskId, activeArtboardId: board.id, visibleArtboardIds: [board.id], dirty: true };
+  const orphan = await s.cli('/internal/command', { command: 'view set', input: { ...input, selectedNodeIds: [orphanId] } });
+  expect(await orphan.json()).toMatchObject({ error: { code: 'NODE_NOT_FOUND' } });
+  const valid = await s.cli('/internal/command', { command: 'view set', input: { ...input, selectedNodeIds: [board.nodes[0]!.id] } });
+  expect(await valid.json()).toMatchObject({ ok: true, data: { ok: true } });
+  expect(await readdir(taskRoot)).toEqual(files); expect(await readFile(join(taskRoot, 'task.json'))).toEqual(manifest);
+});
+it('isolates project and task state even when projects contain the same task UUID', async () => {
+  const a = await service(); const b = await service();
+  await cp(join(a.project.dataRoot, 'tasks', a.taskId), join(b.project.dataRoot, 'tasks', a.taskId), { recursive: true });
+  expect((await readTask(b.project, a.taskId)).taskId).toBe(a.taskId);
+  const input = { schemaVersion: 1, taskId: a.taskId };
+  const result = await a.cli('/internal/command', { command: 'view set', input: { ...input, selectedNodeIds: [], visibleArtboardIds: [], dirty: true } }); expect(result.status).toBe(200);
+  expect(await (await b.cli('/internal/command', { command: 'view get', input })).json()).toMatchObject({ error: { code: 'VIEW_UNAVAILABLE' } });
+  const other = await createTask(a.project, { name: 'Other' });
+  expect(await (await a.cli('/internal/command', { command: 'view get', input: { ...input, taskId: other.taskId } })).json()).toMatchObject({ error: { code: 'VIEW_UNAVAILABLE' } });
+});

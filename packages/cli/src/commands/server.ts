@@ -1,4 +1,4 @@
-import { DesignCanvasError } from '@designcanvas/core';
+import { DesignCanvasError, readComments } from '@designcanvas/core';
 import { getRuntime, stopServer } from '../../../server/src/index.js';
 import { ensureServer, internalRequest } from '../server-client.js';
 import { closeOrcaTabs, openInOrca } from '../hosts/orca.js';
@@ -8,7 +8,7 @@ import { parseInput } from '../io.js';
 import { CommandInput, TaskInput } from './schema.js';
 import type { Command } from './index.js';
 export interface OpenResult { schemaVersion: 1; taskId: string; browserPageId: string; port: number; reused: boolean }
-export interface StatusResult { schemaVersion: 1; running: boolean; port: number | null; tasks: OpenSession[] }
+export interface StatusResult { schemaVersion: 1; running: boolean; port: number | null; tasks: (OpenSession & { commentsOpen: number })[] }
 export const serverCommands: Record<string, Command> = {
   open: { async execute(project, input): Promise<OpenResult> {
     const { taskId } = parseInput(TaskInput, input);
@@ -23,7 +23,17 @@ export const serverCommands: Record<string, Command> = {
   } },
   status: { async execute(project, input): Promise<StatusResult> {
     parseInput(CommandInput, input); const runtime = await getRuntime(project); const port = runtime?.port ?? null;
-    return { schemaVersion: 1, running: runtime !== null, port, tasks: await pruneOpenSessions(project, port) };
+    const sessions = await pruneOpenSessions(project, port);
+    const tasks = await Promise.all(sessions.map(async session => {
+      try { return { ...session, commentsOpen: (await readComments(project, session.taskId)).comments.filter(comment => comment.status === 'open').length }; }
+      catch (error) {
+        // A normal task deletion can outlive its browser session. Keep the
+        // record for restore/stop, but do not invent a count for a missing task.
+        if (error instanceof DesignCanvasError && error.code === 'TASK_NOT_FOUND') return null;
+        throw error;
+      }
+    }));
+    return { schemaVersion: 1, running: runtime !== null, port, tasks: tasks.filter(task => task !== null) };
   } },
   stop: { async execute(project, input) {
     parseInput(CommandInput, input);
