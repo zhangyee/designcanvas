@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { publishView } from '../state/studio-store.js';
+import { publishView, stopPublishingView } from '../state/studio-store.js';
 import { visibleFrameRect } from '../annotations/hit-test.js';
 import type { StudioStore, StudioState } from '../state/studio-store.js';
 import { ArtboardEditor } from '../editor/ArtboardEditor.js';
@@ -79,6 +79,7 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
   useEffect(() => {
     if (preferenceKey && initiallyFitted.current !== preferenceKey && layouts.length && layouts.every(board => state.artboards[board.id])) { initiallyFitted.current = preferenceKey; if (!restored.current) fit(true); }
   }, [state.manifest, state.artboards]);
+  useEffect(() => () => stopPublishingView(store), [store]);
   useEffect(() => {
     if (!host.current || !state.manifest) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -90,7 +91,7 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
         const rect = article.getBoundingClientRect(); const viewport = host.current!.getBoundingClientRect();
         return rect.right > Math.max(0, viewport.left) && rect.left < Math.min(window.innerWidth, viewport.right) && rect.bottom > Math.max(0, viewport.top) && rect.top < Math.min(window.innerHeight, viewport.bottom);
       }).map(article => article.dataset.dcArtboard!);
-      void publishView(store, { visibleArtboardIds }).catch(() => {});
+      void publishView(store, { visibleArtboardIds });
     }, 150); };
     publish(); const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(publish); observer?.observe(host.current);
     const mutations = new MutationObserver(publish); if (world.current) mutations.observe(world.current, { attributes: true, attributeFilter: ['style'] });

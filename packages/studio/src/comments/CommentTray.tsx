@@ -1,6 +1,8 @@
+import { Icon } from '../canvas/Icons.js';
 import { useState } from 'react';
 import type { CommentV1 } from '@designcanvas/core';
-export function CommentTray({ comments, staleIds, revision, onResolve, onDelete, onCopy, onEdit, busy }: {
+export function CommentTray({ comments, staleIds, revision, onResolve, onDelete, onCopy, onEdit, busy, onClose }: {
+  onClose: () => void;
   comments: CommentV1[]; staleIds: string[]; revision: number; busy: boolean;
   onResolve: (id: string, baseRevision: number, status: 'open' | 'resolved') => void;
   onDelete: (id: string, baseRevision: number) => void; onCopy: (comment: CommentV1) => void;
@@ -9,7 +11,7 @@ export function CommentTray({ comments, staleIds, revision, onResolve, onDelete,
   const [draft, setDraft] = useState<{ id: string; body: string; revision: number }>();
   const invalid = !!draft && draft.revision !== revision;
   return <aside className="comment-tray" aria-label="Comments tray" data-dc-comment-chrome="">
-    <h2>Comments <span>{comments.filter(comment => comment.status === 'open').length} open</span></h2>
+    <header className="comment-tray-header"><h2>Comments <span>{comments.filter(comment => comment.status === 'open').length} open</span></h2><button aria-label="Close comments" title="Close comments" onClick={onClose}><Icon name="close" /></button></header>
     {!comments.length && <p>Click an element or blank artboard, or drag a region to comment.</p>}
     {comments.map(comment => <article key={comment.id} data-comment-id={comment.id} className="comment-item">
       <div className="comment-meta"><span>{comment.status === 'resolved' ? 'Resolved' : 'Open'}</span>{staleIds.includes(comment.id) && <strong>Stale anchor</strong>}</div>

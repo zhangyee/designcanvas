@@ -53,11 +53,10 @@ export function CommentMode({ enabled, host, taskId, onClose, context, anchor, b
   const composer = frameRect && anchorBoard ? { left: Math.max(16, Math.min(window.innerWidth - 620, frameRect.x + (anchorRect?.x ?? 20) * frameRect.width / anchorBoard.width + 20)), top: Math.max(118, Math.min(window.innerHeight - 260, frameRect.y + (anchorRect?.y ?? 20) * frameRect.height / anchorBoard.height + 24)) } : undefined;
   const invalid = baseRevision !== snapshot.revision || anchor?.baseTaskRevision !== revision;
   return <div hidden={!enabled} className="comment-mode" data-dc-comment-chrome="">
-    <button className="comment-done" onClick={onClose}>Done commenting</button>
     {(error || notice) && <p className="comment-error" role="alert">{error || notice}</p>}
     {hover && !anchor && <div className="comment-hover" style={{ left: hover.x, top: hover.y, width: hover.width, height: hover.height }} />}
     {markers.map(marker => <button type="button" key={marker.id} onClick={() => context.shell.querySelector(`[data-comment-id="${marker.id}"]`)?.scrollIntoView({ block: 'nearest' })} className="comment-marker" style={{ left: marker.x, top: marker.y }} aria-label={`Comment ${marker.number}`}>{marker.number}</button>)}
-    <CommentTray comments={snapshot.comments} staleIds={snapshot.staleIds} revision={snapshot.revision} busy={busy} onCopy={comment => { void copy(comment); }}
+    <CommentTray onClose={onClose} comments={snapshot.comments} staleIds={snapshot.staleIds} revision={snapshot.revision} busy={busy} onCopy={comment => { void copy(comment); }}
       onResolve={(commentId, baseRevision, status) => { void mutate(() => host.update(taskId, { commentId, baseRevision, status, resolvedBy: 'user' })); }}
       onDelete={(commentId, baseRevision) => { void mutate(() => host.remove(taskId, { commentId, baseRevision })); }}
       onEdit={(commentId, body, baseRevision) => mutate(() => host.update(taskId, { commentId, body, baseRevision }))} />

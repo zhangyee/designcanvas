@@ -78,7 +78,7 @@ test('body edits survive tray close, copy is local, and delete preserves canonic
   await design.open({ properties: false, view: 'initial' }); await page.getByRole('button', { name: 'Comments', exact: true }).click();
   await page.locator('.gjs-frame').contentFrame().getByText('Layer 1', { exact: true }).click(); await saveComment(page, 'Original');
   await page.getByRole('button', { name: 'Edit comment', exact: true }).click(); await page.getByRole('textbox', { name: 'Edit comment body' }).fill('Edited local comment');
-  await page.getByRole('button', { name: 'Done commenting', exact: true }).click(); await page.getByRole('button', { name: 'Comments', exact: true }).click();
+  await page.getByRole('button', { name: 'Close comments', exact: true }).click(); await page.getByRole('button', { name: 'Comments', exact: true }).click();
   await expect(page.getByRole('textbox', { name: 'Edit comment body' })).toHaveValue('Edited local comment'); await page.getByRole('button', { name: 'Save edited comment' }).click();
   await expect(page.locator('.comment-body')).toHaveText('Edited local comment');
   await page.getByRole('button', { name: 'Copy comment prompt' }).click(); expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(`Design task ${design.taskId}`);
@@ -92,4 +92,29 @@ test('comment mode takes gesture ownership from Hand and preserves an unfinished
   await page.getByRole('button', { name: 'Hand', exact: true }).click(); await expect(page.getByRole('textbox', { name: 'Comment body', exact: true })).toHaveValue('Unfinished');
   await page.getByRole('button', { name: 'Cancel comment', exact: true }).click(); await page.getByRole('button', { name: 'Hand', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Comments', exact: true })).toHaveAttribute('aria-pressed', 'false'); expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
+});
+test('real pin click reveals the existing tray item without creating an anchor', async ({ page, design }) => {
+  for (let i = 0; i < 14; i++) await core.createComment(design.project, design.taskId, { baseRevision: i, anchor: { artboardId: design.artboard.id, baseTaskRevision: 1, baseArtboardRevision: 1, region: { x: i === 13 ? 250 : 20, y: i === 13 ? 150 : 20, width: 10, height: 10 } }, body: `Comment ${i + 1}: ${'Synthetic review text. '.repeat(8)}` });
+  await design.open({ properties: false, view: 'initial' }); await page.getByRole('button', { name: 'Comments', exact: true }).click();
+  const pin = page.getByRole('button', { name: 'Comment 14', exact: true }); await expect(pin).toBeVisible(); const bounds = (await pin.boundingBox())!;
+  await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  await expect.poll(() => page.locator('.comment-tray').evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+  await expect(page.locator('.comment-item').last()).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole('dialog', { name: 'New comment' })).toHaveCount(0); expect((await core.readComments(design.project, design.taskId)).revision).toBe(14); expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
+});
+test('compact toolbar and nearby tray close preserve composer and edit drafts', async ({ page, design }) => {
+  await design.open({ properties: false, view: 'initial' });
+  const toggle = page.locator('.studio-title-capsule').getByRole('button', { name: 'Comments', exact: true }); await expect(toggle).toHaveCount(1); await toggle.click();
+  const close = page.getByRole('complementary', { name: 'Comments tray' }).getByRole('button', { name: 'Close comments', exact: true });
+  await page.locator('.gjs-frame').contentFrame().getByText('Layer 1', { exact: true }).click(); await page.getByRole('textbox', { name: 'Comment body', exact: true }).fill('Retain draft'); await close.click();
+  await expect(page.getByRole('textbox', { name: 'Comment body', exact: true })).toHaveValue('Retain draft'); await saveComment(page, 'Saved comment');
+  await page.getByRole('button', { name: 'Edit comment', exact: true }).click(); await page.getByRole('textbox', { name: 'Edit comment body' }).fill('Retain edit'); await close.click(); await expect(toggle).toHaveAttribute('aria-pressed', 'false'); await toggle.click(); await expect(page.getByRole('textbox', { name: 'Edit comment body' })).toHaveValue('Retain edit');
+});
+test('a transient failed view clear recovers automatically without another gesture', async ({ page, design }) => {
+  const initial = page.waitForResponse(response => response.url().endsWith('/commands') && response.request().postDataJSON()?.command === 'view set'); await design.open({ properties: false }); await initial;
+  const node = page.locator('.gjs-frame').contentFrame().getByText('Layer 1', { exact: true }); await node.click(); await expect.poll(async () => (await view(page))?.selectedNodeIds).toHaveLength(1);
+  let failed = false; let attempts = 0;
+  await page.route('**/commands', async route => { const packet = route.request().postDataJSON(); if (packet.command === 'view set' && packet.input.selectedNodeIds.length === 0) { attempts++; if (!failed) { failed = true; await route.fulfill({ status: 503, json: { error: { message: 'Synthetic temporary view outage' } } }); return; } } await route.continue(); });
+  await page.mouse.click(500, 150); await expect.poll(() => failed).toBe(true);
+  await expect.poll(async () => (await view(page))?.selectedNodeIds).toEqual([]); expect(attempts).toBe(2);
 });

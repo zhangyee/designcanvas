@@ -162,15 +162,44 @@ export class StudioStore {
   }
 }
 
-const viewPublications = new WeakMap<StudioStore, Promise<unknown>>();
-/** Ephemeral view sidecar: never enters the canonical transaction/document path. */
+interface ViewPublication {
+  pending: Record<string, unknown> | undefined;
+  running: Promise<void> | undefined;
+  stopped: boolean;
+  wake: (() => void) | undefined;
+}
+const viewPublications = new WeakMap<StudioStore, ViewPublication>();
+/** Teardown cancels retry waits and drops pending state, but lets an in-flight request settle. */
+export function stopPublishingView(store: StudioStore): void {
+  const publication = viewPublications.get(store); if (!publication) return;
+  publication.stopped = true; publication.pending = undefined; publication.wake?.();
+}
+/** Ephemeral view only: coalesce latest state and retry transport failures, never design/comment writes. */
 export async function publishView(store: StudioStore, changed: { visibleArtboardIds: string[] }): Promise<void> {
   const state = store.snapshot(); if (!state.manifest || state.manifest.readOnly) return;
-  const input = { schemaVersion: 1, taskId: state.manifest.taskId,
-    ...(state.active ? { activeArtboardId: state.active.id } : {}), selectedNodeIds: state.active ? state.selected : [],
-    visibleArtboardIds: changed.visibleArtboardIds, dirty: state.pending || state.textDraftDirty,
+  let publication = viewPublications.get(store);
+  if (!publication) { publication = { pending: undefined, running: undefined, stopped: false, wake: undefined }; viewPublications.set(store, publication); }
+  const current = publication; current.stopped = false;
+  current.pending = { schemaVersion: 1, taskId: state.manifest.taskId,
+    ...(state.active ? { activeArtboardId: state.active.id } : {}), selectedNodeIds: state.active ? [...state.selected] : [],
+    visibleArtboardIds: [...changed.visibleArtboardIds], dirty: state.pending || state.textDraftDirty,
   };
-  const publication = (viewPublications.get(store) ?? Promise.resolve()).catch(() => {}).then(() => store.client.command('view set', input));
-  viewPublications.set(store, publication);
-  try { await publication; } finally { if (viewPublications.get(store) === publication) viewPublications.delete(store); }
+  if (!current.running) current.running = (async () => {
+    let delay = 250;
+    try { while (!current.stopped && current.pending) {
+      const input = current.pending; current.pending = undefined;
+      try { await store.client.command('view set', input); delay = 250; }
+      catch {
+        if (current.stopped) break;
+        // A more recent view replaces the failed input; no backlog of old selections.
+        current.pending ??= input;
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(() => { current.wake = undefined; resolve(); }, delay);
+          current.wake = () => { clearTimeout(timer); current.wake = undefined; resolve(); };
+        });
+        delay = Math.min(delay * 2, 4000);
+      }
+    } } finally { current.running = undefined; if (viewPublications.get(store) === current) viewPublications.delete(store); }
+  })();
+  await current.running;
 }

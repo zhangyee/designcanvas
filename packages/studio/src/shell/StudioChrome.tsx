@@ -6,7 +6,8 @@ import { Icon } from '../canvas/Icons.js';
 import { ExportPanel } from '../panels/ExportPanel.js';
 import { VariantsPanel } from '../panels/VariantsPanel.js';
 import { SnapshotsPanel } from '../panels/SnapshotsPanel.js';
-export function StudioChrome({ store, state, onProperties, dockOpen, onPreview, tool, onTool, exportRequest }: {
+export function StudioChrome({ store, state, onProperties, dockOpen, onPreview, tool, onTool, exportRequest, commentMode, onComments }: {
+  commentMode: boolean; onComments: () => void;
   tool: 'select' | 'hand'; onTool: (tool: 'select' | 'hand') => void; exportRequest: number; store: StudioStore; state: StudioState; onProperties: () => void; dockOpen: boolean; onPreview: (id: string, mode: 'canvas' | 'fullscreen') => void;
 }) {
   const [menu, setMenu] = useState<'task' | 'versions' | 'export' | 'play'>();
@@ -21,8 +22,9 @@ export function StudioChrome({ store, state, onProperties, dockOpen, onPreview, 
     <div className="studio-title-capsule">
       <button className="studio-task-title" aria-label="Task menu" aria-expanded={menu === 'task'} onClick={event => open('task', event.currentTarget)}><strong>{state.manifest?.name ?? 'Loading session…'}</strong><Icon name="down" /></button>
       <span className="chrome-divider" />
-      <button aria-label="Select" title="Select" aria-pressed={tool === 'select'} onClick={() => onTool('select')}><Icon name="select" /></button>
-      <button aria-label="Hand" title="Hand" aria-pressed={tool === 'hand'} onClick={() => onTool('hand')}><Icon name="hand" /></button>
+      <button aria-label="Select" title="Select" aria-pressed={!commentMode && tool === 'select'} onClick={() => onTool('select')}><Icon name="select" /></button>
+      <button aria-label="Hand" title="Hand" aria-pressed={!commentMode && tool === 'hand'} onClick={() => onTool('hand')}><Icon name="hand" /></button>
+      {state.manifest && !state.manifest.readOnly && <button aria-label="Comments" title="Comments" aria-pressed={commentMode} onClick={onComments}><Icon name="comment" /></button>}
     </div>
     <div hidden={!menu} ref={panel} className={`studio-popover studio-popover-${menu}`} role="dialog" aria-label={menu === 'task' ? 'Task actions' : menu === 'play' ? 'Play options' : menu === 'export' ? 'Export design' : 'Design versions'}>
       {menu === 'task' && <><div className="popover-heading"><TaskName name={state.manifest?.name ?? ''} store={store} pending={blocked} label="Task name" /></div><button aria-label={dockOpen ? 'Artboards and layers' : 'Properties'} onClick={() => { setMenu(undefined); onProperties(); }}>Artboards and layers</button><button aria-label="Undo" disabled={!state.canUndo || blocked} onClick={() => { void store.undo(); }}>Undo</button><button aria-label="Redo" disabled={!state.canRedo || blocked} onClick={() => { void store.redo(); }}>Redo</button>{!dockOpen && <button aria-label="Preview prototype" disabled={!state.active || blocked} onClick={() => setMenu('play')}>Play</button>}<button aria-label="Versions" onClick={() => setMenu('versions')}>Versions <span>Variants & snapshots</span></button><button aria-label="Export" onClick={() => setMenu('export')}>Export design</button></>}
