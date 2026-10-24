@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from 'react';
 
 /** One roving row across artboards and nested layers. Selection is explicit;
  * Shift navigation extends it. F2 enters hide/lock actions, Escape returns. */
-export function useHierarchyTree() {
+export function useHierarchyTree(revealKey: string) {
   const tree = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const root = tree.current; if (!root) return;
@@ -71,5 +71,22 @@ export function useHierarchyTree() {
     root.addEventListener('focusin', onFocus); root.addEventListener('keydown', key);
     return () => { observer.disconnect(); root.removeEventListener('focusin', onFocus); root.removeEventListener('keydown', key); };
   }, []);
+  useLayoutEffect(() => {
+    const root = tree.current; if (!root) return;
+    // Ancestor disclosures render after selection. Wait for the row, then
+    // reveal once for this selection/ancestry identity, never on style refresh.
+    const reveal = () => {
+      const row = root.querySelector<HTMLElement>('[role=treeitem][aria-selected=true] > .hierarchy-row');
+      if (!row) return;
+      const bounds = root.getBoundingClientRect(); const rect = row.getBoundingClientRect();
+      const top = bounds.top + root.clientTop; const bottom = top + root.clientHeight;
+      if (rect.top < top) root.scrollTop += rect.top - top;
+      else if (rect.bottom > bottom) root.scrollTop += rect.bottom - bottom;
+      observer.disconnect();
+    };
+    const observer = new MutationObserver(reveal);
+    observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-selected'] });
+    reveal(); return () => observer.disconnect();
+  }, [revealKey]);
   return tree;
 }

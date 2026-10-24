@@ -26,12 +26,25 @@ export function App({ client = defaultClient, annotationAdapter }: { client?: St
   const shell = useRef<HTMLElement>(null); const invoker = useRef<HTMLElement | null>(null); const previewInvoker = useRef<HTMLElement | null>(null);
   const selectionIdentity = JSON.stringify([state.active?.id, state.selected]);
   const selectionSeen = useRef(selectionIdentity); const revealSelection = useRef(false);
+  const dismissSelection = useRef(false);
   const openProperties = () => { invoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setTab('properties'); setDockOpen(true); requestAnimationFrame(() => shell.current?.querySelector<HTMLElement>('[role=tab][aria-selected=true]')?.focus()); };
   const closeProperties = () => { setDockOpen(false); requestAnimationFrame(() => { const target = invoker.current?.isConnected ? invoker.current : shell.current?.querySelector<HTMLElement>('button[aria-label="Task menu"]'); target?.focus(); }); };
+  const dismissProperties = () => {
+    revealSelection.current = false; setDockOpen(false);
+    // The explicit blur can start a canonical save before this callback. Honor
+    // its pending guard, then clear through the existing selection interface.
+    dismissSelection.current = store.state.pending;
+    if (!dismissSelection.current) store.select([]);
+  };
   const openFocus = (id: string) => { if (store.state.pending) return; focusInvoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setFocusId(id); };
   const closeFocus = () => { setFocusId(undefined); requestAnimationFrame(() => { const target = focusInvoker.current?.isConnected ? focusInvoker.current : shell.current?.querySelector<HTMLElement>('button[aria-label="Task menu"]'); target?.focus(); }); };
   const openPreview = (id: string, mode: 'canvas' | 'fullscreen') => { if (store.state.pending) return; previewInvoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setPreview({ id, mode }); };
   useEffect(() => {
+    if (dismissSelection.current) {
+      revealSelection.current = false;
+      if (!state.pending) { dismissSelection.current = false; store.select([]); }
+      return;
+    }
     if (selectionSeen.current !== selectionIdentity) { selectionSeen.current = selectionIdentity; revealSelection.current = !!state.selected.length; }
     if (!revealSelection.current || state.pending) return;
     // Selection begins on mousedown. Keep the viewport stable until Moveable
@@ -48,7 +61,7 @@ export function App({ client = defaultClient, annotationAdapter }: { client?: St
   useEffect(() => { let closed = false; let unsubscribe = () => {}; void store.load().then(() => { if (!closed && store.state.manifest && !store.state.manifest.readOnly) unsubscribe = subscribeEvents(store); }); return () => { closed = true; unsubscribe(); }; }, [store]);
   return <main ref={shell} inert={!!focusId} className={`studio-shell${dockOpen && !state.manifest?.readOnly ? ' studio-dock-open' : ''}`}>
     <div className="studio-workspace" inert={!!preview}>
-      {state.manifest?.readOnly ? <section className="studio-canvas readonly-canvas" aria-label="Read-only design"><p role="alert">{state.manifest.upgradeNotice}</p>{state.manifest.variants.flatMap(variant => variant.artboards).map(board => <article key={board.id}><h2>{board.name}</h2><iframe title={`Read-only: ${board.name}`} src={client.projectionUrl(board.id)} sandbox="allow-same-origin" style={{ width: '100%', height: 600, border: 0 }} /></article>)}</section> : <InfiniteCanvas onToggleProperties={() => { if (dockOpen) { invoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; closeProperties(); } else openProperties(); }} onFocus={openFocus} tool={tool} onExport={async id => { if (store.state.active?.id !== id) await store.activate(id); setExportRequest(value => value + 1); }} store={store} state={state} dockOpen={dockOpen} onReviewBrief={() => setReviewBrief(true)} onSelectArtboard={() => { store.select([]); setDockOpen(true); setTab('properties'); }} onOpenProperties={openProperties} onPreview={openPreview} />}
+      {state.manifest?.readOnly ? <section className="studio-canvas readonly-canvas" aria-label="Read-only design"><p role="alert">{state.manifest.upgradeNotice}</p>{state.manifest.variants.flatMap(variant => variant.artboards).map(board => <article key={board.id}><h2>{board.name}</h2><iframe title={`Read-only: ${board.name}`} src={client.projectionUrl(board.id)} sandbox="allow-same-origin" style={{ width: '100%', height: 600, border: 0 }} /></article>)}</section> : <InfiniteCanvas onBackgroundDismiss={dismissProperties} onToggleProperties={() => { if (dockOpen) { invoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; closeProperties(); } else openProperties(); }} onFocus={openFocus} tool={tool} onExport={async id => { if (store.state.active?.id !== id) await store.activate(id); setExportRequest(value => value + 1); }} store={store} state={state} dockOpen={dockOpen} onReviewBrief={() => setReviewBrief(true)} onSelectArtboard={() => { store.select([]); setDockOpen(true); setTab('properties'); }} onOpenProperties={openProperties} onPreview={openPreview} />}
       <StudioChrome tool={tool} onTool={setTool} exportRequest={exportRequest} store={store} state={state} dockOpen={dockOpen} onProperties={() => { if (dockOpen) closeProperties(); else openProperties(); }} onPreview={openPreview} />
     </div>
     {dockOpen && !state.manifest?.readOnly && <StudioDock inert={!!preview} store={store} state={state} tab={tab} onTabChange={setTab} onClose={closeProperties} clipboard={clipboard} setClipboard={setClipboard} />}

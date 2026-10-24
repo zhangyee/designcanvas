@@ -96,23 +96,36 @@ export function useViewport(host: RefObject<HTMLDivElement | null>, world: RefOb
     return () => { observer.disconnect(); for (const [frame, entry] of frames) { frame.removeEventListener('load', entry.load); entry.detach(); } element.removeEventListener('wheel', wheel); element.removeEventListener('gesturestart', start); element.removeEventListener('gesturechange', parentChange); element.removeEventListener('gestureend', end); };
   }, [host, zoom, setView]);
   const pointers = useRef(new Map<number, { x: number; y: number }>()); const drag = useRef<{ x: number; y: number } | undefined>(undefined);
+  const backgroundClick = useRef<{ id: number; x: number; y: number } | undefined>(undefined);
   const pinch = useRef<{ distance: number; center: { x: number; y: number }; view: CanvasTransform } | undefined>(undefined);
   const point = (x: number, y: number) => { const rect = host.current!.getBoundingClientRect(); return { x: x - rect.x, y: y - rect.y }; };
   const onPointerDown: PointerEventHandler<HTMLDivElement> = event => {
     const target = event.target as Element;
-    if (event.button !== 1 && (event.button !== 0 || (!hand && target.closest('[data-dc-artboard],input,button,[contenteditable=true],.dc-editable')))) return;
+    if (event.button !== 1 && (event.button !== 0 || (!hand && target.closest('[data-dc-artboard],[data-dc-section],.dc-notes-anchor,input,button,textarea,select,a,[role=dialog],[role=menu],[contenteditable=true],.dc-editable')))) return;
     event.stopPropagation();
     event.preventDefault();
-    if (!hand) { const active = host.current?.ownerDocument.activeElement; if (active instanceof HTMLButtonElement) active.blur(); onBackground(); }
+    if (!hand && event.button === 0 && event.pointerType !== 'touch') {
+      // preventDefault owns panning, so perform the native blur explicitly
+      // before a click can remove the dock and its uncommitted property draft.
+      const active = host.current?.ownerDocument.activeElement; if (active instanceof HTMLElement) active.blur();
+      backgroundClick.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    } else backgroundClick.current = undefined;
     event.currentTarget.setPointerCapture(event.pointerId);
     pointers.current.set(event.pointerId, point(event.clientX, event.clientY)); drag.current = { x: event.clientX - current.current.x, y: event.clientY - current.current.y };
-    if (pointers.current.size === 2) { const [a, b] = [...pointers.current.values()] as [{ x: number; y: number }, { x: number; y: number }]; pinch.current = { distance: Math.hypot(a.x - b.x, a.y - b.y), center: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, view: current.current }; }
+    if (pointers.current.size === 2) { backgroundClick.current = undefined; const [a, b] = [...pointers.current.values()] as [{ x: number; y: number }, { x: number; y: number }]; pinch.current = { distance: Math.hypot(a.x - b.x, a.y - b.y), center: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, view: current.current }; }
   };
   const onPointerMove: PointerEventHandler<HTMLDivElement> = event => {
+    const click = backgroundClick.current;
+    if (click?.id === event.pointerId && Math.hypot(event.clientX - click.x, event.clientY - click.y) > 4) backgroundClick.current = undefined;
     if (!pointers.current.has(event.pointerId)) return; pointers.current.set(event.pointerId, point(event.clientX, event.clientY));
     if (pinch.current && pointers.current.size === 2) { const [a, b] = [...pointers.current.values()] as [{ x: number; y: number }, { x: number; y: number }]; const start = pinch.current; const next = zoomAt(start.view, start.center, start.view.zoom * Math.hypot(a.x - b.x, a.y - b.y) / Math.max(1, start.distance)); setView({ ...next, x: next.x + (a.x + b.x) / 2 - start.center.x, y: next.y + (a.y + b.y) / 2 - start.center.y }); }
     else if (drag.current) setView(value => ({ ...value, x: event.clientX - drag.current!.x, y: event.clientY - drag.current!.y }));
   };
-  const onPointerUp: PointerEventHandler<HTMLDivElement> = event => { pointers.current.delete(event.pointerId); drag.current = undefined; pinch.current = undefined; if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); };
+  const onPointerUp: PointerEventHandler<HTMLDivElement> = event => {
+    const click = backgroundClick.current; backgroundClick.current = undefined;
+    pointers.current.delete(event.pointerId); drag.current = undefined; pinch.current = undefined;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    if (click?.id === event.pointerId && event.type !== 'pointercancel' && !hand) onBackground();
+  };
   return { view: current.current, current, setView, theme: themeRef.current, setTheme, restored, zoom, pointerHandlers: { onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp } };
 }

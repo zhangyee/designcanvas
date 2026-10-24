@@ -3,12 +3,17 @@ import { useHierarchyTree } from './useHierarchyTree.js';
 import { Icon } from '../canvas/Icons.js';
 import type { ArtboardDocumentV1 } from '@designcanvas/core';
 import type { StudioStore, StudioState } from '../state/studio-store.js';
-import { layerCommand, duplicateArtboard } from '../editor/commands.js';
+import { layerCommand, duplicateArtboard, layers } from '../editor/commands.js';
 export function TaskNav({ store, state, children }: { store: StudioStore; state: StudioState; children?: ReactNode }) {
-  const tree = useHierarchyTree();
   const active = state.active;
+  const all = active ? layers(active) : [];
+  const selectionKey = JSON.stringify([active?.id, state.selected.map(id => {
+    const path = [id]; let layer = all.find(item => item.id === id);
+    while (layer?.parentId) { path.push(layer.parentId); layer = all.find(item => item.id === layer!.parentId); }
+    return path;
+  })]);
+  const tree = useHierarchyTree(selectionKey);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const selectionKey = JSON.stringify(state.selected);
   useEffect(() => { if (active) setCollapsed(previous => { const next = new Set(previous); next.delete(active.id); return next; }); }, [active?.id, selectionKey]);
   const variant = state.manifest?.variants.find(item => item.id === state.activeVariantId) ?? state.manifest?.variants.find(item => item.artboards.some(board => board.id === active?.id)) ?? state.manifest?.variants[0];
   const count = state.manifest?.variants.reduce((total, item) => total + item.artboards.length, 0) ?? 0;

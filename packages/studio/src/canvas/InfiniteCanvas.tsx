@@ -13,19 +13,20 @@ import { sectionLayouts } from './sections.js';
 import { useViewport, viewportPreferenceKey } from './useViewport.js';
 export interface InfiniteCanvasProps {
   store: StudioStore; state: StudioState; selectedArtboardId?: string | undefined;
+  onBackgroundDismiss?: (() => void) | undefined;
   onSelectArtboard?: ((id: string) => void) | undefined; onOpenProperties?: (() => void) | undefined;
   onToggleProperties?: (() => void) | undefined; dockOpen?: boolean | undefined; tool?: 'select' | 'hand'; onExport?: ((id: string) => void) | undefined;
   onReviewBrief?: (() => void) | undefined; onFocus?: ((id: string) => void) | undefined;
   onPreview?: ((id: string, mode: 'canvas' | 'fullscreen') => void) | undefined;
 }
-export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtboard, onOpenProperties, onPreview, onReviewBrief, dockOpen = false, tool = 'select', onExport, onFocus, onToggleProperties }: InfiniteCanvasProps) {
+export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtboard, onBackgroundDismiss, onOpenProperties, onPreview, onReviewBrief, dockOpen = false, tool = 'select', onExport, onFocus, onToggleProperties }: InfiniteCanvasProps) {
   const host = useRef<HTMLDivElement>(null); const world = useRef<HTMLDivElement>(null);
   const preferenceKey = state.projectHash && state.manifest ? viewportPreferenceKey(state.projectHash, state.manifest.taskId) : undefined;
   const activeSeen = useRef<string | undefined>(undefined);
   const [explicit, setExplicit] = useState<string>();
   useEffect(() => { if (dockOpen && state.active) setExplicit(state.active.id); }, [dockOpen]);
   useEffect(() => { if (state.active) { if (activeSeen.current && activeSeen.current !== state.active.id) setExplicit(state.active.id); activeSeen.current = state.active.id; } }, [state.active?.id]);
-  const { view, setView, theme, setTheme, restored, pointerHandlers } = useViewport(host, world, preferenceKey, () => { setExplicit(undefined); store.select([]); }, tool === 'hand');
+  const { view, setView, theme, setTheme, restored, pointerHandlers } = useViewport(host, world, preferenceKey, () => { setExplicit(undefined); if (onBackgroundDismiss) onBackgroundDismiss(); else store.select([]); }, tool === 'hand');
   const sections = sectionLayouts(state.manifest, state.artboards, view.zoom);
   const layouts = sections.flatMap(section => section.boards);
   const drag = useArtboardDrag(store, state, layouts, view.zoom);
