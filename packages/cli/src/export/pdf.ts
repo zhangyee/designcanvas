@@ -20,7 +20,10 @@ export function planPdfCapture(logicalSize: Size): { captureScale: PdfScale; vie
   const { width, height } = logicalSize;
   if (![width, height].every(value => Number.isFinite(value) && value > 0 && Number.isSafeInteger(Math.ceil(value)))) throw new DesignCanvasError('INVALID_DIMENSIONS', 'PDF logical dimensions cannot be represented');
   const pageScale = Math.min(1, 14400 / width, 14400 / height);
-  const pageSize = { width: width * pageScale, height: height * pageScale };
+  // The common proportional scale can round its limiting product one ULP
+  // above 14400 (for example 16653 * (14400 / 16653)). Normalize only that
+  // boundary roundoff; both metadata and serialized PDF retain the hard cap.
+  const pageSize = { width: Math.min(14400, width * pageScale), height: Math.min(14400, height * pageScale) };
   for (const captureScale of [2, 1, 0.5, 0.25] as const) {
     // Orca requires integral viewport dimensions. Reciprocal-scale multiples
     // avoid depending on browser rounding when capturing below 1x.

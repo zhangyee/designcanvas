@@ -133,3 +133,32 @@ it.each([false, true])('reports PDF integrity rollback (unlink blocked: %s) with
   await expect(exportPdf(f.context, { taskId: f.taskId, outputDirectory: f.outputDirectory, scale: 2, artboardIds: [f.boards[0].id, bad, f.boards[1].id] })).rejects.toMatchObject({ code, details: { format: 'pdf', rolledBack: !blockUnlink, affectedDestinations: blockUnlink ? [join(f.outputDirectory, 'export.pdf')] : [], results: [{ ok: false, error: { code } }, { ok: false, error: { code: 'OBJECT_NOT_FOUND' } }, { ok: false, error: { code } }] } });
   expect(await readdir(f.outputDirectory)).toEqual(blockUnlink ? ['export.pdf'] : []);
 });
+
+it.each([
+  [{ width: 16653, height: 100 }, { width: 14400, height: 86.47090614303729 }],
+  [{ width: 100, height: 16653 }, { width: 86.47090614303729, height: 14400 }],
+])('composes the planner page for a roundoff-sensitive logical size %j within the strict PDF cap', async (logicalSize, expectedSize) => {
+  const planned = planPdfCapture(logicalSize);
+  // Pass the planner result to the real composer before checking its geometry:
+  // this regression must exercise the former rejection, not just arithmetic.
+  const doc = await PDFDocument.load(await composePdf([{ png: await image(), logicalSize, pageSize: planned.pageSize }]));
+  const actual = doc.getPage(0).getSize();
+  for (const size of [planned.pageSize, actual]) {
+    expect(size.width).toBeLessThanOrEqual(14400); expect(size.height).toBeLessThanOrEqual(14400);
+    expect(size.width).toBeCloseTo(expectedSize.width, 10); expect(size.height).toBeCloseTo(expectedSize.height, 10);
+    expect(size.width / size.height).toBeCloseTo(logicalSize.width / logicalSize.height, 12);
+  }
+});
+it('retains every successful mixed PDF board when a capped page is sensitive to floating-point roundoff', async () => {
+  const f = await setup();
+  await f.cli(['artboard', 'replace'], { schemaVersion: 1, taskId: f.taskId, baseTaskRevision: 3, artboard: { id: f.boards[0].id, name: 'Wide', semanticSlot: 'desktop', width: 16653, height: 100, html: '<div>Wide</div>' } });
+  const report = await exportPdf(f.context, { taskId: f.taskId, outputDirectory: f.outputDirectory, scale: 1, artboardIds: [f.boards[1].id, f.boards[0].id] });
+  expect(report.results).toMatchObject([{ artboardId: f.boards[1].id, ok: true }, { artboardId: f.boards[0].id, ok: true, captureScale: 2, logicalSize: { width: 16653, height: 100 }, pixelSize: { width: 33306, height: 200 }, pageSize: { width: 14400 } }]);
+  const doc = await PDFDocument.load(await readFile(join(f.outputDirectory, 'export.pdf')));
+  expect(doc.getPageCount()).toBe(2); expect(doc.getPage(0).getSize()).toEqual({ width: 390, height: 844 });
+  const capped = doc.getPage(1).getSize();
+  expect(capped.width).toBe(14400); expect(capped.height).toBeCloseTo(86.47090614303729, 10);
+  expect(capped).toEqual(report.results[1]!.pageSize);
+  expect(capped.width / capped.height).toBeCloseTo(166.53, 12);
+  expect(JSON.parse(await readFile(report.manifest, 'utf8')).results).toEqual(report.results);
+});
