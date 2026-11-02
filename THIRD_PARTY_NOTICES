@@ -1,8 +1,11 @@
 DesignCanvas distributor-compiled third-party notices
 
-These exact npm package versions are incorporated into the Studio bundle.
-The upstream npm archives do not contain standalone LICENSE files. This is
-a distributor-compiled notice, NOT a claimed upstream standalone LICENSE.
+The following distributor-compiled sections cover exact npm package versions
+incorporated into the Studio bundle. The final pdf-lib and pako sections reproduce
+upstream license notices for the CLI PDF composer.
+The Studio packages in those distributor-compiled sections have no standalone
+LICENSE in their upstream npm archives. Those sections are distributor-compiled
+notices, NOT claimed upstream standalone LICENSE files.
 SPDX MIT grants are declared by the pinned package metadata and source banners.
 Copyright lines and embedded helper notices below are copied from the pinned
 npm source files. Source-file hashes are recorded in
@@ -170,3 +173,85 @@ INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
 LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
 OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
+
+
+=======================================================================
+Package: pdf-lib@1.17.1
+SPDX-License-Identifier: MIT
+Evidence: npm:pdf-lib@1.17.1/LICENSE.md
+License SHA-256: f2c9fc00fdb66eb99ac156ba52d734af66d8d309f65753ae809ad34ee2883bcb
+Source SHA-256 (dist/pdf-lib.esm.js): 4bd8dd3155d7b1062a161567bf68168c55283bd5fad6a638b16ae028846b52c5
+
+MIT License
+
+Copyright (c) 2019 Andrew Dillon
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+=======================================================================
+Package: pako@1.0.11 (pdf-lib transitive compression dependency)
+SPDX-License-Identifier: (MIT AND Zlib)
+Evidence: npm:pako@1.0.11/LICENSE and lib/zlib/deflate.js
+License SHA-256: a04665b3b2de56c66730c1f720f528175739e4104f79073614aa611da1e85539
+Bundle SHA-256 (dist/pako.js): f407f7f15b7a0fc3af813a8cc526869e088c70801cadc31132a195fcb6f7b133
+Source SHA-256 (lib/zlib/deflate.js): 4b9b71ae7f42e506fe1fb134f1c21b944ef2b7ef79667ba1fe59eb963c353d22
+
+(The MIT License)
+
+Copyright (C) 2014-2017 by Vitaly Puzrin and Andrei Tuputcyn
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+Embedded Zlib notice (unmodified upstream source):
+
+(C) 1995-2013 Jean-loup Gailly and Mark Adler
+(C) 2014-2017 Vitaly Puzrin and Andrey Tupitsin
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+  claim that you wrote the original software. If you use this software
+  in a product, an acknowledgment in the product documentation would be
+  appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+  misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.

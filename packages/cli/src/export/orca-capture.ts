@@ -29,9 +29,10 @@ export async function closeExportTab(pageId: string, worktree: string): Promise<
   const selector = await selectLocalWorktree(worktree);
   await orcaJson('tab close', ['--page', pageId, '--worktree', selector]);
 }
-export async function captureArtboard(input: { pageUrl: string; width: number; height: number; scale: 1 | 2 | 3; pageId: string; worktree: string }): Promise<Buffer> {
+export type CaptureScale = 1 | 2 | 3 | 0.5 | 0.25;
+export async function captureArtboard(input: { pageUrl: string; width: number; height: number; scale: CaptureScale; pageId: string; worktree: string }): Promise<Buffer> {
   const { width, height, scale } = input;
-  if (![width, height].every(value => Number.isSafeInteger(value) && value > 0) || ![1, 2, 3].includes(scale)) throw new DesignCanvasError('INVALID_DIMENSIONS', 'PNG dimensions must be positive integers');
+  if (![width, height, width * scale, height * scale].every(value => Number.isSafeInteger(value) && value > 0) || ![1, 2, 3, 0.5, 0.25].includes(scale)) throw new DesignCanvasError('INVALID_DIMENSIONS', 'Capture dimensions must produce positive integral pixels');
   if (width * height * scale * scale > 64_000_000) throw new DesignCanvasError('EXPORT_TOO_LARGE', 'Capture exceeds the 64 million pixel budget');
   const selector = await selectLocalWorktree(input.worktree);
   const page = ['--page', input.pageId, '--worktree', selector];

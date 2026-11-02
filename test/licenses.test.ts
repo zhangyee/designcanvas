@@ -23,7 +23,7 @@ it('audits the installed lockfile/workspace runtime closure deterministically wi
     expect(JSON.parse(first.stdout)).toMatchObject({ schemaVersion: 1, ok: true, packages: expect.arrayContaining([expect.objectContaining({ name: 'example', version: '1.0.0', license: 'MIT' })]) });
   } finally { await rm(root, { recursive: true, force: true }); }
 });
-it.each([null, 'UNKNOWN', 'GPL-2.0-only', 'MIT OR LicenseRef-proprietary', { type: 'MIT' }])('fails closed on missing, unknown or GPL-incompatible metadata: %j', async license => {
+it.each([null, 'UNKNOWN', 'GPL-2.0-only', 'MIT OR LicenseRef-proprietary', 'MIT WITH Classpath-exception-2.0', { type: 'MIT' }])('fails closed on missing, unknown or GPL-incompatible metadata: %j', async license => {
   const root = await licenseFixture(license); try { const result = scan(root); expect(result.status, result.stdout + result.stderr).toBe(1); expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: 'LICENSE_AUDIT_FAILED' } }); } finally { await rm(root, { recursive: true, force: true }); }
 });
 it('rejects installed dependency drift from the exact lockfile', async () => {
@@ -69,4 +69,9 @@ it.each(['source', 'notice', 'version'] as const)('rejects drift in pinned bundl
 it('accounts for the packaged native exporter and managed skill as redistributed GPL workspaces', () => {
   const report = auditRuntime();
   expect(report.packages).toEqual(expect.arrayContaining(['@designcanvas/native-exporter', '@designcanvas/skill'].map(name => expect.objectContaining({ name, license: 'GPL-3.0-only', redistributed: true }))));
+});
+it('accepts the pinned PDF compression dependency MIT and Zlib expression', async () => {
+  const root = await licenseFixture('(MIT AND Zlib)');
+  try { const result = scan(root); expect(result.status, result.stdout + result.stderr).toBe(0); expect(JSON.parse(result.stdout).packages).toEqual(expect.arrayContaining([expect.objectContaining({ license: '(MIT AND Zlib)' })])); }
+  finally { await rm(root, { recursive: true, force: true }); }
 });

@@ -7,6 +7,7 @@ import type { ArtboardDocumentV1, ProjectContext } from '@designcanvas/core';
 export interface ItemResult {
   artboardId: string; taskRevision: number; artboardRevision: number | null; destination: string;
   logicalSize: { width: number; height: number } | null; pixelSize: { width: number; height: number } | null;
+  captureScale?: 2 | 1 | 0.5 | 0.25; pageSize?: { width: number; height: number };
   ok: boolean; error?: { code: string; message: string };
 }
 export interface ExportInput { taskId: string; artboardIds?: string[] | undefined; outputDirectory: string; scale: 1 | 2 | 3 }

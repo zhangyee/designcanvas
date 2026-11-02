@@ -19,7 +19,7 @@ function decodeStat(encoded: string): Info {
   return { identity: `${bytes.readUInt32LE(0)}:${bytes.readBigUInt64LE(8)}`, mode: bytes.readUInt16LE(4), uid: bytes.readUInt32LE(16), size: Number(size) };
 }
 class DescriptorFilesystem {
-  constructor(readonly bridge: Bridge) {}
+  constructor(readonly bridge: Bridge, readonly maximumFileBytes = 256 * 1024 * 1024) {}
   async stat(fd: number) { return decodeStat(await this.bridge.request<string>({ op: 'stat', fd })); }
   async statAt(fd: number, name: string) { childName(name); return decodeStat(await this.bridge.request<string>({ op: 'statat', fd, name })); }
   async matches(fd: number, name: string, identity: string): Promise<boolean> { try { return (await this.statAt(fd, name)).identity === identity; } catch (error) { if (error instanceof BridgeError && error.errno === 2) return false; throw error; } }
@@ -74,7 +74,7 @@ class DescriptorFilesystem {
     return records;
   }
   async digest(fd: number): Promise<string> {
-    const info = await this.private(fd, false); if (info.size > 256 * 1024 * 1024) throw changed();
+    const info = await this.private(fd, false); if (info.size > this.maximumFileBytes) throw changed();
     const hash = createHash('sha256'); let offset = 0;
     while (offset < info.size) {
       const data = await this.bridge.request<string>({ op: 'read', fd, offset, size: Math.min(65536, info.size - offset) });
@@ -139,7 +139,7 @@ class Publisher {
     } finally { this.pending.delete(item); }
   }
   async prepare(name: string, bytes: Buffer): Promise<{ commit(): Promise<void> }> {
-    childName(name); if (bytes.length > 256 * 1024 * 1024) throw failure('EXPORT_TOO_LARGE', 'Export source exceeds its bounded byte budget');
+    childName(name); if (bytes.length > this.fs.maximumFileBytes) throw failure('EXPORT_TOO_LARGE', 'Export source exceeds its bounded byte budget');
     await this.check(); const stageName = `.export-${randomUUID()}`;
     let createdIdentity: string | undefined; let stage: Directory | undefined; let source: { fd: number; name: string } | undefined; let item: Pending | undefined;
     try {
@@ -188,6 +188,8 @@ class Publisher {
     finally { try { await this.cleanup(item); } catch (error) { if (!primary) throw await this.rollback(error); } }
   }
   async publish(name: string, bytes: Buffer): Promise<void> { await (await this.prepare(name, bytes)).commit(); }
+  /** Abort an artifact batch through the same retained identities as security failures. */
+  async abort(error: DesignCanvasError): Promise<DesignCanvasError> { return this.rollback(error); }
   private async verify(item: Publication): Promise<void> {
     if (!await this.fs.matches(this.directory.fd, item.name, item.identity)) throw changed();
     const current = await this.fs.open(this.directory.fd, item.name);
@@ -201,8 +203,9 @@ class Publisher {
     finally { await this.fs.bridge.close(); }
   }
 }
-export async function openPublisher(input: { canonicalRoot: string; outputDirectory: string }): Promise<Publisher> {
-  const bridge = filesystemBridge(); const fs = new DescriptorFilesystem(bridge);
+export async function openPublisher(input: { canonicalRoot: string; outputDirectory: string; maximumFileBytes?: number }): Promise<Publisher> {
+  if (input.maximumFileBytes !== undefined && (!Number.isSafeInteger(input.maximumFileBytes) || input.maximumFileBytes < 1)) throw failure('INVALID_INPUT', 'Invalid export byte policy');
+  const bridge = filesystemBridge(); const fs = new DescriptorFilesystem(bridge, input.maximumFileBytes);
   try {
     // Verify the audited stat layout against Node before accepting any mutation.
     const root = await bridge.request<number>({ op: 'root' }); const actual = await fs.stat(root); const expected = await lstat('/', { bigint: true });

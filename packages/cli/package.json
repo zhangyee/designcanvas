@@ -10,5 +10,6 @@
   "os": ["darwin"],
   "cpu": ["arm64", "x64"],
   "publishConfig": { "access": "public", "provenance": true },
-  "scripts": { "build": "node build.mjs && npm rebuild --workspace designcanvas-cli --ignore-scripts --offline" }
+  "scripts": { "build": "node build.mjs && npm rebuild --workspace designcanvas-cli --ignore-scripts --offline" },
+  "dependencies": { "pdf-lib": "1.17.1" }
 }

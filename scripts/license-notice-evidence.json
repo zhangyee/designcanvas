@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "notice": "THIRD_PARTY_NOTICES",
-  "noticeSha256": "174e38215e7ff0f5c43ea192e83ea9d9a78be4d6131bdb78b6fab0e6d9306737",
+  "noticeSha256": "32863a6b2d913e05f8cb754412a4674003d509ef93935e3a22343a2a956a4b10",
   "packages": [
     {
       "name": "croact",
@@ -47,6 +47,26 @@
       "evidence": {
         "file": "dist/keycon.esm.js",
         "sha256": "8595e2404ce92cc76a4862ec7ea4bfec31c65384fe71b20e910da8105e7207e1"
+      }
+    },
+    {
+      "name": "pdf-lib",
+      "version": "1.17.1",
+      "license": "MIT",
+      "additionalLicenses": [],
+      "evidence": {
+        "file": "dist/pdf-lib.esm.js",
+        "sha256": "4bd8dd3155d7b1062a161567bf68168c55283bd5fad6a638b16ae028846b52c5"
+      }
+    },
+    {
+      "name": "pako",
+      "version": "1.0.11",
+      "license": "(MIT AND Zlib)",
+      "additionalLicenses": [],
+      "evidence": {
+        "file": "dist/pako.js",
+        "sha256": "f407f7f15b7a0fc3af813a8cc526869e088c70801cadc31132a195fcb6f7b133"
       }
     }
   ]

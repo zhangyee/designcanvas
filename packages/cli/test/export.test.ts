@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { existsSync } from 'node:fs';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { exportFixture } from './fixtures/export-artboards.js';
 import { openProject } from '@designcanvas/core';
 import { startServer, stopServer } from '../../server/src/index.js';
@@ -150,12 +150,15 @@ it('keeps helper stdout JSON across malformed requests and blocks real remote im
 
 it('exports PDF through the online command route with a clean CLI envelope', async () => {
   const f = await exportFixture(); const project = openProject(f.project, { runtimeRoot: f.runtime });
-  await startServer(project);
+  // The online command executes in this server process, not the CLI child
+  // whose environment is already set by exportFixture.
+  vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs')); vi.stubEnv('FAKE_ORCA_PROJECT', f.project); vi.stubEnv('FAKE_ORCA_LOG', join(f.root, 'server-orca')); vi.stubEnv('FAKE_ORCA_MODE', 'export');
   try {
+    await startServer(project);
     const outputDirectory = join(f.root, 'online-pdf');
     const result = await f.cli(['export', 'pdf'], { schemaVersion: 1, taskId: f.taskId, outputDirectory });
     expect(result.envelope, result.stdout).toMatchObject({ ok: true, data: { format: 'pdf', scale: 2, results: [{ ok: true, pixelSize: { width: 1600, height: 1200 } }, { ok: true, pixelSize: { width: 780, height: 1688 } }] } });
     expect((await readFile(join(outputDirectory, 'export.pdf'))).subarray(0, 5).toString()).toBe('%PDF-');
     expect(result.stdout.trim().split('\n')).toHaveLength(1);
-  } finally { await stopServer(project); }
+  } finally { try { await stopServer(project); } finally { vi.unstubAllEnvs(); } }
 }, 30000);

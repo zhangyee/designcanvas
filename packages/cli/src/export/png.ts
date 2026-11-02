@@ -10,7 +10,7 @@ import { createExportStaging, sweepExportStaging } from './staging-area.js';
 import { openPublisher } from './secure-publisher.js';
 
 export interface ExportReport {
-  schemaVersion: 1; taskId: string; taskRevision: number; format: 'png'; scale: 1 | 2 | 3;
+  schemaVersion: 1; taskId: string; taskRevision: number; format: 'png' | 'pdf'; scale: 1 | 2 | 3;
   results: ItemResult[]; manifest: string; rolledBack: boolean; manifestError?: { code: string; message: string };
 }
 function captureFailure(error: unknown) { return error instanceof DesignCanvasError ? { code: error.code, message: error.message } : { code: 'EXPORT_FAILED', message: 'Artboard export failed' }; }
