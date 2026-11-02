@@ -1,13 +1,15 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import { interceptPublisherBridge } from './fixtures/publisher-bridge.js';
+import { BridgeError } from '../src/export/filesystem-bridge.js';
 import { openPublisher } from '../src/export/secure-publisher.js';
 
 const roots: string[] = []; const publishers: Awaited<ReturnType<typeof openPublisher>>[] = [];
-afterEach(async () => { await Promise.all(publishers.splice(0).map(publisher => publisher.close())); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
+afterEach(async () => { await Promise.all(publishers.splice(0).map(publisher => publisher.close())); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); vi.restoreAllMocks(); });
 async function fixture() {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'designcanvas-publisher-'))); roots.push(root);
   const canonicalRoot = join(root, '.designcanvas'); await mkdir(canonicalRoot, { mode: 0o700 });
@@ -92,4 +94,124 @@ it('preserves honest uncertainty when the handle owner dies before a prepared co
   const before = await children(); const output = await publisher(f); const pending = await output.prepare('board.png', Buffer.from('private pending'));
   const owned = (await children()).filter(pid => !before.includes(pid)); expect(owned).toHaveLength(1); process.kill(owned[0]!, 'SIGKILL');
   await expect(pending.commit()).rejects.toMatchObject({ code: 'ROLLBACK_FAILED', details: { rolledBack: false } });
+});
+
+it.each(['removed', 'symlink', 'inaccessible'] as const)('aborts a batch when its identified stage becomes %s before acquisition', async change => {
+  const f = await fixture(); let armed = false; let capturedName: string | undefined; let actualOpenFailure = false;
+  await writeFile(join(f.canonicalRoot, 'keep'), 'canonical data', { mode: 0o600 });
+  interceptPublisherBridge(async (operation, forward) => {
+    if (armed && operation.op === 'statat' && String(operation.name).startsWith('.export-')) {
+      const result = await forward(); armed = false; capturedName = String(operation.name);
+      const path = join(f.outputDirectory, capturedName);
+      if (change === 'inaccessible') await chmod(path, 0o000);
+      else { await rm(path, { recursive: true }); if (change === 'symlink') await symlink(f.canonicalRoot, path); }
+      return result;
+    }
+    try { return await forward(); }
+    catch (error) { if (operation.op === 'open' && operation.name === capturedName && error instanceof BridgeError) actualOpenFailure = true; throw error; }
+  });
+  const output = await publisher(f); await output.publish('earlier.png', Buffer.from('earlier')); armed = true;
+  await expect(output.prepare('later.png', Buffer.from('later'))).rejects.toMatchObject({ code: 'UNSAFE_PATH', details: { aborted: true, rolledBack: true, affectedDestinations: [] } });
+  expect(actualOpenFailure).toBe(true); expect(capturedName).toBeDefined();
+  await expect(lstat(join(f.outputDirectory, 'earlier.png'))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await readdir(f.outputDirectory)).toEqual(change === 'symlink' ? [capturedName] : []);
+  if (change === 'symlink') expect((await lstat(join(f.outputDirectory, capturedName!))).isSymbolicLink()).toBe(true);
+  expect(await readFile(join(f.canonicalRoot, 'keep'), 'utf8')).toBe('canonical data');
+  await expect(output.publish('never.png', Buffer.from('never'))).rejects.toMatchObject({ details: { aborted: true } });
+});
+it('reports retained-stage uncertainty when acquisition failure also prevents identity-safe cleanup', async () => {
+  const f = await fixture(); let armed = false; let capturedName: string | undefined;
+  interceptPublisherBridge(async (operation, forward) => {
+    const result = await forward();
+    if (armed && operation.op === 'statat' && String(operation.name).startsWith('.export-')) {
+      armed = false; capturedName = String(operation.name); await chmod(f.outputDirectory, 0o000);
+    }
+    return result;
+  });
+  const output = await publisher(f); await output.publish('earlier.png', Buffer.from('earlier')); armed = true;
+  try {
+    await expect(output.prepare('later.png', Buffer.from('later'))).rejects.toMatchObject({ code: 'ROLLBACK_FAILED', details: { aborted: true, rolledBack: false, affectedDestinations: expect.arrayContaining([join(f.outputDirectory, 'earlier.png')]) } });
+  } finally { await chmod(f.outputDirectory, 0o700); }
+  expect(capturedName).toBeDefined();
+  await expect(output.finish()).rejects.toMatchObject({ code: 'ROLLBACK_FAILED', details: { affectedDestinations: expect.arrayContaining([join(f.outputDirectory, capturedName!)]) } });
+  expect(await readFile(join(f.outputDirectory, 'earlier.png'), 'utf8')).toBe('earlier');
+  expect((await lstat(join(f.outputDirectory, capturedName!))).isDirectory()).toBe(true);
+});
+
+it.each(['prepare', 'commit', 'finish'] as const)('rechecks a late output mutation ACL at %s and rolls back the batch', async boundary => {
+  const f = await fixture(); const output = await publisher(f); const exec = promisify(execFile);
+  await output.publish('earlier.png', Buffer.from('earlier'));
+  const pending = boundary === 'commit' ? await output.prepare('later.png', Buffer.from('later')) : undefined;
+  const before = await lstat(f.outputDirectory); await exec('/bin/chmod', ['+a', 'everyone allow write,delete_child', f.outputDirectory]);
+  expect((await lstat(f.outputDirectory)).mode & 0o777).toBe(before.mode & 0o777);
+  const operation = boundary === 'prepare' ? output.prepare('later.png', Buffer.from('later')) : boundary === 'commit' ? pending!.commit() : output.finish();
+  await expect(operation).rejects.toMatchObject({ code: 'UNSAFE_PATH', details: { aborted: true, rolledBack: true, affectedDestinations: [] } });
+  expect(await readdir(f.outputDirectory)).toEqual([]);
+  await exec('/bin/chmod', ['-N', f.outputDirectory]);
+  await expect(output.publish('after-repair.png', Buffer.from('never'))).rejects.toMatchObject({ details: { aborted: true } });
+});
+it.each(['staging', 'source', 'published'] as const)('rejects a mutation ACL added to the held %s inode', async target => {
+  const f = await fixture(); const output = await publisher(f); const exec = promisify(execFile);
+  await output.publish('earlier.png', Buffer.from('earlier')); const pending = await output.prepare('later.png', Buffer.from('later'));
+  const stage = join(f.outputDirectory, (await readdir(f.outputDirectory)).find(name => name.startsWith('.export-'))!);
+  const source = join(stage, (await readdir(stage))[0]!);
+  if (target === 'published') await pending.commit();
+  const path = target === 'staging' ? stage : target === 'source' ? source : join(f.outputDirectory, 'later.png');
+  const before = await lstat(path); await exec('/bin/chmod', ['+a', 'everyone allow write', path]); const after = await lstat(path);
+  expect({ ino: after.ino, mode: after.mode }).toEqual({ ino: before.ino, mode: before.mode });
+  await expect(target === 'published' ? output.finish() : pending.commit()).rejects.toMatchObject({ code: 'UNSAFE_PATH', details: { aborted: true, rolledBack: true, affectedDestinations: [] } });
+  expect(await readdir(f.outputDirectory)).toEqual([]);
+});
+it('accepts deny and trusted-user ACLs while clearing inherited ACLs on new private objects', async () => {
+  const f = await fixture(); const exec = promisify(execFile); const parent = join(f.root, 'trusted-acl'); await mkdir(parent, { mode: 0o700 });
+  const entries = ['everyone deny delete', 'everyone allow read,execute,file_inherit,directory_inherit', `user:${userInfo().username} allow write,append,delete,file_inherit,directory_inherit`, 'user:root allow write,file_inherit,directory_inherit'];
+  try {
+    for (const entry of entries) await exec('/bin/chmod', ['+a', entry, parent]);
+    const outputDirectory = join(parent, 'output'); const output = await publisher({ ...f, outputDirectory });
+    expect((await exec('/bin/ls', ['-lnde', outputDirectory])).stdout).not.toMatch(/^\s*\d+: /m);
+    await exec('/bin/chmod', ['+a', 'everyone allow read,execute,file_inherit,directory_inherit', outputDirectory]);
+    const pending = await output.prepare('board.png', Buffer.from('trusted'));
+    const stage = join(outputDirectory, (await readdir(outputDirectory)).find(name => name.startsWith('.export-'))!); const source = join(stage, (await readdir(stage))[0]!);
+    for (const path of [stage, source]) expect((await exec('/bin/ls', ['-lnde', path])).stdout).not.toMatch(/^\s*\d+: /m);
+    await pending.commit(); await output.finish();
+    expect(await readFile(join(outputDirectory, 'board.png'), 'utf8')).toBe('trusted');
+    expect((await exec('/bin/ls', ['-lne', join(outputDirectory, 'board.png')])).stdout).not.toMatch(/^\s*\d+: /m);
+    expect((await exec('/bin/ls', ['-lnde', parent])).stdout).toContain('deny delete');
+  } finally { await exec('/bin/chmod', ['-N', parent]); }
+});
+it('rejects a replaced source inode before publishing attacker bytes', async () => {
+  const f = await fixture(); const output = await publisher(f); await writeFile(join(f.canonicalRoot, 'keep'), 'canonical', { mode: 0o600 });
+  await output.publish('earlier.png', Buffer.from('earlier')); const pending = await output.prepare('later.png', Buffer.from('trusted'));
+  const stage = join(f.outputDirectory, (await readdir(f.outputDirectory)).find(name => name.startsWith('.export-'))!); const source = join(stage, (await readdir(stage))[0]!); const original = await lstat(source);
+  await unlink(source); await writeFile(source, 'attacker', { mode: 0o600 }); expect((await lstat(source)).ino).not.toBe(original.ino);
+  await expect(pending.commit()).rejects.toMatchObject({ code: 'OUTPUT_SOURCE_CHANGED', details: { aborted: true, rolledBack: true } });
+  expect(await readdir(f.outputDirectory)).toEqual([]); expect(await readFile(join(f.canonicalRoot, 'keep'), 'utf8')).toBe('canonical');
+});
+it('rolls back only owned files after the held output moves into canonical storage', async () => {
+  const f = await fixture(); const output = await publisher(f); await writeFile(join(f.canonicalRoot, 'keep'), 'canonical', { mode: 0o600 });
+  await output.publish('earlier.png', Buffer.from('earlier')); await writeFile(join(f.outputDirectory, 'user.txt'), 'user file');
+  const pending = await output.prepare('later.png', Buffer.from('later')); const moved = join(f.canonicalRoot, 'moved'); await rename(f.outputDirectory, moved);
+  await expect(pending.commit()).rejects.toMatchObject({ code: 'OUTPUT_DIRECTORY_MOVED', details: { aborted: true, rolledBack: true, affectedDestinations: [] } });
+  expect(await readdir(moved)).toEqual(['user.txt']); expect(await readFile(join(moved, 'user.txt'), 'utf8')).toBe('user file'); expect(await readFile(join(f.canonicalRoot, 'keep'), 'utf8')).toBe('canonical');
+  await expect(output.publish('never.png', Buffer.from('never'))).rejects.toMatchObject({ details: { aborted: true } });
+});
+it.each([false, true])('accounts for directory fsync failure after publication and successful rollback unlinks (rollback sync also fails: %s)', async failRollbackSync => {
+  const f = await fixture(); let outputFd: unknown; let armed = false; let failures = 0; const unlinked: string[] = [];
+  interceptPublisherBridge(async (operation, forward) => {
+    // Only this explicit durability-failure boundary is not forwarded. Link,
+    // identity/hash checks, rollback unlinks and the other syncs are real JXA I/O.
+    if (armed && operation.op === 'sync' && operation.fd === outputFd && (failRollbackSync || failures === 0)) { failures++; throw new BridgeError(5); }
+    const result = await forward();
+    if (operation.op === 'link') outputFd = operation.destinationFd;
+    if (operation.op === 'unlink' && operation.fd === outputFd && ['earlier.png', 'later.png'].includes(String(operation.name))) unlinked.push(String(operation.name));
+    return result;
+  });
+  const output = await publisher(f); await output.publish('earlier.png', Buffer.from('earlier')); armed = true;
+  await expect(output.publish('later.png', Buffer.from('later'))).rejects.toMatchObject({
+    ...(failRollbackSync ? { code: 'ROLLBACK_FAILED' } : {}),
+    details: { aborted: true, rolledBack: !failRollbackSync, affectedDestinations: failRollbackSync ? [join(f.outputDirectory, 'earlier.png'), join(f.outputDirectory, 'later.png')] : [] },
+  });
+  expect(failures).toBe(failRollbackSync ? 2 : 1); expect(unlinked).toEqual(['earlier.png', 'later.png']);
+  expect(await readdir(f.outputDirectory)).toEqual([]);
+  if (failRollbackSync) await expect(output.finish()).rejects.toMatchObject({ code: 'ROLLBACK_FAILED', details: { rolledBack: false, affectedDestinations: [join(f.outputDirectory, 'earlier.png'), join(f.outputDirectory, 'later.png')] } });
 });

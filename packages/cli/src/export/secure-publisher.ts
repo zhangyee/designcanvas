@@ -111,6 +111,15 @@ class Publisher {
     this.terminal = new DesignCanvasError(incomplete ? 'ROLLBACK_FAILED' : original.code, incomplete ? 'Export aborted; output cleanup could not be fully verified' : original.message, { details: { aborted: true, rolledBack: !incomplete, affectedDestinations: [...affected].sort() } });
     return this.terminal;
   }
+  private async retainedStageFailure(name: string, cause: unknown): Promise<DesignCanvasError> {
+    const aborted = await this.rollback(cause);
+    const outcome = aborted.details as { affectedDestinations: string[] };
+    let path = this.path; try { path = await this.fs.path(this.directory.fd); } catch { /* Report the last known location as uncertain. */ }
+    this.terminal = new DesignCanvasError('ROLLBACK_FAILED', 'Export aborted; private staging cleanup could not be verified', { details: {
+      aborted: true, rolledBack: false, affectedDestinations: [...new Set([...outcome.affectedDestinations, join(path, name)])].sort(),
+    } });
+    return this.terminal;
+  }
   private async guarding<T>(operation: () => Promise<T>): Promise<T> {
     if (this.terminal) throw this.terminal;
     try { return await operation(); } catch (error) { throw await this.rollback(error); }
@@ -132,11 +141,11 @@ class Publisher {
   async prepare(name: string, bytes: Buffer): Promise<{ commit(): Promise<void> }> {
     childName(name); if (bytes.length > 256 * 1024 * 1024) throw failure('EXPORT_TOO_LARGE', 'Export source exceeds its bounded byte budget');
     await this.check(); const stageName = `.export-${randomUUID()}`;
-    let stage: Directory | undefined; let source: { fd: number; name: string } | undefined; let item: Pending | undefined;
+    let createdIdentity: string | undefined; let stage: Directory | undefined; let source: { fd: number; name: string } | undefined; let item: Pending | undefined;
     try {
       await this.fs.bridge.request({ op: 'mkdir', fd: this.directory.fd, name: stageName });
-      const identity = await this.guarding(async () => (await this.fs.statAt(this.directory.fd, stageName)).identity);
-      const fd = await this.fs.open(this.directory.fd, stageName, true);
+      const identity = createdIdentity = await this.guarding(async () => (await this.fs.statAt(this.directory.fd, stageName)).identity);
+      const fd = await this.guarding(() => this.fs.open(this.directory.fd, stageName, true));
       stage = { fd, identity, path: join(this.path, stageName) };
       await this.guarding(async () => { if ((await this.fs.stat(fd)).identity !== identity) throw changed(); await this.fs.acl(fd, true); await this.fs.private(fd, true); });
       source = await this.fs.bridge.request<{ fd: number; name: string }>({ op: 'temporary', fd });
@@ -148,8 +157,15 @@ class Publisher {
       const prepared = item;
       return { commit: () => this.commit(prepared) };
     } catch (error) {
-      if (item) { try { await this.cleanup(item); } catch { /* The integrity error/bridge loss below retains uncertainty. */ } }
-      else if (stage) { try { if (source) await this.fs.bridge.request({ op: 'unlink', fd: stage.fd, name: source.name }); if (await this.fs.matches(this.directory.fd, stageName, stage.identity)) await this.fs.bridge.request({ op: 'unlink', fd: this.directory.fd, name: stageName, directory: true }); } catch { /* Fail closed below. */ } }
+      // The recorded name/identity outlives a failed open. Never remove a
+      // replacement, and never downgrade an unverified cleanup to ordinary I/O.
+      try {
+        if (item) await this.cleanup(item);
+        else if (createdIdentity) {
+          if (stage && source) await this.fs.bridge.request({ op: 'unlink', fd: stage.fd, name: source.name });
+          if (await this.fs.matches(this.directory.fd, stageName, createdIdentity)) await this.fs.bridge.request({ op: 'unlink', fd: this.directory.fd, name: stageName, directory: true });
+        }
+      } catch { throw await this.retainedStageFailure(stageName, error); }
       if (error instanceof DesignCanvasError && error.code === 'FILESYSTEM_BRIDGE_LOST') throw await this.rollback(error);
       throw error instanceof DesignCanvasError ? error : failure('WRITE_FAILED', 'Could not prepare a private export file');
     }
