@@ -48,7 +48,7 @@ test('Studio exports selected artboards as PDF and uses the frozen 2x PDF rule',
   await design.open(); await (await taskAction(page, 'Export')).click(); const output = join(design.project.root, 'ui-pdf');
   await expect(page.getByRole('button', { name: 'Export artboards', exact: true })).toBeVisible({ timeout: 1500 });
   await page.getByLabel('Export format', { exact: true }).selectOption('pdf'); await expect(page.getByLabel('PNG scale', { exact: true })).toHaveCount(0);
-  await page.getByLabel('Export scope', { exact: true }).selectOption('selected'); await page.getByLabel('Export Second', { exact: true }).check();
+  await page.getByLabel('Export scope', { exact: true }).selectOption('selected'); await page.getByRole('checkbox', { name: 'Export Second', exact: true }).check();
   await page.getByLabel('Export destination', { exact: true }).fill(output); await page.getByRole('button', { name: 'Export artboards', exact: true }).click();
   await expect(page.getByRole('status', { name: 'Export progress' })).toHaveText(/1 of 1.*exported/i, { timeout: 20000 });
   expect((await readFile(join(output, 'export.pdf'))).subarray(0, 5).toString()).toBe('%PDF-');
