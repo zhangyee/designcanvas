@@ -20,24 +20,26 @@ export function resolveOrcaCommand(env: NodeJS.ProcessEnv = process.env, platfor
 }
 // Never attach subprocess output/errors to an exception: navigation can echo the
 // one-time URL on either stream, including in JSON error messages.
-async function run(command: string, args: string[], timeoutMs = 10_000): Promise<{ stdout: string; code: number | null }> {
+async function run(command: string, args: string[], timeoutMs = 10_000, maximumBytes = 1024 * 1024): Promise<{ stdout: string; code: number | null }> {
   return new Promise((resolve, reject) => {
     const child = spawn(resolveOrcaCommand(), [...command.split(' '), ...args], { shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = ''; let size = 0; let finished = false;
     const fail = (error: OrcaHostError) => { if (finished) return; finished = true; clearTimeout(timer); child.kill(); reject(error); };
     const timer = setTimeout(() => fail(new OrcaHostError('OPEN_TIMEOUT')), Math.max(1, timeoutMs));
-    child.stdout.on('data', (chunk: Buffer) => { size += chunk.length; if (size > 1024 * 1024) fail(new OrcaHostError('OPEN_FAILED')); else stdout += chunk.toString(); });
+    child.stdout.on('data', (chunk: Buffer) => { size += chunk.length; if (size > maximumBytes) fail(new OrcaHostError('OPEN_FAILED')); else stdout += chunk.toString(); });
     child.stderr.resume();
     child.once('error', error => fail(new OrcaHostError('code' in error && error.code === 'ENOENT' ? 'ORCA_UNAVAILABLE' : 'OPEN_FAILED')));
     child.once('close', code => { if (finished) return; finished = true; clearTimeout(timer); resolve({ stdout, code }); });
   });
 }
-export async function orcaJson<T>(command: string, args: string[], options: { timeoutMs?: number } = {}): Promise<T> {
-  const { stdout, code } = await run(command, [...args, '--json'], options.timeoutMs);
+export async function orcaJson<T>(command: string, args: string[], options: { timeoutMs?: number; maximumBytes?: number } = {}): Promise<T> {
+  if (options.maximumBytes !== undefined && (!Number.isSafeInteger(options.maximumBytes) || options.maximumBytes < 1 || options.maximumBytes > 256 * 1024 * 1024)) throw new OrcaHostError('OPEN_FAILED');
+  const { stdout, code } = await run(command, [...args, '--json'], options.timeoutMs, options.maximumBytes);
   let envelope: { ok?: unknown; result?: T; error?: { code?: unknown } };
   try { envelope = JSON.parse(stdout) as typeof envelope; } catch { throw new OrcaHostError('OPEN_FAILED'); }
   if (!envelope || typeof envelope !== 'object') throw new OrcaHostError('OPEN_FAILED');
   if (code !== 0 || envelope.ok !== true || !Object.hasOwn(envelope, 'result')) {
+    if (envelope.error?.code === 'browser_timeout') throw new OrcaHostError('OPEN_TIMEOUT');
     if (['browser_host_unavailable', 'runtime_unavailable', 'orca_runtime_unavailable'].includes(String(envelope.error?.code))) throw new OrcaHostError('ORCA_RUNTIME_UNAVAILABLE');
     throw new OrcaHostError('OPEN_FAILED');
   }
@@ -135,4 +137,11 @@ export async function closeOrcaTabs(projectRoot: string, sessions: OpenSession[]
     catch (error) { failure ??= error; }
   }
   if (failure) throw failure;
+}
+
+export async function checkOrcaCapture(): Promise<void> {
+  for (const [command, flags] of [['viewport', ['--page', '--width', '--height', '--scale']], ['wait', ['--page', '--fn']], ['full-screenshot', ['--page', '--format']]] as const) {
+    const help = await run(command, ['--help']);
+    if (help.code !== 0 || flags.some(flag => !new RegExp('(?:^|\\s)' + flag + '(?:\\s|[=<])').test(help.stdout))) throw new OrcaHostError('ORCA_UNSUPPORTED_VERSION');
+  }
 }

@@ -1,7 +1,7 @@
 import { test as base, expect, type Page } from '@playwright/test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import * as core from '../../core/src/index.js';
 import { startServer, stopServer, runtimeToken } from '../../server/src/runtime.js';
 import { board, ids } from '../test/editing-fixture.js';
@@ -33,7 +33,14 @@ export const test = base.extend<{ design: { project: core.ProjectContext; taskId
     const project = await core.initializeProject(root, { runtimeRoot: join(root, 'runtime') });
     const task = await core.createTask(project, { name: 'Editing test' }); const artboard = board();
     await core.applyTransaction(project, { schemaVersion: 1, taskId: task.taskId, baseTaskRevision: 0, operations: [{ type: 'brief.set', brief: confirmedBrief }, { type: 'variant.create', variantId: crypto.randomUUID(), artboards: [artboard, { ...board(), name: 'Second' }] }] });
-    const runtime = await startServer(project); const origin = `http://127.0.0.1:${runtime.port}`;
+    // Only the screenshot host is faked; server, canonical data and secure publication remain real.
+    const fake = { ORCA_CLI_COMMAND: resolve('packages/cli/test/fixtures/fake-orca.mjs'), FAKE_ORCA_MODE: 'export', FAKE_ORCA_PROJECT: root, FAKE_ORCA_LOG: join(root, 'orca.log') };
+    const previous = Object.fromEntries(Object.keys(fake).map(key => [key, process.env[key]]));
+    Object.assign(process.env, fake);
+    let runtime: Awaited<ReturnType<typeof startServer>>;
+    const restoreEnv = () => { for (const key of Object.keys(fake)) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; } };
+    try { runtime = await startServer(project); } catch (error) { restoreEnv(); throw error; }
+    const origin = `http://127.0.0.1:${runtime.port}`;
     const open = async ({ properties = true, view = 'editing', layersExpanded = true }: { properties?: boolean; view?: 'initial' | 'editing'; layersExpanded?: boolean } = {}) => {
       const response = await fetch(`${origin}/internal/open`, { method: 'POST', headers: { authorization: `Bearer ${await runtimeToken(project)}`, 'content-type': 'application/json' }, body: JSON.stringify({ taskId: task.taskId }) });
       const result = await response.json() as { url: string };
@@ -66,6 +73,6 @@ export const test = base.extend<{ design: { project: core.ProjectContext; taskId
       }
     };
     try { await use({ project, taskId: task.taskId, artboard, origin, open }); expect(browserErrors).toEqual([]); }
-    finally { await page.close(); await stopServer(project); await rm(root, { recursive: true, force: true }); }
+    finally { try { await page.close(); await stopServer(project); await rm(root, { recursive: true, force: true }); } finally { restoreEnv(); } }
   },
 });

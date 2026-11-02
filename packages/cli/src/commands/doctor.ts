@@ -10,7 +10,8 @@ import type { JsonValue, ProcessIdentity, ProjectContext, TaskManifestV1 } from 
 import { nativeHelper } from '../packaged-assets.js';
 import { CommandInput } from './schema.js';
 import type { Command } from './index.js';
-import { checkOrcaCli, OrcaHostError, selectLocalWorktree } from '../hosts/orca.js';
+import { sweepExportStaging } from '../export/staging-area.js';
+import { checkOrcaCapture, checkOrcaCli, OrcaHostError, selectLocalWorktree } from '../hosts/orca.js';
 import { inspectClaudeSkillLink, validateManagedSkill } from './skill.js';
 
 interface Check { id: string; status: 'pass' | 'warn' | 'fail' | 'skip'; code: string; action: string; readOnly?: boolean; source?: 'packaged' | 'development' }
@@ -36,6 +37,7 @@ async function privateRead(path: string, maximum?: number): Promise<Buffer> {
 
 /** Never pass arbitrary filesystem/schema/network error text to the report. */
 export async function diagnose(project: ProjectContext) {
+  await sweepExportStaging();
   const checks: Check[] = []; const add = (id: string, status: Check['status'], code: string, action: string, extra: Partial<Check> = {}) => checks.push({ id, status, code, action, ...extra });
   let orcaCli = false;
   try { await checkOrcaCli(); orcaCli = true; add('orca-cli', 'pass', 'ORCA_CLI_AVAILABLE', 'No action needed'); }
@@ -44,6 +46,10 @@ export async function diagnose(project: ProjectContext) {
   else {
     try { await selectLocalWorktree(project.root); add('orca-runtime', 'pass', 'ORCA_RUNTIME_AVAILABLE', 'No action needed'); }
     catch { add('orca-runtime', 'fail', 'ORCA_RUNTIME_UNAVAILABLE', 'Start Orca and open this project in a local worktree'); }
+  }
+  if (orcaCli) {
+    try { await checkOrcaCapture(); add('orca-capture', 'pass', 'ORCA_CAPTURE_AVAILABLE', 'No action needed'); }
+    catch { add('orca-capture', 'fail', 'ORCA_UNSUPPORTED_VERSION', 'Update Orca to support page selection, viewport scale and PNG screenshot output'); }
   }
   try { await validateManagedSkill(project.root); add('canonical-skill', 'pass', 'SKILL_MANAGED', 'No action needed'); }
   catch { add('canonical-skill', 'fail', 'SKILL_UNAVAILABLE', 'Install the managed design skill without replacing user files'); }

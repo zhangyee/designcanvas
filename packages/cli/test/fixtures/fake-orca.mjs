@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import { appendFileSync, chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { deflateSync } from 'node:zlib';
+import { runInNewContext } from 'node:vm';
 const args = process.argv.slice(2);
 const log = process.env.FAKE_ORCA_LOG;
 const mode = process.env.FAKE_ORCA_MODE ?? 'create';
 // Navigation credentials belong only to the child process memory/pipe.
-const redactUrl = value => { const url = new URL(value); if (!url.search && !url.hash && !url.username && !url.password) return url.href; url.username = ''; url.password = ''; url.search = '?t=REDACTED'; url.hash = ''; return url.href; };
+const redactUrl = value => { const url = new URL(value); url.pathname = url.pathname.replace(/\/e\/[^/]+\//, '/e/REDACTED/'); if (!url.search && !url.hash && !url.username && !url.password) return url.href; url.username = ''; url.password = ''; url.search = '?t=REDACTED'; url.hash = ''; return url.href; };
 if (log) appendFileSync(log, JSON.stringify(args.map((arg, index) => args[index - 1] === '--url' ? redactUrl(arg) : arg)) + '\n', { mode: 0o600 });
 const flag = name => args[args.indexOf(name) + 1];
 const emit = result => { process.stdout.write(JSON.stringify({ ok: true, result })); };
@@ -15,10 +17,27 @@ let state = {}; try { state = JSON.parse(readFileSync(statePath, 'utf8')); } cat
 const writeState = () => { writeFileSync(statePath, JSON.stringify(state), { mode: 0o600 }); chmodSync(statePath, 0o600); };
 const tabUrl = () => state.pendingOpen ? state.origin + '/open?t=REDACTED' : state.url;
 if (args[0] === '--version') process.stdout.write('1.4.237\n');
-else if (args.includes('--help')) { process.stdout.write(mode === 'unsupported' ? 'Usage: orca command --json' : 'Options: --page <id> --json'); }
+else if (args.includes('--help')) { process.stdout.write(mode === 'unsupported' ? 'Usage: orca command --json' : 'Options: --page <id> --width <n> --height <n> --scale <n> --load <state> --fn <expression> --format <format> --json'); }
 else if (mode === 'dead') fail('browser_host_unavailable');
 else if (mode === 'malformed') process.stdout.write('http://127.0.0.1:5100/open?t=SECRET_FROM_ERROR');
 else if (mode === 'hang') await new Promise(() => setInterval(() => {}, 1000));
+else if (args[0] === 'goto' && (mode.startsWith('export') || new URL(flag('--url')).pathname.startsWith('/e/'))) { state.exportUrl = redactUrl(flag('--url')); writeState(); emit({ url: flag('--url') }); }
+else if ((mode.startsWith('export') || mode === 'create') && args[0] === 'viewport') { state.width = Number(flag('--width')); state.height = Number(flag('--height')); state.scale = Number(flag('--scale')); writeState(); emit({ width: state.width, height: state.height, deviceScaleFactor: state.scale, mobile: false }); }
+else if ((mode.startsWith('export') || mode === 'create') && args[0] === 'wait') {
+  const ready = !args.includes('--fn') || runInNewContext(flag('--fn'), { document: { readyState: 'complete', images: [{ complete: true, naturalWidth: mode === 'export-images-pending' ? 0 : 400 }], fonts: { status: mode === 'export-fonts-pending' ? 'loading' : 'loaded' } } });
+  if (!ready || mode === 'export-timeout' || mode === 'export-retry' && !state.retried) { state.retried = true; writeState(); fail('browser_timeout'); } else emit({ loaded: true }); }
+else if ((mode.startsWith('export') || mode === 'create') && args[0] === 'full-screenshot') {
+  if (mode === 'export-unsupported') emit({ path: '/secret/path' });
+  else {
+    const width = (state.width ?? 400) * (state.scale ?? 1) + (mode === 'export-mismatch' ? 1 : 0); const height = (state.height ?? 300) * (state.scale ?? 1);
+    const crc = bytes => { let n = 0xffffffff; for (const byte of bytes) { n ^= byte; for (let i = 0; i < 8; i++) n = (n >>> 1) ^ ((n & 1) ? 0xedb88320 : 0); } return (n ^ 0xffffffff) >>> 0; };
+    const chunk = (name, body) => { const type = Buffer.from(name); const length = Buffer.alloc(4); length.writeUInt32BE(body.length); const checksum = Buffer.alloc(4); checksum.writeUInt32BE(crc(Buffer.concat([type, body]))); return Buffer.concat([length, type, body, checksum]); };
+    const header = Buffer.alloc(13); header.writeUInt32BE(width); header.writeUInt32BE(height, 4); header[8] = 8; header[9] = 2;
+    const png = Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]), chunk('IHDR', header), chunk('IDAT', deflateSync(Buffer.alloc((width * 3 + 1) * height))), ...(mode === 'export-large' ? [chunk('tEXt', Buffer.alloc(800001, 65))] : []), chunk('IEND', Buffer.alloc(0))]);
+    if (mode === 'export-invalid') png[40] ^= 1;
+    emit({ data: png.toString('base64'), format: 'png' });
+  }
+}
 else if (mode === 'current-fails' && flag('--worktree') === 'current') fail('worktree_not_found');
 else if (mode === 'list-current-fails' && args[0] === 'tab' && args[1] === 'list' && flag('--worktree') === 'current') fail('worktree_not_found');
 else if (args[0] === 'worktree') emit({ worktree: { id: 'worktree-1', hostId: mode === 'remote' ? 'ssh:remote' : 'local', identity: { key: 'wt2:local:instance', executionHostId: mode === 'remote' ? 'ssh:remote' : 'local', instanceId: 'instance' }, path: mode === 'nested-project' ? dirname(process.env.FAKE_ORCA_PROJECT) : mode === 'wrong-current' && flag('--worktree') === 'current' ? '/other/project' : (flag('--worktree').startsWith('path:') ? flag('--worktree').slice(5) : (process.env.FAKE_ORCA_PROJECT ?? process.cwd())) } });
@@ -30,6 +49,7 @@ else if (args[0] === 'tab' && args[1] === 'create') {
   if (mode === 'failed') fail('browser_navigation_failed');
   else {
     const url = flag('--url');
+    if (url === 'about:blank' && (mode.startsWith('export') || state.url)) { state.exportPageId = 'export-page'; state.exportUrl = url; writeState(); emit({ browserPageId: state.exportPageId }); process.exit(0); }
     if (url === 'about:blank') state = { url };
     else {
       state = { pendingOpen: true, origin: new URL(url).origin };
@@ -63,6 +83,6 @@ else if (args[0] === 'goto') {
     emit(args[0] === 'goto' ? { url, title: 'DesignCanvas' } : { browserPageId: 'page-1' });
   }
 }
-else if (args[0] === 'tab' && args[1] === 'show') emit({ tab: { browserPageId: flag('--page'), title: 'DesignCanvas', url: tabUrl(), active: true, worktreeId: 'worktree-1' } });
-else if (args[0] === 'tab' && args[1] === 'close') { if (mode === 'close-fails') fail('browser_host_unavailable'); else { state = {}; writeState(); emit({ closed: true }); } }
+else if (args[0] === 'tab' && args[1] === 'show') emit({ tab: { browserPageId: flag('--page'), title: 'DesignCanvas', url: process.env.FAKE_ORCA_TAB_URL ?? (flag('--page') === state.exportPageId ? state.exportUrl : tabUrl()), active: true, worktreeId: 'worktree-1' } });
+else if (args[0] === 'tab' && args[1] === 'close') { if (mode === 'close-fails') fail('browser_host_unavailable'); else { if (flag('--page') === state.exportPageId) { delete state.exportPageId; delete state.exportUrl; } else state = {}; writeState(); emit({ closed: true }); } }
 else fail('unknown_command');

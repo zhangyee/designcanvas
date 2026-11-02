@@ -4,15 +4,19 @@ import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { resolve } from 'node:path';
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { collectGarbage, getObject, isFsError, openProject, openTask, validProcessIdentity } from '@designcanvas/core';
 import { startServer, stopServer } from '../../server/src/index.js';
 import { internalRequest } from '../src/server-client.js';
 import { fixture } from './cli-fixture.js';
 import { assetOperation, paddedPng, png, webpAlphaVp8, webpAlphaVp8l, webpAnimation, webpUnknownTail, webpVp8, webpVp8l, woffFont } from '../../../test/fixtures/assets.js';
 
+afterEach(() => vi.unstubAllEnvs());
+
 it('imports real PNG and font bytes through the offline/online CLI and serves only artboard-referenced assets', async () => {
-  const f = await fixture(); await f.cli(['init']);
+  const f = await fixture(false, { fakeOrca: true });
+  vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs')); vi.stubEnv('FAKE_ORCA_MODE', 'export'); vi.stubEnv('FAKE_ORCA_PROJECT', f.project); vi.stubEnv('FAKE_ORCA_LOG', join(f.root, 'orca.log'));
+  await f.cli(['init']);
   const created = await f.cli(['task', 'create'], { schemaVersion: 1, name: 'Assets' });
   const taskId = created.envelope.data.taskId;
   const imported = await f.cli(['transaction', 'apply'], { schemaVersion: 1, taskId, baseTaskRevision: 0, operations: [assetOperation()] });
@@ -47,8 +51,8 @@ it('imports real PNG and font bytes through the offline/online CLI and serves on
   } finally { await stopServer(project); }
 }, 60000);
 
-it('imports genuine WebP variants and unknown tails through the CLI and exports every referenced image with the native renderer', async () => {
-  const f = await fixture(); await f.cli(['init']); const taskId = (await f.cli(['task', 'create'], { schemaVersion: 1, name: 'WebP render regression' })).envelope.data.taskId;
+it('imports genuine WebP variants and unknown tails through the CLI and stages every referenced image for Orca PNG export', async () => {
+  const f = await fixture(false, { fakeOrca: true }); await f.cli(['init']); const taskId = (await f.cli(['task', 'create'], { schemaVersion: 1, name: 'WebP render regression' })).envelope.data.taskId;
   const images = [webpVp8, webpVp8l, webpAlphaVp8, webpAlphaVp8l, webpAnimation(), webpUnknownTail('extended'), webpUnknownTail('frame')];
   const imported = await f.cli(['transaction', 'apply'], { schemaVersion: 1, taskId, baseTaskRevision: 0, operations: images.map(bytes => assetOperation(bytes, 'image/webp')) });
   expect(imported.envelope, imported.stdout).toMatchObject({ ok: true, data: { revision: 1, importedAssets: images.map(bytes => ({ object: createHash('sha256').update(bytes).digest('hex') })) } });

@@ -1,3 +1,4 @@
+import { sweepExportStaging } from '../export/staging-area.js';
 import { DesignCanvasError, readComments } from '@designcanvas/core';
 import { getRuntime, stopServer } from '../../../server/src/index.js';
 import { ensureServer, internalRequest } from '../server-client.js';
@@ -12,6 +13,7 @@ export interface StatusResult { schemaVersion: 1; running: boolean; port: number
 export const serverCommands: Record<string, Command> = {
   open: { async execute(project, input): Promise<OpenResult> {
     const { taskId } = parseInput(TaskInput, input);
+    await sweepExportStaging();
     const runtime = await ensureServer(project);
     const response = await internalRequest(project, '/internal/open', { taskId }, runtime);
     if (!response.ok) throw new DesignCanvasError('OPEN_FAILED', 'Could not issue a Studio browser token');

@@ -1,13 +1,14 @@
 import { spawn } from 'node:child_process';
-import { mkdtemp, open, realpath, rm, writeFile } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { nativeHelper } from '../packaged-assets.js';
 import { z } from 'zod';
-import { ArtboardDocumentV1Schema, DesignCanvasError, ensureArtboardProjection, getObject, inspectObject, openTask, projectArtboard, readTask, streamObject, UuidSchema } from '@designcanvas/core';
-import type { ArtboardDocumentV1, JsonValue, ProjectContext } from '@designcanvas/core';
-import { assetType, projectionReferencesAsset } from '../../../server/src/routes/assets.js';
+import { DesignCanvasError, UuidSchema } from '@designcanvas/core';
+import type { JsonValue, ProjectContext } from '@designcanvas/core';
+import { exportPng } from '../export/png.js';
+import { sweepExportStaging } from '../export/staging-area.js';
+import { prepareExport } from '../export/prepare.js';
 import { parseInput } from '../io.js';
 import { TaskInput } from './schema.js';
 import type { Command } from './index.js';
@@ -20,7 +21,6 @@ const Result = z.object({ artboardId: UuidSchema, taskRevision: z.number().int()
   if (!result.ok && !result.error) context.addIssue({ code: z.ZodIssueCode.custom, message: 'Failed exports require an error' });
 });
 const Response = z.object({ schemaVersion: z.literal(1), results: z.array(Result), error: Failure.optional(), manifest: z.string().optional(), manifestError: Failure.optional(), rolledBack: z.boolean(), affectedDestinations: z.array(z.string()).optional() });
-type ItemResult = Omit<z.infer<typeof Result>, 'artboardRevision' | 'logicalSize' | 'pixelSize'> & { artboardRevision: number | null; logicalSize: z.infer<typeof Size> | null; pixelSize: z.infer<typeof Size> | null };
 
 async function runHelper(request: unknown, count: number): Promise<z.infer<typeof Response>> {
   const helper = (await nativeHelper()).path;
@@ -46,42 +46,17 @@ async function runHelper(request: unknown, count: number): Promise<z.infer<typeo
 async function exportDesign(project: ProjectContext, input: unknown, format: 'png' | 'pdf') {
   const value = parseInput(Input, input);
   if (!isAbsolute(value.outputDirectory)) throw new DesignCanvasError('INVALID_INPUT', 'Export outputDirectory must be absolute');
+  await sweepExportStaging();
+  if (format === 'png') {
+    const report = await exportPng(project, value);
+    if (report.manifestError || report.results.some(result => !result.ok)) throw new DesignCanvasError('PARTIAL_FAILURE', 'Some export outputs could not be written; successful files were retained', { details: report as unknown as JsonValue });
+    return report;
+  }
   // The native helper owns every output mutation through directory descriptors.
   const outputDirectory = value.outputDirectory;
-  const manifest = await readTask(project, value.taskId);
-  const references = manifest.variants.flatMap(variant => variant.artboards);
-  const ids = value.artboardIds ?? references.map(board => board.id);
-  if (ids.length === 0) throw new DesignCanvasError('INVALID_INPUT', 'Select at least one artboard');
   const staging = await realpath(await mkdtemp(join(tmpdir(), 'designcanvas-export-')));
   try {
-    const artboards: { artboardId: string; artboardRevision: number; width: number; height: number; projection: string }[] = []; const assets: Record<string, { file: string; mimeType: string }> = {};
-    const preparationErrors = new Map<string, ItemResult>();
-    for (const id of ids) {
-      const reference = references.find(board => board.id === id);
-      if (!reference) throw new DesignCanvasError('ARTBOARD_NOT_FOUND', 'Selected artboard is not in this task');
-      let document: ArtboardDocumentV1 | undefined;
-      try {
-        document = ArtboardDocumentV1Schema.parse(JSON.parse(Buffer.from(await getObject(openTask(project, value.taskId), reference.object)).toString()));
-        const html = await ensureArtboardProjection(project, value.taskId, id);
-        if (html !== projectArtboard(document)) throw new DesignCanvasError('REVISION_CONFLICT', 'Task changed while preparing export; retry against the current revision');
-        await writeFile(join(staging, `${id}.dc.html`), html, { mode: 0o600, flag: 'wx' });
-        for (const match of html.matchAll(/\/assets\/([a-f0-9]{64})/g)) {
-          const sha = match[1]!; if (assets[sha] || !projectionReferencesAsset(html, sha)) continue;
-          const task = openTask(project, value.taskId); const mimeType = assetType((await inspectObject(task, sha)).head);
-          if (mimeType === 'application/octet-stream') throw new DesignCanvasError('INVALID_ASSET', 'Export supports passive local images and WOFF fonts');
-          const file = await open(join(staging, sha), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-          try { for await (const chunk of streamObject(task, sha)) await file.writeFile(chunk); await file.sync(); } finally { await file.close(); }
-          assets[sha] = { file: sha, mimeType };
-        }
-        artboards.push({ artboardId: id, artboardRevision: document.artboardRevision, width: document.width, height: document.height, projection: `${id}.dc.html` });
-      } catch (error) {
-        if (error instanceof DesignCanvasError && error.code === 'REVISION_CONFLICT') throw error;
-        const scale = format === 'pdf' ? 2 : value.scale;
-        const pixelSize = document && Number.isFinite(document.width * scale) && Number.isFinite(document.height * scale) ? { width: Math.ceil(document.width * scale), height: Math.ceil(document.height * scale) } : null;
-        preparationErrors.set(id, { artboardId: id, taskRevision: manifest.taskRevision, artboardRevision: document?.artboardRevision ?? null, destination: join(outputDirectory, format === 'pdf' ? 'export.pdf' : `${id}.png`), logicalSize: document ? { width: document.width, height: document.height } : null, pixelSize, ok: false, error: { code: error instanceof DesignCanvasError ? error.code : 'PREPARATION_FAILED', message: error instanceof Error ? error.message : 'Cannot prepare artboard' } });
-      }
-    }
-    if ((await readTask(project, value.taskId)).taskRevision !== manifest.taskRevision) throw new DesignCanvasError('REVISION_CONFLICT', 'Task changed while preparing export');
+    const { manifest, ids, artboards, assets, preparationErrors } = await prepareExport(project, value, format, staging);
     const response = await runHelper({ schemaVersion: 1, taskId: value.taskId, taskRevision: manifest.taskRevision, inputRoot: staging, canonicalRoot: project.dataRoot, outputDirectory, format, scale: value.scale, timeoutMs: 15000, artboards, assets, preparationResults: [...preparationErrors.values()], artboardOrder: ids }, ids.length);
     if (response.error) throw new DesignCanvasError(response.error.code, response.error.message, { details: response as unknown as JsonValue });
     if (!response.manifest || response.results.length !== ids.length || response.results.some((result, index) => {

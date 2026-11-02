@@ -13,7 +13,7 @@ afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, {
 export const brief: BriefV1 = { schemaVersion: 1, goal: 'Clear checkout', audience: 'Customers', designType: 'web', target: { width: 800, height: 600 }, artboards: [{ name: 'Checkout', semanticSlot: 'checkout', width: 800, height: 600 }], designSystem: [], assets: [], preserve: [], mayChange: [], contentAssumptions: [], navigation: [], missingAssets: [], confirmed: false };
 export function artboard(name = 'Checkout') { return { name, semanticSlot: name.toLowerCase(), width: 800, height: 600, html: '<main><h1>Pay securely</h1><p>Order summary</p><button>Pay now</button></main>' }; }
 
-export async function fixture(localBin = false) {
+export async function fixture(localBin = false, options: { fakeOrca?: boolean } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'designcanvas-cli-'));
   roots.push(root);
   const project = join(root, 'project');
@@ -26,7 +26,7 @@ export async function fixture(localBin = false) {
       else flags.push('--input', '-');
     }
     return new Promise<{ stdout: string; stderr: string; exitCode: number | null; envelope: any }>((done, reject) => {
-      const child = spawn(localBin ? resolve('node_modules/.bin/designcanvas-cli') : process.execPath, [...(localBin ? [] : [bin]), ...args, ...flags], { cwd: project, env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: runtime }, stdio: ['pipe', 'pipe', 'pipe'] });
+      const child = spawn(localBin ? resolve('node_modules/.bin/designcanvas-cli') : process.execPath, [...(localBin ? [] : [bin]), ...args, ...flags], { cwd: project, env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: runtime, ...(options.fakeOrca ? { ORCA_CLI_COMMAND: resolve('packages/cli/test/fixtures/fake-orca.mjs'), FAKE_ORCA_LOG: join(root, 'orca.log'), FAKE_ORCA_MODE: 'export', FAKE_ORCA_PROJECT: project } : {}) }, stdio: ['pipe', 'pipe', 'pipe'] });
       let stdout = ''; let stderr = '';
       child.stdout.on('data', chunk => { stdout += String(chunk); });
       child.stderr.on('data', chunk => { stderr += String(chunk); });
