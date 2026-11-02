@@ -16,14 +16,60 @@ const revision = async (design: Design) => (await core.readTask(design.project, 
 const content = async (design: Design) => JSON.stringify(layers(await readBoard(design))[0]!.component);
 async function edit(page: Page, text: string) { const node = target(page); await node.dblclick(); await expect(node).toHaveAttribute('contenteditable', 'plaintext-only'); await node.fill(text); return node; }
 
-test('single-line canvas typing stays local until Enter makes one transaction and one Undo', async ({ page, design }) => {
-  await design.open(); const node = await edit(page, 'A local draft');
+test('toolbar Undo and Redo stay visible and reverse one explicitly submitted text transaction at a time', async ({ page, design }) => {
+  await design.open();
+  const capsule = page.locator('.studio-title-capsule');
+  const undo = capsule.getByRole('button', { name: 'Undo', exact: true });
+  const redo = capsule.getByRole('button', { name: 'Redo', exact: true });
+  await expect(undo).toBeVisible(); await expect(redo).toBeVisible();
+  await expect(undo).toBeDisabled(); await expect(redo).toBeDisabled();
+  await capsule.getByRole('button', { name: 'Task menu', exact: true }).click();
+  for (const name of ['Undo', 'Redo']) {
+    await expect(page.getByRole('button', { name, exact: true })).toHaveCount(1);
+    await expect(page.getByRole('dialog', { name: 'Task actions' }).getByRole('button', { name, exact: true })).toHaveCount(0);
+  }
+  await page.keyboard.press('Escape');
+  const node = await edit(page, 'A local draft');
   await expect(node).toHaveText('A local draft'); expect(await content(design)).toContain('Layer 1'); expect(await revision(design)).toBe(1);
   await expect(page.getByRole('status')).toHaveText('saved'); await expect(page.locator('.gjs-editor')).toHaveCount(1);
   await node.press('Enter'); await expect.poll(() => content(design)).toContain('A local draft'); expect(await revision(design)).toBe(2);
   await expect(target(page)).not.toHaveAttribute('contenteditable');
-  await (await taskAction(page, 'Undo')).click(); await expect(target(page)).toHaveText('Layer 1'); expect(await revision(design)).toBe(3);
-  await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
+  await expect(undo).toBeEnabled(); await expect(redo).toBeDisabled();
+  await undo.click(); await expect(target(page)).toHaveText('Layer 1'); expect(await content(design)).toContain('Layer 1'); expect(await revision(design)).toBe(3);
+  await expect(undo).toBeDisabled(); await expect(redo).toBeEnabled();
+  await redo.click(); await expect(target(page)).toHaveText('A local draft'); expect(await content(design)).toContain('A local draft'); expect(await revision(design)).toBe(4);
+  await expect(undo).toBeEnabled(); await expect(redo).toBeDisabled();
+});
+
+test('toolbar history stays disabled through an in-flight save and its rejected-save recovery', async ({ page, design }) => {
+  await design.open();
+  const capsule = page.locator('.studio-title-capsule');
+  const undo = capsule.getByRole('button', { name: 'Undo', exact: true }); const redo = capsule.getByRole('button', { name: 'Redo', exact: true });
+  for (const text of ['First change', 'Second change']) {
+    await edit(page, text); await target(page).press('Enter'); await expect(undo).toBeEnabled(); await expect.poll(() => content(design)).toContain(text);
+  }
+  await undo.click(); await expect(redo).toBeEnabled(); await expect(undo).toBeEnabled();
+  expect(await revision(design)).toBe(4); expect(await content(design)).toContain('First change');
+  let releaseSave!: () => void; const save = new Promise<void>(resolve => { releaseSave = resolve; });
+  let releaseRecovery!: () => void; const recovery = new Promise<void>(resolve => { releaseRecovery = resolve; });
+  let submitted = 0; let recovering = false;
+  await page.route('**/commands', async route => {
+    if (route.request().postDataJSON().command !== 'transaction apply') { await route.continue(); return; }
+    submitted++; await save;
+    await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: { code: 'TEST_REJECTED', message: 'Intentional history recovery rejection' } }) });
+  });
+  await page.route('**/manifest', async route => { recovering = true; await recovery; await route.continue(); });
+  try {
+    await edit(page, 'Rejected change'); await target(page).press('Enter');
+    await expect.poll(() => submitted).toBe(1); await expect(undo).toBeDisabled(); await expect(redo).toBeDisabled();
+    expect(await revision(design)).toBe(4);
+    releaseSave(); await expect.poll(() => recovering).toBe(true);
+    await expect(undo).toBeDisabled(); await expect(redo).toBeDisabled();
+  } finally { releaseSave(); releaseRecovery(); }
+  await expect(undo).toBeEnabled(); await expect(redo).toBeEnabled(); await expect(target(page)).toHaveText('First change');
+  expect(submitted).toBe(1); expect(await revision(design)).toBe(4); expect(await content(design)).toContain('First change');
+  await page.unroute('**/commands'); await page.unroute('**/manifest');
+  await redo.click(); await expect(target(page)).toHaveText('Second change'); expect(await revision(design)).toBe(5);
 });
 
 test('Properties text previews locally with dirty hint and explicit shortcut submission deduplicates blur', async ({ page, design }) => {

@@ -8,6 +8,10 @@ test('compact overview has quiet selection, working hand tool and reachable view
     await page.setViewportSize({ width, height: 800 });
     const left = await page.locator('.studio-title-capsule').boundingBox(); const right = await page.locator('.canvas-tools').boundingBox();
     expect(left!.height).toBeLessThanOrEqual(32); expect(right!.height).toBeLessThanOrEqual(32); expect(left!.x + left!.width).toBeLessThan(right!.x);
+    for (const name of ['Task menu', 'Undo', 'Redo', 'Select', 'Hand', 'Comments']) {
+      const action = page.locator('.studio-title-capsule').getByRole('button', { name, exact: true });
+      await expect(action).toBeVisible(); await expect(action).toBeInViewport();
+    }
   }
   await page.getByRole('button', { name: /^Zoom: \d+%$/ }).click(); await expect(page.getByRole('button', { name: 'Fit all', exact: true })).toBeVisible(); await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: /^Zoom: \d+%$/ })).toBeFocused();
@@ -31,8 +35,9 @@ test('inline labels and task name commit once, cancel cleanly and support undo r
   await renamed.fill('Cancelled'); await renamed.press('Escape'); await expect(renamed).toHaveText('Renamed'); expect(await revision(design)).toBe(2);
   await renamed.fill('  Renamed  '); await renamed.press('Tab'); expect(await revision(design)).toBe(2);
   const task = page.getByRole('textbox', { name: 'Task title', exact: true }); await task.fill('New task'); await task.press('Enter'); await expect.poll(() => revision(design)).toBe(3);
-  await page.getByRole('button', { name: 'Task menu' }).click(); await page.getByRole('button', { name: 'Undo', exact: true }).click(); await expect.poll(async () => (await core.readTask(design.project, design.taskId)).name).toBe('Editing test');
+  await page.getByRole('button', { name: 'Undo', exact: true }).click(); await expect.poll(async () => (await core.readTask(design.project, design.taskId)).name).toBe('Editing test');
   await page.getByRole('button', { name: 'Redo', exact: true }).click(); await expect.poll(async () => (await core.readTask(design.project, design.taskId)).name).toBe('New task');
+  await page.getByRole('button', { name: 'Task menu' }).click();
   const menuName = page.getByRole('textbox', { name: 'Task name', exact: true }); await menuName.fill('Cancelled menu title'); await menuName.press('Escape'); await expect(menuName).toHaveText('New task');
   await menuName.fill('Menu rename'); await menuName.press('Enter'); await expect.poll(() => revision(design)).toBe(6); await expect(task).toHaveText('Menu rename');
 });

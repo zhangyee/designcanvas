@@ -35,12 +35,12 @@ test('row visibility and lock write exactly once and undo through canonical tran
   await row.getByRole('button', { name: 'Hide Layer 1', exact: true }).click();
   await expect.poll(async () => (await core.readTask(design.project, design.taskId)).taskRevision).toBe(2);
   expect((await readBoard(design)).nodes[0]?.hidden).toBe(true);
-  await (await taskAction(page, 'Undo')).click(); await page.keyboard.press('Escape');
+  await (await taskAction(page, 'Undo')).click();
   await expect(row.getByRole('button', { name: 'Hide Layer 1', exact: true })).toBeEnabled();
   await row.getByRole('button', { name: 'Lock Layer 1', exact: true }).click();
   await expect.poll(async () => (await core.readTask(design.project, design.taskId)).taskRevision).toBe(4);
   await expect(row.getByRole('button', { name: 'Unlock Layer 1', exact: true })).toBeEnabled();
-  await (await taskAction(page, 'Undo')).click(); await page.keyboard.press('Escape');
+  await (await taskAction(page, 'Undo')).click();
   await expect.poll(async () => (await readBoard(design)).nodes[0]?.locked).toBe(false);
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(5);
 });
@@ -94,7 +94,7 @@ test('selected editor places Play and panel beside the accessible percent, with 
   await expect(controls.getByRole('button', { name: 'Preview prototype', exact: true })).toBeVisible();
   await expect(controls.getByRole('button', { name: 'Properties', exact: true })).toBeVisible();
   const capsuleButtons = page.locator('.studio-title-capsule').getByRole('button');
-  const expectedControls = ['Task menu', 'Select', 'Hand', 'Comments'];
+  const expectedControls = ['Task menu', 'Undo', 'Redo', 'Select', 'Hand', 'Comments'];
   await expect.poll(() => capsuleButtons.evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label')))).toEqual(expectedControls);
   for (const name of expectedControls) await expect(page.locator('.studio-title-capsule').getByRole('button', { name, exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Task menu' }).click(); await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeVisible(); await expect(page.getByRole('button', { name: 'Export', exact: true })).toBeVisible(); await page.keyboard.press('Escape');

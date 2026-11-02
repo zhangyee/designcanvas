@@ -12,7 +12,10 @@ test('a newer task opens as a safe read-only Studio view with upgrade notice and
   expect(response.status).toBe(200); await page.goto((await response.json() as { url: string }).url);
   await expect(page.getByText(/newer schema.*upgrade|upgrade.*read-only/i)).toBeVisible({ timeout: 1500 });
   await expect(page.locator('.gjs-editor')).toHaveCount(0);
-  await expect((await taskAction(page, 'Undo'))).toBeDisabled();
+  for (const name of ['Undo', 'Redo']) {
+    const action = page.locator('.studio-title-capsule').getByRole('button', { name, exact: true });
+    await expect(action).toBeVisible(); await expect(action).toBeDisabled();
+  }
   await expect(page.locator('iframe[title="Read-only: Page"]')).toHaveCount(1);
   expect(await readFile(path, 'utf8')).toBe(before); expect(await readFile(projectionPath)).toEqual(projection);
 });
