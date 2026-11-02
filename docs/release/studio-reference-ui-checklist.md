@@ -14,7 +14,7 @@ Source parity evidence is recorded in the ignored `.superpowers/sdd/2026-10-23-s
 | Full browser suite, prebuilt packaged assets | 261 passed, exit0 |
 | License audit | Passed, exit0 |
 | CLI package dry run | 57 files, exit0 |
-| Installed package verification | Passed, exit0; offline install, smoke and universal native checks |
+| Installed package verification | Passed, exit0; offline install and then-current exporter smoke (historical artifact; current Orca release requires fresh evidence) |
 | Reference-cache exclusion | 0 tracked private files,0 packaged cache files,0 runtime references |
 
 The stable production sequence runs full units first, then `NODE_ENV=production npm run build`, typecheck, the full browser suite with `DESIGNCANVAS_TEST_PREBUILT=1`, and license/package checks. Unit globalSetup rebuilds under `NODE_ENV=test`; the explicit production build afterward prevents those test assets becoming the final artifact. Final controller evidence records matching generated SHA256 maps for 58 files after the production build and every subsequent gate.
@@ -47,8 +47,8 @@ For real Orca opening, keep the demo under the current tracked Orca worktree (as
 - Real Orca production-bundle verification: **controller complete; user acceptance pending**. `orca-overview-34.png`, `orca-properties-90.png`, `orca-play-local-dark.png`, `orca-focus.png` and `comparison.html` are retained in the ignored evidence workspace. The loaded JS matches the final packaged production bundle. Comparison crops only omit browser chrome/black padding or enlarge the menu; original images are unchanged and do not establish pixel identity.
 - Final real-Orca checks cover both Play modes with inert background and keyboard containment, iframe Escape, one retained editor, Focus A→B→close restoring the same iframe/document/view/dock, Code/Tweaks switching, property Escape cancellation and roving tree/F2 action focus. `orca-final-results.json` records these observations. Focus is compared with the supplied full JSX overlay structure because grok2 depicts ordinary editing. Physical gestures and user visual acceptance remain pending.
 - Brief-dialog focus containment and invoker restoration are covered by the existing click/Escape browser regressions; the prior checklist follow-up is resolved.
-- Real active-conversation IAB annotation lifecycle: remains a separate release gate; synthetic adapter coverage does not establish it.
+- Studio comments and Orca host workflow: require exact-artifact human release evidence. Native Orca comment UI unification is a separate deferred task; synthetic annotation geometry does not establish host integration.
 - Real Claude session: unavailable in this environment (`loggedIn=false`, `authMethod=none`, controller observation); no authentication attempt was made by this task.
-- Intel hardware run and final native/Orca migration tasks remain outside this UI pass. Existing native contract tests do not substitute for hardware acceptance.
+- Intel hardware run and exact-artifact Orca release verification remain outside this UI pass. Automated filesystem/ACL contract tests do not substitute for hardware acceptance.
 
 The design contents intentionally differ from the supplied reference. Compare the canvas hierarchy, spacing, label scale, colors, clean artboard content and optional panel behavior rather than claiming identical pixels.

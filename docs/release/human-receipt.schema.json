@@ -3,7 +3,7 @@
   "title": "Independent DesignCanvas human release receipt",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "releaseVersion", "sourceRevision", "tarballSha256", "receiptSource", "recordedAt", "reviewer", "codexAppVersion", "codexBuild", "iabVersion", "armMacOS", "intelMacOS", "nodeVersion", "npmVersion", "cases"],
+  "required": ["schemaVersion", "releaseVersion", "sourceRevision", "tarballSha256", "receiptSource", "recordedAt", "reviewer", "orcaAppVersion", "orcaBuild", "orcaCliVersion", "armMacOS", "intelMacOS", "minimumMacOS", "claudeCodeVersion", "nodeVersion", "npmVersion", "cases"],
   "properties": {
     "schemaVersion": { "type": "integer", "const": 2 },
     "releaseVersion": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[\\w.-]+)?$" },
@@ -18,19 +18,21 @@
     },
     "recordedAt": { "type": "string", "minLength": 24, "maxLength": 24, "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$" },
     "reviewer": { "type": "string", "minLength": 1, "maxLength": 256 },
-    "codexAppVersion": { "type": "string", "minLength": 1, "maxLength": 256 },
-    "codexBuild": { "type": "string", "minLength": 1, "maxLength": 256 },
-    "iabVersion": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "orcaAppVersion": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "orcaBuild": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "orcaCliVersion": { "type": "string", "minLength": 1, "maxLength": 256 },
     "armMacOS": { "type": "string", "minLength": 1, "maxLength": 256 },
     "intelMacOS": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "minimumMacOS": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^14\\.(?:0|[1-9]\\d*)(?:\\.(?:0|[1-9]\\d*))?$"},
+    "claudeCodeVersion": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"},
     "nodeVersion": { "type": "string", "minLength": 1, "maxLength": 256 },
     "npmVersion": { "type": "string", "minLength": 1, "maxLength": 256 },
     "cases": {
-      "type": "array", "minItems": 12, "maxItems": 12,
+      "type": "array", "minItems": 14, "maxItems": 14,
       "items": {
         "type": "object", "additionalProperties": false, "required": ["id", "status", "evidence"],
         "properties": {
-          "id": { "type": "string", "minLength": 1, "maxLength": 64, "enum": ["brief-confirmation", "current-conversation-iab", "annotation-element", "annotation-region", "annotation-artboard", "no-action-before-send", "sent-cli-mutation", "sse-refresh", "png-and-mixed-pdf", "restart-reopen", "application-source-unchanged", "physical-intel"] },
+          "id": { "type": "string", "minLength": 1, "maxLength": 64, "enum": ["brief-confirmation", "orca-studio-host", "comment-element", "comment-region", "comment-artboard", "comment-private-sidecar", "revision-checked-cli-mutation", "sse-refresh", "png-and-mixed-pdf", "restart-reopen", "application-source-unchanged", "physical-intel", "minimum-macos", "claude-design-skill"] },
           "status": { "type": "string", "const": "PASS", "minLength": 1, "maxLength": 4 },
           "evidence": { "type": "string", "minLength": 1, "maxLength": 2048 }
         }

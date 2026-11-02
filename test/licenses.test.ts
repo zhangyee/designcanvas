@@ -66,9 +66,10 @@ it.each(['source', 'notice', 'version'] as const)('rejects drift in pinned bundl
     expect(() => auditRuntime(root, { bundleLocations: ['node_modules/croact'] })).toThrow();
   } finally { await rm(root, { recursive: true, force: true }); }
 });
-it('accounts for the packaged native exporter and managed skill as redistributed GPL workspaces', () => {
+it('accounts for the managed skill and bundled PDF composer without a native workspace', () => {
   const report = auditRuntime();
-  expect(report.packages).toEqual(expect.arrayContaining(['@designcanvas/native-exporter', '@designcanvas/skill'].map(name => expect.objectContaining({ name, license: 'GPL-3.0-only', redistributed: true }))));
+  expect(report.packages).toEqual(expect.arrayContaining([expect.objectContaining({ name: '@designcanvas/skill', license: 'GPL-3.0-only', redistributed: true }), expect.objectContaining({ name: 'pdf-lib', version: '1.17.1', license: 'MIT', redistributed: true })]));
+  expect(report.packages.map(item => item.name)).not.toContain('@designcanvas/native-exporter');
 });
 it('accepts the pinned PDF compression dependency MIT and Zlib expression', async () => {
   const root = await licenseFixture('(MIT AND Zlib)');

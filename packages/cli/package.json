@@ -1,9 +1,9 @@
 {
   "name": "designcanvas-cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "license": "GPL-3.0-only",
-  "description": "Local-first macOS design canvas CLI, Studio and native exporter (Alpha)",
+  "description": "Local-first design canvas CLI and Studio for the Orca host (Alpha)",
   "engines": { "node": ">=22.12.0" },
   "bin": { "designcanvas-cli": "dist/bin.js" },
   "files": ["dist", "LICENSE", "README.md"],

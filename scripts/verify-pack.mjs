@@ -14,10 +14,10 @@ function run(command, args, options = {}) {
   assert(result.status === 0, 'PACK_SUBPROCESS_FAILED: ' + command); return result;
 }
 async function digest(path) { const hash = createHash('sha256'); for await (const chunk of createReadStream(path)) hash.update(chunk); return hash.digest('hex'); }
-const allowed = path => ['package.json', 'README.md', 'LICENSE', 'dist/bin.js', 'dist/runtime-modules.json', 'dist/studio/index.html', 'dist/studio/runtime-modules.json', 'dist/native/designcanvas-exporter', 'dist/licenses/runtime.json', 'dist/licenses/THIRD_PARTY_NOTICES', 'dist/managed/SKILL.md', 'dist/managed/references/brief-template.md', 'dist/managed/references/cli-contract.md', 'dist/managed/scripts/workflow.mjs'].includes(path)
+const allowed = path => ['package.json', 'README.md', 'LICENSE', 'dist/bin.js', 'dist/runtime-modules.json', 'dist/studio/index.html', 'dist/studio/runtime-modules.json', 'dist/licenses/runtime.json', 'dist/licenses/THIRD_PARTY_NOTICES', 'dist/managed/SKILL.md', 'dist/managed/references/brief-template.md', 'dist/managed/references/cli-contract.md', 'dist/managed/scripts/workflow.mjs'].includes(path)
   || /^dist\/studio\/assets\/[A-Za-z0-9_-]+\.(?:js|css|woff2|svg)$/.test(path)
   || /^dist\/licenses\/node_modules\/(?:@[A-Za-z0-9_-]+\/)?[A-Za-z0-9_.-]+\/(?:licen[cs]e|copying|notice|copyright)(?:[._-][A-Za-z0-9_.-]+)?$/i.test(path);
-const required = ['package.json', 'README.md', 'LICENSE', 'dist/bin.js', 'dist/runtime-modules.json', 'dist/studio/index.html', 'dist/studio/runtime-modules.json', 'dist/native/designcanvas-exporter', 'dist/licenses/runtime.json', 'dist/licenses/THIRD_PARTY_NOTICES', 'dist/managed/SKILL.md', 'dist/managed/references/brief-template.md', 'dist/managed/references/cli-contract.md', 'dist/managed/scripts/workflow.mjs'];
+const required = ['package.json', 'README.md', 'LICENSE', 'dist/bin.js', 'dist/runtime-modules.json', 'dist/studio/index.html', 'dist/studio/runtime-modules.json', 'dist/licenses/runtime.json', 'dist/licenses/THIRD_PARTY_NOTICES', 'dist/managed/SKILL.md', 'dist/managed/references/brief-template.md', 'dist/managed/references/cli-contract.md', 'dist/managed/scripts/workflow.mjs'];
 
 async function verify() {
   assert(process.platform === 'darwin', 'PACK_REQUIRES_MACOS');
@@ -44,9 +44,6 @@ async function verify() {
     for (const moduleInventory of ['dist/runtime-modules.json', 'dist/studio/runtime-modules.json']) {
       const modules = JSON.parse(await readFile(join(archive, moduleInventory), 'utf8')); assert(modules.schemaVersion === 1 && Array.isArray(modules.packageLocations) && modules.packageLocations.every(path => licenses.packages.some(dependency => dependency.location === path)), 'PACK_UNLICENSED_MODULE');
     }
-    const helper = join(archive, 'dist/native/designcanvas-exporter'); const architectures = run('lipo', ['-archs', helper]).stdout.trim().split(/\s+/).sort();
-    assert(JSON.stringify(architectures) === JSON.stringify(['arm64', 'x86_64']), 'PACK_NOT_UNIVERSAL'); run('codesign', ['--verify', '--strict', helper]); assert(run('codesign', ['-d', '--verbose=4', helper]).stderr.includes('Signature=adhoc'), 'PACK_NOT_ADHOC_SIGNED');
-    for (const architecture of architectures) assert(/minos 14\.0(?:\s|$)/.test(run('otool', ['-arch', architecture, '-l', helper]).stdout), 'PACK_DEPLOYMENT_TARGET_INVALID');
     const installation = join(temporary, 'install'); const project = join(temporary, 'project'); const runtime = join(temporary, 'runtime'); await Promise.all([mkdir(installation), mkdir(project), mkdir(runtime)]);
     run('npm', ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false', tarball], { cwd: installation });
     const fakeOrca = join(temporary, 'fake-orca.mjs'); const orcaLog = join(temporary, 'orca.jsonl');
@@ -59,9 +56,11 @@ async function verify() {
     };
     const application = join(project, 'application.txt'); await writeFile(application, 'Application source must stay unchanged.\n');
     smoke.init = cli(['init']).status; smoke.status = cli(['status']).status;
-    const diagnosis = cli(['doctor']); smoke.doctor = diagnosis.status; assert(diagnosis.value.data.checks.some(check => check.id === 'exporter' && check.source === 'packaged'), 'PACK_SOURCE_FALLBACK');
-    const installedHelper = join(installed, 'dist/native/designcanvas-exporter'); await rename(installedHelper, installedHelper + '.hidden');
-    try { const missing = cli(['doctor'], undefined, 1); assert(missing.value.error.details.checks.some(check => check.id === 'exporter' && check.code === 'EXPORTER_UNAVAILABLE'), 'PACK_SOURCE_FALLBACK'); } finally { await rename(installedHelper + '.hidden', installedHelper); }
+    const diagnosis = cli(['doctor']); smoke.doctor = diagnosis.status;
+    for (const id of ['orca-cli', 'orca-runtime', 'orca-export-capability']) assert(diagnosis.value.data.checks.some(check => check.id === id && check.status === 'pass'), 'PACK_ORCA_CAPABILITY_MISSING');
+    assert(!diagnosis.value.data.checks.some(check => check.id === 'exporter'), 'PACK_OBSOLETE_EXPORTER');
+    env.ORCA_CLI_COMMAND = join(temporary, 'missing-orca');
+    try { const missing = cli(['doctor'], undefined, 1); assert(missing.value.error.details.checks.some(check => check.id === 'orca-cli' && check.code === 'ORCA_UNAVAILABLE'), 'PACK_ORCA_DEPENDENCY_HIDDEN'); } finally { env.ORCA_CLI_COMMAND = fakeOrca; }
     smoke.skill = cli(['skill', 'install']).status; assert(await readFile(join(project, '.agents/skills/designcanvas/SKILL.md'), 'utf8') === await readFile(join(installed, 'dist/managed/SKILL.md'), 'utf8'), 'PACK_SKILL_MISMATCH');
     const taskId = cli(['task', 'create'], { schemaVersion: 1, name: 'Pack smoke' }).value.data.taskId;
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
@@ -85,7 +84,7 @@ async function verify() {
     const rendered = await readFile(join(temporary, 'exports', board + '.png')); assert(rendered.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) && rendered.readUInt32BE(16) === 80 && rendered.readUInt32BE(20) === 60, 'PACK_PNG_INVALID');
     smoke.stop = cli(['stop']).status; opened = false; assert(!cli(['status']).value.data.running, 'PACK_SERVER_LEAK'); assert(await readFile(application, 'utf8') === 'Application source must stay unchanged.\n', 'PACK_APPLICATION_MUTATED');
     assert(await digest(tarball) === identity, 'PACK_TARBALL_CHANGED');
-    return { schemaVersion: 1, ok: true, releaseVersion: metadata.version, tarballSha256: identity, inventory, smoke, sourceFallback: false, native: { architectures, signature: 'adhoc', minimumMacOS: '14.0' }, humanGates: { codexIab: 'UNRUN', physicalIntel: 'UNRUN' } };
+    return { schemaVersion: 1, ok: true, releaseVersion: metadata.version, tarballSha256: identity, inventory, smoke, sourceFallback: false, host: 'orca', supportedPlatform: { os: 'darwin', minimumMacOS: '14.0', architectures: ['arm64', 'x64'] }, humanGates: { orca: 'UNRUN', minimumMacOS: 'UNRUN', physicalIntel: 'UNRUN', claudeDesignSkill: 'UNRUN', windows: 'UNRUN', linux: 'UNRUN' } };
   } finally {
     if (opened && cli) { try { cli(['stop']); } catch { process.stderr.write('PACK_SERVER_STOP_FAILED: inspect isolated smoke runtime\n'); } }
     await rm(temporary, { recursive: true, force: true });

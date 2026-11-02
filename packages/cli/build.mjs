@@ -1,10 +1,13 @@
 import { builtinModules } from 'node:module';
-import { chmod, cp, access, mkdir, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 import { auditRuntime, runtimeInventoryPlugin } from '../../scripts/check-licenses.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
+// A prior release build may leave obsolete native assets. Never redistribute them.
+await rm(`${root}dist/native`, { recursive: true, force: true });
+await rm(`${root}.native`, { recursive: true, force: true });
 const builtins = new Set(builtinModules.flatMap(name => [name, `node:${name}`]));
 await build({
   configFile: false, root, logLevel: 'warn', plugins: [runtimeInventoryPlugin()],
@@ -17,8 +20,6 @@ await build({
 await chmod(`${root}dist/bin.js`, 0o755);
 await cp(`${root}../skill/managed`, `${root}dist/managed`, { recursive: true, errorOnExist: true });
 await cp(`${root}../studio/dist`, `${root}dist/studio`, { recursive: true, errorOnExist: true });
-try { await access(`${root}.native/designcanvas-exporter`); await cp(`${root}.native`, `${root}dist/native`, { recursive: true, errorOnExist: true }); }
-catch { if (process.env.DESIGNCANVAS_DEV_ASSETS !== '1') throw new Error('Build the signed universal exporter with npm run build:native before assembling the CLI package'); }
 await cp(`${root}../../LICENSE`, `${root}LICENSE`);
 const licenses = auditRuntime();
 await mkdir(`${root}dist/licenses`, { recursive: true });

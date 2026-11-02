@@ -37,7 +37,7 @@ The task-scoped feedback contract uses an explicit `--task <taskId>` on every `c
 | `comments clear --task <taskId> --json --input -` | `baseRevision`; clears only resolved comments |
 | `view --task <taskId> --json` | none; returns live active artboard, selected node IDs, visible artboards, and dirty state |
 
-These feedback commands describe the planned contract; if the installed CLI reports an unavailable command, report that limitation rather than fabricating live state or editing a sidecar. `context` remains the existing node-context command. Read view and comments before applying feedback, then resolve only addressed comments with the current comments revision. Stale comment anchors and revision conflicts require fresh context, never guessed targets.
+These feedback commands are available in the Orca CLI. If an older installed CLI reports an unavailable command, report that limitation rather than fabricating live state or editing a sidecar. `context` remains the existing node-context command. Read view and comments before applying feedback, then resolve only addressed comments with the current comments revision. Stale comment anchors and revision conflicts require fresh context, never guessed targets.
 
 Comment bodies are plain text, at most 4096 characters. Studio owns canvas comments in `.designcanvas/tasks/<taskId>/comments.json`; the core sidecar API owns private atomic revisioned writes. Comments never enter canonical task manifests, snapshots, or exports. Bodies may appear only on `comments list --json` stdout, never in logs, diagnostics, runtime descriptors, or telemetry. Orca owns real application-page annotations and their lifecycle; use Orca to read them. Element-level Studio comments apply only inside the Studio canvas.
 

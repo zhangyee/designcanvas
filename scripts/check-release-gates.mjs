@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const ids = ['brief-confirmation', 'current-conversation-iab', 'annotation-element', 'annotation-region', 'annotation-artboard', 'no-action-before-send', 'sent-cli-mutation', 'sse-refresh', 'png-and-mixed-pdf', 'restart-reopen', 'application-source-unchanged', 'physical-intel'];
+const ids = ['brief-confirmation', 'orca-studio-host', 'comment-element', 'comment-region', 'comment-artboard', 'comment-private-sidecar', 'revision-checked-cli-mutation', 'sse-refresh', 'png-and-mixed-pdf', 'restart-reopen', 'application-source-unchanged', 'physical-intel', 'minimum-macos', 'claude-design-skill'];
 
 // Receipts are tiny control-plane evidence, not design/asset input. Bound reads
 // before allocation and reject duplicate *decoded* keys before JSON.parse.

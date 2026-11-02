@@ -24,9 +24,6 @@ test-results/
 *.log
 .DS_Store
 
-# Native build output
-.build/
-DerivedData/
-.native/
+# Locally assembled package artifacts
 packages/cli/LICENSE
 *.tgz

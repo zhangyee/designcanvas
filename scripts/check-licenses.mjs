@@ -61,7 +61,7 @@ export function auditRuntime(root = projectRoot, { bundleLocations = [] } = {}) 
   for (const record of records.values()) {
     // These own GPL workspaces are copied/compiled assets, not JavaScript
     // module contributors, but they are still redistributed in every package.
-    record.redistributed = bundled.has(record.location) || ['packages/native-exporter', 'packages/skill'].includes(record.location);
+    record.redistributed = bundled.has(record.location) || record.location === 'packages/skill';
     if (!record.redistributed || !record.location.startsWith('node_modules/') || record.notices.length) continue;
     if (!pins) {
       const path = join(root, 'scripts/license-notice-evidence.json'); if (!existsSync(path)) fail('Bundled dependency has no distributable license notice: ' + record.name);

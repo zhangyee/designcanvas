@@ -6,11 +6,11 @@ import { tmpdir } from 'node:os';
 import { expect, it } from 'vitest';
 import { humanReceipt, releaseRevision, releaseTarballSha } from './fixtures/release-receipt.js';
 
-const ids = ['brief-confirmation', 'current-conversation-iab', 'annotation-element', 'annotation-region', 'annotation-artboard', 'no-action-before-send', 'sent-cli-mutation', 'sse-refresh', 'png-and-mixed-pdf', 'restart-reopen', 'application-source-unchanged', 'physical-intel'];
+const ids = ['brief-confirmation', 'orca-studio-host', 'comment-element', 'comment-region', 'comment-artboard', 'comment-private-sidecar', 'revision-checked-cli-mutation', 'sse-refresh', 'png-and-mixed-pdf', 'restart-reopen', 'application-source-unchanged', 'physical-intel', 'minimum-macos', 'claude-design-skill'];
 it.each(['UNRUN', 'BLOCKED', 'FAIL', 'PASS-without-evidence'])('blocks publication with incomplete real-human evidence: %s', async status => {
   const directory = await mkdtemp(join(tmpdir(), 'designcanvas-human-gate-'));
-  try { const checklist = join(directory, 'checklist.md'); await writeFile(checklist, '```json\n' + JSON.stringify({ schemaVersion: 1, releaseVersion: '0.1.0', reviewer: 'Human', codexAppVersion: 'Recorded', codexBuild: 'Recorded', iabVersion: 'Recorded', armMacOS: 'Recorded', intelMacOS: 'Recorded', nodeVersion: '24', npmVersion: '11.9.0', sourceRevision: 'a'.repeat(40), cases: ids.map(id => ({ id, status: status === 'PASS-without-evidence' ? 'PASS' : status, evidence: '' })) }) + '\n```');
-    const result = spawnSync(process.execPath, [resolve('scripts/check-release-gates.mjs'), '--checklist', checklist, '--version', '0.1.0'], { encoding: 'utf8' }); expect(result.status).toBe(1); expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: 'HUMAN_RELEASE_GATE_BLOCKED' } });
+  try { const checklist = join(directory, 'checklist.md'); await writeFile(checklist, '```json\n' + JSON.stringify({ schemaVersion: 1, releaseVersion: '0.2.0', reviewer: 'Human', orcaAppVersion: 'Recorded', orcaBuild: 'Recorded', orcaCliVersion: 'Recorded', armMacOS: 'Recorded', intelMacOS: 'Recorded', nodeVersion: '24', npmVersion: '11.9.0', sourceRevision: 'a'.repeat(40), cases: ids.map(id => ({ id, status: status === 'PASS-without-evidence' ? 'PASS' : status, evidence: '' })) }) + '\n```');
+    const result = spawnSync(process.execPath, [resolve('scripts/check-release-gates.mjs'), '--checklist', checklist, '--version', '0.2.0'], { encoding: 'utf8' }); expect(result.status).toBe(1); expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: 'HUMAN_RELEASE_GATE_BLOCKED' } });
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -18,8 +18,8 @@ it('rejects a fabricated all-PASS receipt for a different release source under G
   const directory = await mkdtemp(join(tmpdir(), 'designcanvas-human-gate-'));
   try {
     const checklist = join(directory, 'checklist.md');
-    await writeFile(checklist, '```json\n' + JSON.stringify({ schemaVersion: 1, releaseVersion: '0.1.0', reviewer: 'Human', codexAppVersion: 'Recorded', codexBuild: 'Recorded', iabVersion: 'Recorded', armMacOS: 'Recorded', intelMacOS: 'Recorded', nodeVersion: '24', npmVersion: '11.9.0', sourceRevision: 'a'.repeat(40), cases: ids.map(id => ({ id, status: 'PASS', evidence: 'Immutable human evidence record' })) }) + '\n```');
-    const result = spawnSync(process.execPath, [resolve('scripts/check-release-gates.mjs'), '--checklist', checklist, '--version', '0.1.0'], { encoding: 'utf8', env: { ...process.env, GITHUB_SHA: 'b'.repeat(40) } });
+    await writeFile(checklist, '```json\n' + JSON.stringify({ schemaVersion: 1, releaseVersion: '0.2.0', reviewer: 'Human', orcaAppVersion: 'Recorded', orcaBuild: 'Recorded', orcaCliVersion: 'Recorded', armMacOS: 'Recorded', intelMacOS: 'Recorded', nodeVersion: '24', npmVersion: '11.9.0', sourceRevision: 'a'.repeat(40), cases: ids.map(id => ({ id, status: 'PASS', evidence: 'Immutable human evidence record' })) }) + '\n```');
+    const result = spawnSync(process.execPath, [resolve('scripts/check-release-gates.mjs'), '--checklist', checklist, '--version', '0.2.0'], { encoding: 'utf8', env: { ...process.env, GITHUB_SHA: 'b'.repeat(40) } });
     expect(result.status, result.stdout).toBe(1);
     expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: 'HUMAN_RELEASE_GATE_BLOCKED' } });
   } finally { await rm(directory, { recursive: true, force: true }); }
@@ -29,25 +29,25 @@ async function verifyReceipt(source: string, options: { pin?: string; revision?:
   const directory = await mkdtemp(join(tmpdir(), 'designcanvas-human-gate-'));
   try {
     const receipt = join(directory, 'receipt.json'); await writeFile(receipt, source);
-    const args = ['--receipt', receipt, '--receipt-sha256', options.pin ?? createHash('sha256').update(source).digest('hex'), '--version', options.version ?? '0.1.0', '--source-revision', options.revision ?? releaseRevision, '--tarball-sha256', options.sha ?? releaseTarballSha, ...(options.extraArgs ?? [])];
-    return spawnSync(process.execPath, [resolve('scripts/check-release-gates.mjs'), ...args], { encoding: 'utf8', env: { ...process.env, GITHUB_SHA: releaseRevision, RELEASE_SOURCE_REVISION: releaseRevision, RELEASE_VERSION: '0.1.0', RELEASE_SHA256: releaseTarballSha } });
+    const args = ['--receipt', receipt, '--receipt-sha256', options.pin ?? createHash('sha256').update(source).digest('hex'), '--version', options.version ?? '0.2.0', '--source-revision', options.revision ?? releaseRevision, '--tarball-sha256', options.sha ?? releaseTarballSha, ...(options.extraArgs ?? [])];
+    return spawnSync(process.execPath, [resolve('scripts/check-release-gates.mjs'), ...args], { encoding: 'utf8', env: { ...process.env, GITHUB_SHA: releaseRevision, RELEASE_SOURCE_REVISION: releaseRevision, RELEASE_VERSION: '0.2.0', RELEASE_SHA256: releaseTarballSha } });
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
 
 it('accepts only a content-pinned independent human receipt bound to the exact audited release', async () => {
   const source = JSON.stringify(humanReceipt()); const result = await verifyReceipt(source);
   expect(result.status, result.stdout).toBe(0);
-  expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, releaseVersion: '0.1.0', sourceRevision: releaseRevision, tarballSha256: releaseTarballSha, receiptSha256: createHash('sha256').update(source).digest('hex') });
+  expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, releaseVersion: '0.2.0', sourceRevision: releaseRevision, tarballSha256: releaseTarballSha, receiptSha256: createHash('sha256').update(source).digest('hex') });
 });
 
 it.each(['releaseVersion', 'sourceRevision', 'tarballSha256', 'receiptSource', 'recordedAt'] as const)('rejects a missing or mismatched %s', async field => {
   const receipt: Record<string, unknown> = humanReceipt(); delete receipt[field];
   const missing = await verifyReceipt(JSON.stringify(receipt)); expect(missing.status, missing.stdout).toBe(1);
-  receipt[field] = field === 'sourceRevision' ? 'a'.repeat(40) : field === 'tarballSha256' ? 'd'.repeat(64) : field === 'releaseVersion' ? '0.2.0' : 'Untrusted';
+  receipt[field] = field === 'sourceRevision' ? 'a'.repeat(40) : field === 'tarballSha256' ? 'd'.repeat(64) : field === 'releaseVersion' ? '0.3.0' : 'Untrusted';
   const mismatch = await verifyReceipt(JSON.stringify(receipt)); expect(mismatch.status, mismatch.stdout).toBe(1);
 });
 it.each([
-  { pin: '0'.repeat(64) }, { revision: 'a'.repeat(40) }, { version: '0.2.0' }, { sha: 'd'.repeat(64) }, { extraArgs: ['--version', '0.1.0'] },
+  { pin: '0'.repeat(64) }, { revision: 'a'.repeat(40) }, { version: '0.3.0' }, { sha: 'd'.repeat(64) }, { extraArgs: ['--version', '0.2.0'] },
 ])('rejects a drifted content pin, conflicting release input or duplicate option: %j', async options => {
   const result = await verifyReceipt(JSON.stringify(humanReceipt()), options);
   expect(result.status, result.stdout).toBe(1); expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: 'HUMAN_RELEASE_GATE_BLOCKED' } });
@@ -69,5 +69,26 @@ it.each(['UNRUN', 'BLOCKED', 'FAIL', 'empty-evidence', 'empty-reviewer'])('rejec
   if (kind === 'empty-reviewer') receipt.reviewer = '';
   else if (kind === 'empty-evidence') receipt.cases[0]!.evidence = '';
   else receipt.cases[0]!.status = kind;
+  const result = await verifyReceipt(JSON.stringify(receipt)); expect(result.status, result.stdout).toBe(1);
+});
+
+it.each(['minimum-macos', 'claude-design-skill'])('rejects a pinned receipt missing the mandatory %s case', async id => {
+  const receipt = humanReceipt(); receipt.cases = receipt.cases.filter(item => item.id !== id);
+  const result = await verifyReceipt(JSON.stringify(receipt)); expect(result.status, result.stdout).toBe(1);
+});
+
+it.each(['minimumMacOS', 'claudeCodeVersion'])('rejects a pinned receipt missing required %s metadata', async field => {
+  const receipt: Record<string, unknown> = humanReceipt(); delete receipt[field];
+  const result = await verifyReceipt(JSON.stringify(receipt)); expect(result.status, result.stdout).toBe(1);
+});
+
+it.each(['15.4', '13.7', '14', '14.x', '14.0.0.1', '14.' + '1'.repeat(64)])('rejects a minimum macOS observation outside the advertised 14.x floor: %s', async minimumMacOS => {
+  const result = await verifyReceipt(JSON.stringify({ ...humanReceipt(), minimumMacOS })); expect(result.status, result.stdout).toBe(1);
+});
+it.each(['UNAVAILABLE', 'UNRUN', '', '2.1.14' + 'x'.repeat(128)])('rejects placeholder or unbounded Claude acceptance metadata: %s', async claudeCodeVersion => {
+  const result = await verifyReceipt(JSON.stringify({ ...humanReceipt(), claudeCodeVersion })); expect(result.status, result.stdout).toBe(1);
+});
+it.each(['minimum-macos', 'claude-design-skill'])('blocks an UNRUN %s gate even in a correctly pinned fixture receipt', async id => {
+  const receipt = humanReceipt(); receipt.cases.find(item => item.id === id)!.status = 'UNRUN';
   const result = await verifyReceipt(JSON.stringify(receipt)); expect(result.status, result.stdout).toBe(1);
 });

@@ -32,8 +32,6 @@ jobs:
       - run: npm install --global npm@11.9.0
       - run: npm ci
       - run: npx playwright install chromium
-      - run: npm run test:native
-      - run: npm run build:native
       - run: npm run typecheck
       - run: npm run check:licenses
       # Build exactly once. Test setups require prebuilt artifacts thereafter.
@@ -78,7 +76,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 10
     # Required human reviewers + v* tag-only rules MUST be configured. Reviewer
-    # downloads the audited tarball, compares its SHA and confirms real IAB and
+    # downloads the audited tarball, compares its SHA and confirms real Orca and
     # physical Intel evidence, then supplies a separately pinned receipt through
     # this protected environment. The repository checklist remains UNRUN.
     environment: alpha-release

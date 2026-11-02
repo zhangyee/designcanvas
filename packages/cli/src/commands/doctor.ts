@@ -4,17 +4,17 @@ import { createHash } from 'node:crypto';
 import { constants as bufferConstants } from 'node:buffer';
 import { getHeapStatistics } from 'node:v8';
 import { join } from 'node:path';
+import { release } from 'node:os';
 import { z } from 'zod';
 import { ArtboardDocumentV1Schema, BriefV1Schema, DesignCanvasError, readProcessIdentities, RevisionHistoryV1Schema, TaskManifestV1Schema, UuidSchema, validProcessIdentity } from '@designcanvas/core';
 import type { JsonValue, ProcessIdentity, ProjectContext, TaskManifestV1 } from '@designcanvas/core';
-import { nativeHelper } from '../packaged-assets.js';
 import { CommandInput } from './schema.js';
 import type { Command } from './index.js';
 import { sweepExportStaging } from '../export/staging-area.js';
 import { checkOrcaCapture, checkOrcaCli, OrcaHostError, selectLocalWorktree } from '../hosts/orca.js';
 import { inspectClaudeSkillLink, validateManagedSkill } from './skill.js';
 
-interface Check { id: string; status: 'pass' | 'warn' | 'fail' | 'skip'; code: string; action: string; readOnly?: boolean; source?: 'packaged' | 'development' }
+interface Check { id: string; status: 'pass' | 'warn' | 'fail' | 'skip'; code: string; action: string; readOnly?: boolean }
 const Runtime = z.object({ schemaVersion: z.literal(1), host: z.literal('127.0.0.1'), port: z.number().int().min(1).max(65535), pid: z.number().int().min(1).max(0x7fffffff), startedAt: z.string().datetime(), projectHash: z.string().regex(/^[a-f0-9]{64}$/), instanceId: z.string().regex(/^[A-Za-z0-9_-]{43}$/), processIdentity: z.custom<ProcessIdentity>(validProcessIdentity).optional() }).strict();
 const exists = async (path: string) => { try { await lstat(path); return true; } catch (error) { if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return false; throw error; } };
 async function directory(path: string) { const stat = await lstat(path); if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid?.() || (stat.mode & 0o7777) !== 0o700) throw new Error('Unsafe directory'); await access(path, constants.R_OK | constants.W_OK | constants.X_OK); }
@@ -39,6 +39,8 @@ async function privateRead(path: string, maximum?: number): Promise<Buffer> {
 export async function diagnose(project: ProjectContext) {
   await sweepExportStaging();
   const checks: Check[] = []; const add = (id: string, status: Check['status'], code: string, action: string, extra: Partial<Check> = {}) => checks.push({ id, status, code, action, ...extra });
+  const platformSupported = process.platform === 'darwin' && ['arm64', 'x64'].includes(process.arch) && Number(release().split('.')[0]) >= 23;
+  add('platform', platformSupported ? 'pass' : 'fail', platformSupported ? 'PLATFORM_SUPPORTED' : 'UNSUPPORTED_PLATFORM', platformSupported ? 'No action needed' : 'Use macOS 14 or newer on Apple Silicon or Intel; Windows and Linux are unproven');
   let orcaCli = false;
   try { await checkOrcaCli(); orcaCli = true; add('orca-cli', 'pass', 'ORCA_CLI_AVAILABLE', 'No action needed'); }
   catch (error) { add('orca-cli', 'fail', error instanceof OrcaHostError && error.code === 'ORCA_UNSUPPORTED_VERSION' ? error.code : 'ORCA_UNAVAILABLE', 'Install or update Orca, or set ORCA_CLI_COMMAND'); }
@@ -47,9 +49,11 @@ export async function diagnose(project: ProjectContext) {
     try { await selectLocalWorktree(project.root); add('orca-runtime', 'pass', 'ORCA_RUNTIME_AVAILABLE', 'No action needed'); }
     catch { add('orca-runtime', 'fail', 'ORCA_RUNTIME_UNAVAILABLE', 'Start Orca and open this project in a local worktree'); }
   }
-  if (orcaCli) {
-    try { await checkOrcaCapture(); add('orca-capture', 'pass', 'ORCA_CAPTURE_AVAILABLE', 'No action needed'); }
-    catch { add('orca-capture', 'fail', 'ORCA_UNSUPPORTED_VERSION', 'Update Orca to support page selection, viewport scale and PNG screenshot output'); }
+  if (!platformSupported) add('orca-export-capability', 'skip', 'UNSUPPORTED_PLATFORM', 'Resolve the platform check first');
+  else if (!orcaCli) add('orca-export-capability', 'skip', 'ORCA_CLI_UNAVAILABLE', 'Resolve the Orca CLI check first');
+  else {
+    try { await checkOrcaCapture(); add('orca-export-capability', 'pass', 'ORCA_CAPTURE_AVAILABLE', 'No action needed'); }
+    catch { add('orca-export-capability', 'fail', 'ORCA_UNSUPPORTED_VERSION', 'Update Orca to support page selection, viewport scale and PNG screenshot output'); }
   }
   try { await validateManagedSkill(project.root); add('canonical-skill', 'pass', 'SKILL_MANAGED', 'No action needed'); }
   catch { add('canonical-skill', 'fail', 'SKILL_UNAVAILABLE', 'Install the managed design skill without replacing user files'); }
@@ -152,8 +156,6 @@ export async function diagnose(project: ProjectContext) {
       else add('server-health', 'pass', 'LOCALHOST_HEALTHY', 'No action needed');
     } catch { add('server-health', 'fail', 'SERVER_UNHEALTHY', 'Stop and clear stale runtime state, then run open'); }
   }
-  try { const helper = await nativeHelper(); add('exporter', 'pass', 'EXPORTER_EXECUTABLE', 'No action needed', { source: helper.source }); }
-  catch { add('exporter', 'fail', process.platform === 'darwin' ? 'EXPORTER_UNAVAILABLE' : 'UNSUPPORTED_PLATFORM', 'Install the macOS package with its signed universal exporter'); }
   const report = { schemaVersion: 1, healthy: !checks.some(check => check.status === 'fail'), checks };
   if (!report.healthy) throw new DesignCanvasError('DOCTOR_FAILED', 'Some local checks require action', { details: report as unknown as JsonValue }); return report;
 }

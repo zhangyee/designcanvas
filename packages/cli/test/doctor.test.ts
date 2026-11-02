@@ -11,9 +11,10 @@ import { startServer, stopServer } from '../../server/src/index.js';
 beforeEach(() => { vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs')); vi.stubEnv('FAKE_ORCA_MODE', 'create'); });
 afterEach(() => vi.unstubAllEnvs());
 
-it('returns a redacted offline diagnosis with skipped health checks and an executable helper check', async () => {
+it('returns a redacted offline diagnosis with skipped health checks and Orca export capability checks', async () => {
   const f = await fixture(); await f.cli(['init']); const result = await f.cli(['doctor']);
-  expect(result.envelope, result.stdout).toMatchObject({ schemaVersion: 1, ok: true, data: { healthy: true, checks: expect.arrayContaining([{ id: 'server-health', status: 'skip', code: 'SERVER_OFFLINE', action: 'Run open to start Studio' }, expect.objectContaining({ id: 'storage', status: 'pass' }), expect.objectContaining({ id: 'exporter', status: 'pass' })]) } });
+  expect(result.envelope, result.stdout).toMatchObject({ schemaVersion: 1, ok: true, data: { healthy: true, checks: expect.arrayContaining([{ id: 'server-health', status: 'skip', code: 'SERVER_OFFLINE', action: 'Run open to start Studio' }, expect.objectContaining({ id: 'storage', status: 'pass' }), expect.objectContaining({ id: 'orca-export-capability', status: 'pass' })]) } });
+  expect(result.envelope.data.checks.map((check: any) => check.id)).not.toContain('exporter');
   expect(result.exitCode).toBe(0); expect(result.stdout.trim().split('\n')).toHaveLength(1); expect(result.stderr).toBe('');
   expect(result.stdout).not.toContain(f.project); expect(result.stdout).not.toMatch(/[a-f0-9]{64}/);
 });
@@ -148,6 +149,7 @@ it('reports missing Orca independently of healthy managed skill and empty commen
   expect(result.envelope).toMatchObject({ ok: false, error: { code: 'DOCTOR_FAILED', details: { checks: expect.arrayContaining([
     expect.objectContaining({ id: 'orca-cli', status: 'fail', code: 'ORCA_UNAVAILABLE' }),
     expect.objectContaining({ id: 'orca-runtime', status: 'skip' }),
+    expect.objectContaining({ id: 'orca-export-capability', status: 'skip' }),
     expect.objectContaining({ id: 'canonical-skill', status: 'pass' }),
     expect.objectContaining({ id: 'claude-skill-link', status: 'pass' }),
     expect.objectContaining({ id: 'comments-sidecar', status: 'pass', code: 'COMMENTS_EMPTY' }),
@@ -207,4 +209,13 @@ it('rejects a named-pipe sidecar promptly without opening it as a readable comme
   expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { details: { checks: expect.arrayContaining([
     expect.objectContaining({ id: 'comments-sidecar', status: 'fail', code: 'UNSAFE_COMMENTS_SIDECAR' }),
   ]) } } });
+});
+
+it('reports unsupported filesystem bridge platforms honestly without claiming export readiness', async () => {
+  const f = await fixture(); await f.cli(['init']);
+  const bin = resolve('packages/cli/dist/bin.js');
+  const source = `Object.defineProperty(process, 'platform', { value: 'linux' }); process.argv = [process.execPath, ${JSON.stringify(bin)}, 'doctor', '--json']; await import(${JSON.stringify('file://' + bin)});`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', source], { cwd: f.project, env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: f.runtime }, encoding: 'utf8' });
+  expect(result.status, result.stdout + result.stderr).toBe(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: 'DOCTOR_FAILED', details: { checks: expect.arrayContaining([expect.objectContaining({ id: 'platform', status: 'fail', code: 'UNSUPPORTED_PLATFORM' }), expect.objectContaining({ id: 'orca-export-capability', status: 'skip', code: 'UNSUPPORTED_PLATFORM' })]) } } });
 });

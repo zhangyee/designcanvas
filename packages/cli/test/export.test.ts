@@ -1,8 +1,6 @@
-import { readFile, writeFile, mkdir, realpath, symlink, readdir, chmod } from 'node:fs/promises';
+import { readFile, writeFile, realpath, symlink, readdir, chmod } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { spawn } from 'node:child_process';
-import { createServer } from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { existsSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
@@ -34,7 +32,7 @@ it('reports ordered partial output and preserves successful files', async () => 
   expect((await readFile(join(outputDirectory, `${f.boards[1].id}.png`))).length).toBeGreaterThan(100);
 }, 30000);
 
-it('reports the native rollback outcome after output permissions change during a batch', async () => {
+it('reports the publisher rollback outcome after output permissions change during a batch', async () => {
   const f = await exportFixture(); const outputDirectory = join(f.root, 'rollback');
   const exporting = f.cli(['export', 'png'], { schemaVersion: 1, taskId: f.taskId, outputDirectory });
   let changed = false;
@@ -121,32 +119,14 @@ it('does not interpret plain design text as an asset reference', async () => {
   expect(result.envelope, result.stdout).toMatchObject({ ok: true, data: { results: [{ ok: true }] } });
 }, 30000);
 
-it('keeps helper stdout JSON across malformed requests and blocks real remote image traffic', async () => {
-  const f = await exportFixture();
-  let hits = 0; const server = createServer((_req, res) => { hits++; res.end('unexpected'); });
-  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
-  try {
-    const address = server.address(); if (!address || typeof address === 'string') throw new Error('No address');
-    const id = randomUUID(); const inputRoot = await realpath(f.root);
-    await writeFile(join(inputRoot, `${id}.dc.html`), `<body><img src='http://127.0.0.1:${address.port}/image'><script>fetch('http://127.0.0.1:${address.port}/script')</script></body>`);
-    const outputDirectory = join(inputRoot, 'protocol'); await mkdir(outputDirectory);
-    const request = { schemaVersion: 1, taskId: f.taskId, taskRevision: 3, inputRoot, canonicalRoot: join(await realpath(f.project), '.designcanvas'), outputDirectory, format: 'png', scale: 1, timeoutMs: 2000, assets: {}, artboards: [{ artboardId: id, artboardRevision: 1, projection: `${id}.dc.html`, width: 80, height: 60 }] };
-    const helper = ['packages/native-exporter/.build/debug/designcanvas-exporter', 'packages/native-exporter/.build/out/Products/Debug/designcanvas-exporter'].map(path => resolve(path)).find(path => existsSync(path));
-    if (!helper) throw new Error('Build the native exporter before running export integration tests');
-    const child = spawn(helper, [], { stdio: ['pipe', 'pipe', 'pipe'] });
-    let stdout = ''; child.stdout.on('data', chunk => { stdout += String(chunk); }); child.stderr.resume();
-    child.stdin.end(`not json\n{}\n${JSON.stringify({ ...request, artboards: [{ ...request.artboards[0], width: 1e308 }], scale: 3 })}\n${JSON.stringify(request)}\n`);
-    const code = await new Promise<number | null>((done, reject) => { child.on('error', reject); child.on('close', done); });
-    expect(code).toBe(0);
-    const lines = stdout.trim().split('\n').map(line => JSON.parse(line));
-    expect(lines).toHaveLength(4);
-    expect(lines[0].error.code).toBe('INVALID_INPUT'); expect(lines[1].error.code).toBe('INVALID_INPUT');
-    expect(lines[2].error).toBeUndefined();
-    expect(lines[2].results[0]).toMatchObject({ ok: false, error: { code: 'INVALID_DIMENSIONS' } });
-    expect(lines[3].results[0].ok).toBe(false);
-    expect(hits).toBe(0);
-  } finally { await new Promise<void>(done => server.close(() => done())); }
-}, 30000);
+it.each(['not json', '{}', '{"schemaVersion":1,"taskId":"private-secret"}'])('keeps malformed export requests machine-clean without publishing output (%s)', async input => {
+  const f = await exportFixture(); const before = await readdir(f.root, { recursive: true });
+  const result = spawnSync(process.execPath, [resolve('packages/cli/dist/bin.js'), 'export', 'png', '--json', '--input', '-'], { cwd: f.project, env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: f.runtime }, input, encoding: 'utf8' });
+  expect(result.status).toBe(1); expect(result.stdout.trim().split('\n')).toHaveLength(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({ schemaVersion: 1, ok: false, error: { code: input === 'not json' ? 'INVALID_JSON' : 'INVALID_INPUT' } });
+  expect(result.stdout + result.stderr).not.toContain('private-secret');
+  expect(await readdir(f.root, { recursive: true })).toEqual(before);
+});
 
 it('exports PDF through the online command route with a clean CLI envelope', async () => {
   const f = await exportFixture(); const project = openProject(f.project, { runtimeRoot: f.runtime });

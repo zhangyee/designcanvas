@@ -1,6 +1,6 @@
 {
   "name": "designcanvas",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "license": "GPL-3.0-only",
@@ -13,8 +13,6 @@
   ],
   "scripts": {
     "build": "npm run build --workspace @designcanvas/studio && npm run build --workspace designcanvas-cli",
-    "build:native": "bash scripts/build-native-universal.sh",
-    "test:native": "swift test --package-path packages/native-exporter",
     "check:licenses": "node scripts/check-licenses.mjs --json",
     "verify:pack": "node scripts/verify-pack.mjs",
     "verify:release-human": "node scripts/check-release-gates.mjs",

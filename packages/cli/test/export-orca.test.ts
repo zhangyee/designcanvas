@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -120,4 +120,40 @@ it('publishes revision-tagged Orca PNGs and preserves successes beside conflicts
   expect(second.results).toMatchObject([{ ok: false, error: { code: 'DESTINATION_EXISTS' } }, { ok: true }]); expect(second.manifestError?.code).toBe('MANIFEST_WRITE_FAILED');
   expect(await readFile(join(outputDirectory, `${f.boards[0].id}.png`))).toEqual(bytes);
   const calls = await readFile(join(f.root, 'orca'), 'utf8'); expect(calls).not.toMatch(/\/e\/(?!REDACTED)[A-Za-z0-9_-]+/);
+});
+
+it('blocks real script execution and remote asset traffic in staged browser captures', async () => {
+  const { createServer } = await import('node:http');
+  const { chromium } = await import('@playwright/test');
+  const root = await setup(); const id = randomUUID(); let hits = 0;
+  const remote = createServer((_request, response) => { hits++; response.end('unexpected'); });
+  await new Promise<void>(done => remote.listen(0, '127.0.0.1', done));
+  const address = remote.address(); if (!address || typeof address === 'string') throw new Error('No remote fixture address');
+  const origin = `http://127.0.0.1:${address.port}`;
+  await writeFile(join(root, `${id}.dc.html`), `<body><p>Passive design</p><img src="${origin}/image"><style>body{background:url('${origin}/css')}</style><script>window.businessScriptRan=true;fetch('${origin}/script')</script></body>`, { mode: 0o600 });
+  const server = await startStagingServer({ root, token: randomBytes(32).toString('base64url') });
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  try {
+    browser = await chromium.launch();
+    const page = await browser.newPage();
+    await page.goto(`${server.prefix}/${id}.dc.html`, { waitUntil: 'networkidle' }).catch(() => { throw new Error('Synthetic staging navigation failed'); });
+    expect(await page.locator('p').textContent()).toBe('Passive design');
+    expect(await page.evaluate(() => Reflect.get(window, 'businessScriptRan'))).toBeUndefined();
+    expect(hits).toBe(0);
+    expect((await page.screenshot()).subarray(0, 8)).toEqual(Buffer.from([137,80,78,71,13,10,26,10]));
+  } finally { await browser?.close(); await server.close(); await new Promise<void>(done => remote.close(() => done())); }
+}, 30000);
+
+it('streams an authorized staged asset at its exact length without whole-file response chunks', async () => {
+  const root = await setup(); const sha = 'b'.repeat(64); const bytes = Buffer.alloc(8 * 1024 * 1024 + 17, 42);
+  (await readFile(resolve('packages/cli/test/fixtures/screenshot-400x300.png'))).copy(bytes);
+  await writeFile(join(root, sha), bytes, { mode: 0o600 });
+  const server = await startStagingServer({ root, token: randomBytes(32).toString('base64url') });
+  try {
+    const response = await fetch(`${server.prefix}/assets/${sha}`); expect(response.status).toBe(200);
+    expect(response.headers.get('content-length')).toBe(String(bytes.length));
+    const hash = createHash('sha256'); let received = 0;
+    for await (const part of response.body!) { expect(part.byteLength).toBeLessThanOrEqual(1024 * 1024); received += part.byteLength; hash.update(part); }
+    expect(received).toBe(bytes.length); expect(hash.digest('hex')).toBe(createHash('sha256').update(bytes).digest('hex'));
+  } finally { await server.close(); }
 });
