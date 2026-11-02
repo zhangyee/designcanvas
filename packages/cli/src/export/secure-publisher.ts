@@ -111,12 +111,14 @@ class Publisher {
     this.terminal = new DesignCanvasError(incomplete ? 'ROLLBACK_FAILED' : original.code, incomplete ? 'Export aborted; output cleanup could not be fully verified' : original.message, { details: { aborted: true, rolledBack: !incomplete, affectedDestinations: [...affected].sort() } });
     return this.terminal;
   }
-  private async retainedStageFailure(name: string, cause: unknown): Promise<DesignCanvasError> {
+  private async retainedStageFailure(name: string, cause: unknown, stage?: Directory): Promise<DesignCanvasError> {
     const aborted = await this.rollback(cause);
     const outcome = aborted.details as { affectedDestinations: string[] };
     let path = this.path; try { path = await this.fs.path(this.directory.fd); } catch { /* Report the last known location as uncertain. */ }
+    let retained = join(path, name);
+    if (stage) { retained = stage.path; try { retained = stage.path = await this.fs.path(stage.fd); } catch { /* Preserve the last known held stage path. */ } }
     this.terminal = new DesignCanvasError('ROLLBACK_FAILED', 'Export aborted; private staging cleanup could not be verified', { details: {
-      aborted: true, rolledBack: false, affectedDestinations: [...new Set([...outcome.affectedDestinations, join(path, name)])].sort(),
+      aborted: true, rolledBack: false, affectedDestinations: [...new Set([...outcome.affectedDestinations, retained])].sort(),
     } });
     return this.terminal;
   }
@@ -128,15 +130,20 @@ class Publisher {
     await this.guarding(async () => { await this.fs.check(this.records); if ((await this.fs.stat(this.directory.fd)).uid !== process.geteuid?.()) throw unsafe(); });
   }
   private async cleanup(item: Pending): Promise<void> {
-    if (item.cleaned) return; item.cleaned = true;
-    try {
-      await this.fs.bridge.request({ op: 'unlink', fd: item.stage.fd, name: item.sourceName });
-      const path = await this.fs.path(item.stage.fd);
+    if (item.cleaned) return;
+    const path = item.stage.path = await this.fs.path(item.stage.fd);
+    try { await this.fs.bridge.request({ op: 'unlink', fd: item.stage.fd, name: item.sourceName }); }
+    catch (error) { if (!(error instanceof BridgeError) || error.errno !== 2) throw error; }
+    {
       // Use a retained parent capability even after the owned stage moved.
       const parent = await this.fs.bridge.request<number>({ op: 'openParent', fd: item.stage.fd });
-      try { if (await this.fs.matches(parent, basename(path), item.stage.identity)) await this.fs.bridge.request({ op: 'unlink', fd: parent, name: basename(path), directory: true }); }
+      try {
+        if (!await this.fs.matches(parent, basename(path), item.stage.identity)) throw changed();
+        await this.fs.bridge.request({ op: 'unlink', fd: parent, name: basename(path), directory: true });
+      }
       finally { await this.fs.release(parent); }
-    } finally { this.pending.delete(item); }
+    }
+    item.cleaned = true; this.pending.delete(item);
   }
   async prepare(name: string, bytes: Buffer): Promise<{ commit(): Promise<void> }> {
     childName(name); if (bytes.length > this.fs.maximumFileBytes) throw failure('EXPORT_TOO_LARGE', 'Export source exceeds its bounded byte budget');
@@ -165,7 +172,7 @@ class Publisher {
           if (stage && source) await this.fs.bridge.request({ op: 'unlink', fd: stage.fd, name: source.name });
           if (await this.fs.matches(this.directory.fd, stageName, createdIdentity)) await this.fs.bridge.request({ op: 'unlink', fd: this.directory.fd, name: stageName, directory: true });
         }
-      } catch { throw await this.retainedStageFailure(stageName, error); }
+      } catch { throw await this.retainedStageFailure(stageName, error, stage); }
       if (error instanceof DesignCanvasError && error.code === 'FILESYSTEM_BRIDGE_LOST') throw await this.rollback(error);
       throw error instanceof DesignCanvasError ? error : failure('WRITE_FAILED', 'Could not prepare a private export file');
     }
@@ -185,7 +192,7 @@ class Publisher {
       this.uncertain.delete(item.name); this.published.push(item);
       await this.guarding(async () => { await this.verify(item); await this.fs.check(this.records); await this.fs.bridge.request({ op: 'sync', fd: this.directory.fd }); });
     } catch (error) { primary = error; throw error; }
-    finally { try { await this.cleanup(item); } catch (error) { if (!primary) throw await this.rollback(error); } }
+    finally { try { await this.cleanup(item); } catch (error) { throw await this.retainedStageFailure(basename(item.stage.path), primary ?? error, item.stage); } }
   }
   async publish(name: string, bytes: Buffer): Promise<void> { await (await this.prepare(name, bytes)).commit(); }
   /** Abort an artifact batch through the same retained identities as security failures. */

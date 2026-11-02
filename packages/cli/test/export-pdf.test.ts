@@ -79,7 +79,7 @@ it('exports fractional logical sizes through Orca while retaining original geome
   expect(doc.getPages().map(page => page.getSize())).toEqual([{ width: 390, height: 844 }, { width: 400.5, height: 300.25 }]);
   expect(JSON.parse(await readFile(report.manifest, 'utf8'))).toEqual(report);
   const calls = (await readFile(join(f.root, 'orca'), 'utf8')).trim().split('\n').map(line => JSON.parse(line) as string[]);
-  expect(calls.filter(args => args[0] === 'viewport' && !args.includes('--help')).map(args => [args[args.indexOf('--width') + 1], args[args.indexOf('--height') + 1]])).toEqual([['390', '844'], ['401', '301']]);
+  expect(calls.filter(args => args[0] === 'viewport' && !args.includes('--help')).map(args => [args[args.indexOf('--width') + 1], args[args.indexOf('--height') + 1]])).toEqual([['390', '844'], ['390', '844'], ['401', '301'], ['401', '301']]);
   expect(calls.filter(args => args[0] === 'tab' && args[1] === 'close' && !args.includes('--help'))).toHaveLength(1);
 });
 it('demotes every captured PDF board on a publish collision and preserves preparation errors', async () => {

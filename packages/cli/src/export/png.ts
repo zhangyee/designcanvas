@@ -36,8 +36,7 @@ export async function exportPng(project: ProjectContext, input: ExportInput): Pr
           const result = resultFor(board.artboardId); results.set(board.artboardId, result);
           try {
             const pageUrl = `${server.prefix}/${board.projection}`;
-            await area.recordPage({ id: pageId, worktree: project.root, url: pageUrl });
-            const bytes = await captureArtboard({ pageId, worktree: project.root, pageUrl, width: board.width, height: board.height, scale: input.scale });
+            const bytes = await captureArtboard({ beforeNavigate: url => area.recordPage({ id: pageId!, worktree: project.root, url }), pageId, worktree: project.root, pageUrl, width: board.width, height: board.height, scale: input.scale });
             await output.publish(`${board.artboardId}.png`, bytes); result.ok = true;
           } catch (error) { if (integrity(error)) throw error; result.error = captureFailure(error); }
         }

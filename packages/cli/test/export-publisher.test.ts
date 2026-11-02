@@ -215,3 +215,89 @@ it.each([false, true])('accounts for directory fsync failure after publication a
   expect(await readdir(f.outputDirectory)).toEqual([]);
   if (failRollbackSync) await expect(output.finish()).rejects.toMatchObject({ code: 'ROLLBACK_FAILED', details: { rolledBack: false, affectedDestinations: [join(f.outputDirectory, 'earlier.png'), join(f.outputDirectory, 'later.png')] } });
 });
+
+it.each(['collision', 'integrity abort', 'successful link'] as const)('makes %s plus staging unlink failure terminal and retains cleanup ownership', async boundary => {
+  const f = await fixture(); let stage = ''; let stageFd: unknown; let failCleanup = false; let realUnlinkFailures = 0;
+  interceptPublisherBridge(async (operation, forward) => {
+    if (failCleanup && operation.op === 'unlink' && operation.fd === stageFd) {
+      await chmod(stage, 0o500);
+      try { return await forward(); }
+      catch (error) { if (error instanceof BridgeError && error.errno === 13) realUnlinkFailures++; throw error; }
+      finally { await chmod(stage, 0o700); }
+    }
+    const result = await forward();
+    if (operation.op === 'temporary') stageFd = operation.fd;
+    return result;
+  });
+  const output = await publisher(f); await output.publish('earlier.png', Buffer.from('earlier'));
+  await writeFile(join(f.outputDirectory, 'unrelated.txt'), 'keep');
+  await writeFile(join(f.canonicalRoot, 'keep'), 'canonical', { mode: 0o600 });
+  if (boundary === 'collision') await writeFile(join(f.outputDirectory, 'board.png'), 'pre-existing');
+  const pending = await output.prepare('board.png', Buffer.from('trusted'));
+  stage = join(f.outputDirectory, (await readdir(f.outputDirectory)).find(name => name.startsWith('.export-'))!);
+  const source = join(stage, (await readdir(stage))[0]!);
+  if (boundary === 'integrity abort') await writeFile(source, 'corrupted');
+  failCleanup = true;
+  const outcome = { code: 'ROLLBACK_FAILED', details: { aborted: true, rolledBack: false, affectedDestinations: [stage] } };
+  await expect(pending.commit()).rejects.toMatchObject(outcome);
+  expect(realUnlinkFailures).toBe(1);
+  expect(await readFile(source, 'utf8')).toBe(boundary === 'integrity abort' ? 'corrupted' : 'trusted');
+  await expect(output.publish('later.png', Buffer.from('never'))).rejects.toMatchObject(outcome);
+  await expect(output.finish()).rejects.toMatchObject(outcome);
+  await expect(lstat(join(f.outputDirectory, 'earlier.png'))).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(lstat(join(f.outputDirectory, 'later.png'))).rejects.toMatchObject({ code: 'ENOENT' });
+  if (boundary === 'collision') expect(await readFile(join(f.outputDirectory, 'board.png'), 'utf8')).toBe('pre-existing');
+  else await expect(lstat(join(f.outputDirectory, 'board.png'))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await readFile(join(f.outputDirectory, 'unrelated.txt'), 'utf8')).toBe('keep');
+  expect(await readFile(join(f.canonicalRoot, 'keep'), 'utf8')).toBe('canonical');
+  failCleanup = false;
+  await output.close();
+  await expect(lstat(stage)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('adds a moved retained stage to existing rollback uncertainty without deleting replacements', async () => {
+  const f = await fixture(); let stageFd: unknown; let failCleanup = false;
+  interceptPublisherBridge(async (operation, forward) => {
+    if (failCleanup && operation.op === 'unlink' && (operation.fd === stageFd || operation.name === 'earlier.png')) throw new BridgeError(13);
+    const result = await forward(); if (operation.op === 'temporary') stageFd = operation.fd; return result;
+  });
+  const output = await publisher(f); await output.publish('earlier.png', Buffer.from('earlier'));
+  const pending = await output.prepare('board.png', Buffer.from('trusted'));
+  const stage = join(f.outputDirectory, (await readdir(f.outputDirectory)).find(name => name.startsWith('.export-'))!);
+  const moved = join(f.root, 'retained-stage'); await rename(stage, moved);
+  await mkdir(stage); await writeFile(join(stage, 'replacement'), 'unrelated');
+  failCleanup = true;
+  const outcome = { code: 'ROLLBACK_FAILED', details: { aborted: true, rolledBack: false, affectedDestinations: [join(f.outputDirectory, 'earlier.png'), moved].sort() } };
+  await expect(pending.commit()).rejects.toMatchObject(outcome);
+  await expect(output.finish()).rejects.toMatchObject(outcome);
+  await expect(output.publish('later.png', Buffer.from('never'))).rejects.toMatchObject(outcome);
+  expect(await readFile(join(f.outputDirectory, 'earlier.png'), 'utf8')).toBe('earlier');
+  expect(await readFile(join(stage, 'replacement'), 'utf8')).toBe('unrelated');
+  expect((await readdir(moved)).length).toBe(1);
+  failCleanup = false; await output.close();
+  await expect(lstat(moved)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await readFile(join(stage, 'replacement'), 'utf8')).toBe('unrelated');
+});
+
+it('retains cleanup ownership when a stage moves after its cleanup path lookup', async () => {
+  const f = await fixture(); let stageFd: unknown; let stage = ''; const moved = join(f.root, 'moved-during-cleanup'); let armed = false;
+  interceptPublisherBridge(async (operation, forward) => {
+    const result = await forward();
+    if (operation.op === 'temporary') stageFd = operation.fd;
+    if (armed && operation.op === 'openParent' && operation.fd === stageFd) {
+      armed = false; await rename(stage, moved); await mkdir(stage); await writeFile(join(stage, 'replacement'), 'unrelated');
+    }
+    return result;
+  });
+  const output = await publisher(f); await output.publish('earlier.png', Buffer.from('earlier'));
+  const pending = await output.prepare('board.png', Buffer.from('trusted'));
+  stage = join(f.outputDirectory, (await readdir(f.outputDirectory)).find(name => name.startsWith('.export-'))!); armed = true;
+  const outcome = { code: 'ROLLBACK_FAILED', details: { aborted: true, rolledBack: false, affectedDestinations: [moved] } };
+  await expect(pending.commit()).rejects.toMatchObject(outcome);
+  expect(await readdir(moved)).toEqual([]);
+  expect(await readdir(f.outputDirectory)).toEqual([stage.slice(f.outputDirectory.length + 1)]);
+  expect(await readFile(join(stage, 'replacement'), 'utf8')).toBe('unrelated');
+  await expect(output.publish('later.png', Buffer.from('never'))).rejects.toMatchObject(outcome);
+  await output.close(); await expect(lstat(moved)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await readFile(join(stage, 'replacement'), 'utf8')).toBe('unrelated');
+});

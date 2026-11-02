@@ -8,6 +8,7 @@ import type { DefaultTreeAdapterMap } from 'parse5';
 import { generate, parse as parseCss, walk } from 'css-tree';
 import { DesignCanvasError, assetType } from '@designcanvas/core';
 
+import { calibrationHtml } from './capture-calibration.js';
 import { inspectPrivateExportDirectory } from './secure-publisher.js';
 
 const CSP = "default-src 'none'; img-src 'self' data:; font-src 'self' data:; style-src 'unsafe-inline'; script-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'";
@@ -63,7 +64,14 @@ export async function startStagingServer(input: { root: string; token: string })
     const server = createServer((request, response) => {
       response.setHeader('Content-Security-Policy', CSP); response.setHeader('Cache-Control', 'no-store'); response.setHeader('X-Content-Type-Options', 'nosniff'); response.setHeader('Referrer-Policy', 'no-referrer');
       if (request.method !== 'GET' && request.method !== 'HEAD') { response.writeHead(405); response.end(); return; }
-      const item = files.get(request.url ?? '');
+      let item = files.get(request.url ?? '');
+      if (!item && request.url?.startsWith(`${prefixPath}/_capture/`)) {
+        const match = /^([1-9][0-9]*)\/([1-9][0-9]*)\/(1|2|3|0\.5|0\.25)\.html$/.exec(request.url.slice(`${prefixPath}/_capture/`.length));
+        if (match) {
+          try { const body = Buffer.from(calibrationHtml(Number(match[1]), Number(match[2]), Number(match[3]))); item = { body, size: body.length, type: 'text/html; charset=utf-8' }; }
+          catch { /* Invalid or over-budget geometry is not an authorized route. */ }
+        }
+      }
       if (!item) { response.writeHead(404); response.end(); return; }
       response.writeHead(200, { 'Content-Type': item.type, 'Content-Length': item.size });
       if (request.method === 'HEAD') { response.end(); return; }

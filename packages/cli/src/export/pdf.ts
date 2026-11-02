@@ -76,8 +76,7 @@ export async function exportPdf(project: ProjectContext, input: ExportInput): Pr
             const capture = planPdfCapture({ width: board.width, height: board.height });
             result.captureScale = capture.captureScale; result.pixelSize = capture.pixelSize; result.pageSize = capture.pageSize;
             const pageUrl = `${server.prefix}/${board.projection}`;
-            await area.recordPage({ id: pageId, worktree: project.root, url: pageUrl });
-            const png = await captureArtboard({ pageId, worktree: project.root, pageUrl, ...capture.viewport, scale: capture.captureScale });
+            const png = await captureArtboard({ beforeNavigate: url => area.recordPage({ id: pageId!, worktree: project.root, url }), pageId, worktree: project.root, pageUrl, ...capture.viewport, scale: capture.captureScale });
             pages.push({ png, logicalSize: result.logicalSize!, pageSize: capture.pageSize, captureScale: capture.captureScale }); result.ok = true;
           } catch (error) { if (publicationAborted(error)) throw error; result.error = exportFailure(error); }
         }

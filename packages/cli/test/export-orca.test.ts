@@ -5,6 +5,8 @@ import { join, resolve } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { openProject } from '@designcanvas/core';
 import { exportFixture } from './fixtures/export-artboards.js';
+import { PDFDocument } from 'pdf-lib';
+import { exportPdf } from '../src/export/pdf.js';
 import { exportPng } from '../src/export/png.js';
 import { startStagingServer } from '../src/export/staging-server.js';
 import { orcaJson } from '../src/hosts/orca.js';
@@ -51,7 +53,7 @@ it.each([1, 2, 3] as const)('captures the requested %ix pixels and closes only t
   await closeExportTab(pageId, f.root);
   const calls = await readFile(f.log, 'utf8'); expect(calls).not.toContain(token); expect(await readFile(f.log + '.state', 'utf8')).not.toContain(token);
   const commands = calls.trim().split('\n').map(line => JSON.parse(line) as string[]);
-  expect(commands.filter(args => !args.includes('--help') && ['goto', 'viewport', 'wait', 'full-screenshot'].includes(args[0]!)).map(args => args[0])).toEqual(['goto', 'viewport', 'wait', 'full-screenshot']);
+  expect(commands.filter(args => !args.includes('--help') && ['goto', 'viewport', 'wait', 'full-screenshot'].includes(args[0]!)).map(args => args[0])).toEqual(['goto', 'viewport', 'wait', 'full-screenshot', 'goto', 'viewport', 'wait', 'full-screenshot']);
   const wait = commands.find(args => args[0] === 'wait' && !args.includes('--help'))!;
   expect(wait).toContain('--fn'); expect(wait).not.toContain('--load');
   expect(wait[wait.indexOf('--fn') + 1]).toContain('document.readyState');
@@ -76,11 +78,11 @@ it('retries one timeout and reports a second timeout as a per-artboard export er
   const input = { pageId: 'page-1', worktree: f.root, pageUrl: 'http://127.0.0.1:1/e/secret/a', width: 400, height: 300, scale: 1 as const };
   expect((await captureArtboard(input)).readUInt32BE(16)).toBe(400);
   let calls = (await readFile(f.log, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as string[]);
-  expect(calls.filter(args => args[0] === 'goto')).toHaveLength(2);
+  expect(calls.filter(args => args[0] === 'goto')).toHaveLength(3);
   vi.stubEnv('FAKE_ORCA_MODE', 'export-timeout');
   await expect(captureArtboard(input)).rejects.toMatchObject({ code: 'EXPORT_TIMEOUT' });
   calls = (await readFile(f.log, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as string[]);
-  expect(calls.filter(args => args[0] === 'goto')).toHaveLength(4);
+  expect(calls.filter(args => args[0] === 'goto')).toHaveLength(5);
 });
 it('accepts a screenshot above the generic 1 MiB limit while ordinary commands remain bounded', async () => {
   const f = await fake(); vi.stubEnv('FAKE_ORCA_MODE', 'export-large');
@@ -156,4 +158,89 @@ it('streams an authorized staged asset at its exact length without whole-file re
     for await (const part of response.body!) { expect(part.byteLength).toBeLessThanOrEqual(1024 * 1024); received += part.byteLength; hash.update(part); }
     expect(received).toBe(bytes.length); expect(hash.digest('hex')).toBe(createHash('sha256').update(bytes).digest('hex'));
   } finally { await server.close(); }
+});
+
+
+it.each(['repeat-x', 'repeat-y', 'missing-corner', 'swapped-corner', 'overflow', 'truncated', 'palette', 'interlaced', 'filter'])('fails closed on valid-dimension calibration PNG with %s before artboard navigation', async fault => {
+  const f = await fake(); vi.stubEnv('FAKE_ORCA_MODE', `export-calibration-${fault}`);
+  await expect(captureArtboard({ pageId: 'page-1', worktree: f.root, pageUrl: 'http://127.0.0.1:1/e/secret/board.dc.html', width: 80, height: 48, scale: 1 })).rejects.toMatchObject({ code: 'CAPTURE_FIDELITY_UNVERIFIED' });
+  const calls = (await readFile(f.log, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as string[]);
+  expect(calls.filter(args => args[0] === 'goto')).toHaveLength(1);
+  expect(calls.find(args => args[0] === 'goto')!.join(' ')).toContain('/_capture/80/48/1.html');
+});
+it('serves exact bounded calibration routes under the same authenticated passive CSP', async () => {
+  const root = await setup(); const id = randomUUID();
+  await writeFile(join(root, `${id}.dc.html`), '<p>Artboard</p>', { mode: 0o600 });
+  const server = await startStagingServer({ root, token: 'a'.repeat(43) });
+  try {
+    const board = await fetch(`${server.prefix}/${id}.dc.html`);
+    const response = await fetch(`${server.prefix}/_capture/400/300/2.html`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-security-policy')).toBe(board.headers.get('content-security-policy'));
+    const html = await response.text(); expect(html).toContain('width:400px;height:300px'); expect(html).not.toMatch(/<script|<iframe|<img|https?:|onload=/i);
+    for (const suffix of ['0/300/1', '400/300/4', '400/300/0.5?bad', '4000/4000/3', '1/1/0.5', '400.5/300/1', '9999999999999999999/1/1']) expect((await fetch(`${server.prefix}/_capture/${suffix}.html`)).status).toBe(404);
+    expect((await fetch(`${server.prefix.replace('a'.repeat(43), 'wrong')}/_capture/400/300/2.html`)).status).toBe(404);
+    expect((await fetch(`${server.prefix}/_capture/400/300/2.html`, { method: 'POST' })).status).toBe(405);
+    expect((await fetch(`${server.prefix}/_capture/1/1/1.html`)).status).toBe(200);
+    expect((await fetch(`${server.prefix}/_capture/4/4/0.25.html`)).status).toBe(200);
+  } finally { await server.close(); }
+});
+
+
+it.each([[1, 1, 1], [4, 4, 0.25], [6, 10, 0.5], [13, 17, 2], [13, 17, 3]] as const)('calibrates tiny or padded %i×%i capture at %sx without a new minimum size', async (width, height, scale) => {
+  const f = await fake(); const navigation: string[] = [];
+  const bytes = await captureArtboard({ pageId: 'page-1', worktree: f.root, pageUrl: 'http://127.0.0.1:1/e/secret/board.dc.html', width, height, scale, beforeNavigate: async url => { navigation.push(new URL(url).pathname); } });
+  expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([width * scale, height * scale]);
+  expect(navigation).toEqual([`/e/secret/_capture/${width}/${height}/${scale}.html`, '/e/secret/board.dc.html']);
+});
+
+it.each([0, 1, 2, 3, 4])('verifies RGB/RGBA calibration with PNG filter %i', async filter => {
+  const f = await fake(); vi.stubEnv('FAKE_ORCA_CALIBRATION_FILTER', String(filter)); vi.stubEnv('FAKE_ORCA_CALIBRATION_RGBA', '1');
+  const bytes = await captureArtboard({ pageId: 'page-1', worktree: f.root, pageUrl: 'http://127.0.0.1:1/e/secret/board.dc.html', width: 13, height: 17, scale: 1 });
+  expect(bytes.readUInt32BE(16)).toBe(13);
+});
+
+it('verifies real Chromium calibration pixels at exact ordinary, tiny and reciprocal-scale geometry', async () => {
+  const { chromium } = await import('@playwright/test'); const { verifyCalibration } = await import('../src/export/capture-calibration.js');
+  const root = await setup(); const server = await startStagingServer({ root, token: 'b'.repeat(43) });
+  const browser = await chromium.launch();
+  try {
+    for (const [width, height, scale] of [[400, 300, 1], [400, 300, 2], [400, 300, 3], [1, 1, 1], [4, 4, 0.25], [6, 10, 0.5], [13, 17, 3]]) {
+      const page = await browser.newPage({ viewport: { width: width!, height: height! }, deviceScaleFactor: scale! });
+      expect((await page.goto(`${server.prefix}/_capture/${width}/${height}/${scale}.html`))!.status()).toBe(200);
+      const bytes = await page.screenshot();
+      expect(() => verifyCalibration(bytes, width! * scale!, height! * scale!, scale!), `${width}x${height}@${scale}, PNG ${bytes.readUInt32BE(16)}x${bytes.readUInt32BE(20)}`).not.toThrow();
+      await page.close();
+    }
+  } finally { await browser.close(); await server.close(); }
+}, 30000);
+
+
+it.each(['png', 'pdf'] as const)('keeps only independently calibrated successes in a partial %s export', async format => {
+  const f = await exportFixture();
+  vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs')); vi.stubEnv('FAKE_ORCA_LOG', join(f.root, 'orca')); vi.stubEnv('FAKE_ORCA_PROJECT', f.project); vi.stubEnv('FAKE_ORCA_MODE', 'export-calibration-first');
+  const project = openProject(f.project, { runtimeRoot: f.runtime }); const outputDirectory = join(f.root, 'export');
+  const report = await (format === 'png' ? exportPng : exportPdf)(project, { taskId: f.taskId, outputDirectory, scale: 1 });
+  expect(report.results).toMatchObject([{ ok: false, error: { code: 'CAPTURE_FIDELITY_UNVERIFIED' } }, { ok: true }]);
+  if (format === 'png') { await expect(readFile(join(outputDirectory, `${f.boards[0].id}.png`))).rejects.toMatchObject({ code: 'ENOENT' }); expect((await readFile(join(outputDirectory, `${f.boards[1].id}.png`))).readUInt32BE(16)).toBe(390); }
+  else expect((await PDFDocument.load(await readFile(join(outputDirectory, 'export.pdf')))).getPages().map(page => page.getSize())).toEqual([{ width: 390, height: 844 }]);
+  expect(JSON.parse(await readFile(report.manifest, 'utf8')).results).toEqual(report.results);
+});
+it.each(['png', 'pdf'] as const)('publishes no image/PDF when every %s calibration fails', async format => {
+  const f = await exportFixture();
+  vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs')); vi.stubEnv('FAKE_ORCA_LOG', join(f.root, 'orca')); vi.stubEnv('FAKE_ORCA_PROJECT', f.project); vi.stubEnv('FAKE_ORCA_MODE', 'export-calibration-repeat-y');
+  const project = openProject(f.project, { runtimeRoot: f.runtime }); const outputDirectory = join(f.root, 'export');
+  const report = await (format === 'png' ? exportPng : exportPdf)(project, { taskId: f.taskId, outputDirectory, scale: 1 });
+  expect(report.results).toMatchObject([{ ok: false, error: { code: 'CAPTURE_FIDELITY_UNVERIFIED' } }, { ok: false, error: { code: 'CAPTURE_FIDELITY_UNVERIFIED' } }]);
+  const { readdir } = await import('node:fs/promises'); expect(await readdir(outputDirectory)).toEqual(['manifest.json']);
+});
+
+
+// Actual Orca 1.4.244 captures of an owned passive same-CSP neutral fixture.
+// Chromatic CSS is profile-converted by that host; neutral spatial codes avoid
+// cross-channel tolerance that would make distinct marker colors ambiguous.
+it.each([1, 2, 3])('verifies actual Orca neutral calibration raster at %sx', async scale => {
+  const { verifyCalibration } = await import('../src/export/capture-calibration.js');
+  const bytes = await readFile(resolve(`packages/cli/test/fixtures/calibration-orca-400x300-${scale}x.png`));
+  expect(() => verifyCalibration(bytes, 400 * scale, 300 * scale, scale)).not.toThrow();
 });

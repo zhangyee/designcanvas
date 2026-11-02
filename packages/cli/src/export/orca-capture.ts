@@ -1,3 +1,4 @@
+import { captureGeometry, verifyCalibration } from './capture-calibration.js';
 import { DesignCanvasError } from '@designcanvas/core';
 import { checkOrcaCapture, checkOrcaHost, orcaJson, OrcaHostError, selectLocalWorktree } from '../hosts/orca.js';
 
@@ -30,28 +31,33 @@ export async function closeExportTab(pageId: string, worktree: string): Promise<
   await orcaJson('tab close', ['--page', pageId, '--worktree', selector]);
 }
 export type CaptureScale = 1 | 2 | 3 | 0.5 | 0.25;
-export async function captureArtboard(input: { pageUrl: string; width: number; height: number; scale: CaptureScale; pageId: string; worktree: string }): Promise<Buffer> {
+export async function captureArtboard(input: { pageUrl: string; width: number; height: number; scale: CaptureScale; pageId: string; worktree: string; beforeNavigate?: (url: string) => Promise<void> }): Promise<Buffer> {
   const { width, height, scale } = input;
-  if (![width, height, width * scale, height * scale].every(value => Number.isSafeInteger(value) && value > 0) || ![1, 2, 3, 0.5, 0.25].includes(scale)) throw new DesignCanvasError('INVALID_DIMENSIONS', 'Capture dimensions must produce positive integral pixels');
-  if (width * height * scale * scale > 64_000_000) throw new DesignCanvasError('EXPORT_TOO_LARGE', 'Capture exceeds the 64 million pixel budget');
+  const pixels = captureGeometry(width, height, scale);
+  const calibrationUrl = new URL(`_capture/${width}/${height}/${scale}.html`, new URL('.', input.pageUrl)).href;
   const selector = await selectLocalWorktree(input.worktree);
   const page = ['--page', input.pageId, '--worktree', selector];
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      // Navigation result may echo the credential; never expose or retain it.
-      await orcaJson('goto', [...page, '--url', input.pageUrl]);
-      await orcaJson('viewport', [...page, '--width', String(width), '--height', String(height), '--scale', String(scale)]);
-      // Orca 1.4.244 wait --load hangs after an already completed navigation.
-      // The documented predicate observes readiness without modifying the page.
-      const ready = `document.readyState === 'complete' && Array.from(document.images).every(image => image.complete && image.naturalWidth > 0) && (!document.fonts || document.fonts.status === 'loaded')`;
-      await orcaJson('wait', [...page, '--fn', ready, '--timeout', '5000'], { timeoutMs: 6000 });
-      const result = await orcaJson<{ data?: unknown; format?: unknown }>('full-screenshot', [...page, '--format', 'png'], { timeoutMs: 15000, maximumBytes: 256 * 1024 * 1024 });
-      if (result?.format !== 'png' || typeof result.data !== 'string') throw new OrcaHostError('ORCA_UNSUPPORTED_VERSION');
-      if (!result.data.length || result.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(result.data)) throw new DesignCanvasError('INVALID_SCREENSHOT', 'Orca returned an invalid PNG');
-      const bytes = Buffer.from(result.data, 'base64');
-      if (!validPng(bytes)) throw new DesignCanvasError('INVALID_SCREENSHOT', 'Orca returned an invalid PNG');
-      if (bytes.readUInt32BE(16) !== width * scale || bytes.readUInt32BE(20) !== height * scale) throw new DesignCanvasError('CAPTURE_DIMENSIONS_MISMATCH', 'Captured PNG dimensions do not match the requested artboard');
-      return bytes;
+      for (const calibration of [true, false]) {
+        const pageUrl = calibration ? calibrationUrl : input.pageUrl;
+        await input.beforeNavigate?.(pageUrl);
+        // Navigation result may echo the credential; never expose or retain it.
+        await orcaJson('goto', [...page, '--url', pageUrl]);
+        await orcaJson('viewport', [...page, '--width', String(width), '--height', String(height), '--scale', String(scale)]);
+        // Orca 1.4.244 wait --load hangs after an already completed navigation.
+        // The documented predicate observes readiness without modifying the page.
+        const ready = `document.readyState === 'complete' && Array.from(document.images).every(image => image.complete && image.naturalWidth > 0) && (!document.fonts || document.fonts.status === 'loaded')`;
+        await orcaJson('wait', [...page, '--fn', ready, '--timeout', '5000'], { timeoutMs: 6000 });
+        const result = await orcaJson<{ data?: unknown; format?: unknown }>('full-screenshot', [...page, '--format', 'png'], { timeoutMs: 15000, maximumBytes: 256 * 1024 * 1024 });
+        if (result?.format !== 'png' || typeof result.data !== 'string') throw new OrcaHostError('ORCA_UNSUPPORTED_VERSION');
+        if (!result.data.length || result.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(result.data)) throw new DesignCanvasError('INVALID_SCREENSHOT', 'Orca returned an invalid PNG');
+        const bytes = Buffer.from(result.data, 'base64');
+        if (!validPng(bytes)) throw new DesignCanvasError('INVALID_SCREENSHOT', 'Orca returned an invalid PNG');
+        if (bytes.readUInt32BE(16) !== width * scale || bytes.readUInt32BE(20) !== height * scale) throw new DesignCanvasError('CAPTURE_DIMENSIONS_MISMATCH', 'Captured PNG dimensions do not match the requested artboard');
+        if (calibration) verifyCalibration(bytes, pixels.width, pixels.height, scale);
+        else return bytes;
+      }
     } catch (error) {
       if (error instanceof OrcaHostError && error.code === 'OPEN_TIMEOUT') { if (attempt === 0) continue; throw new DesignCanvasError('EXPORT_TIMEOUT', 'Artboard capture timed out after one retry'); }
       throw error;

@@ -3,6 +3,41 @@ import { appendFileSync, chmodSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { runInNewContext } from 'node:vm';
+function calibrationPng(width, height, fault = '', rgba = false, filter = 0, quantum = 1) {
+  const unitsX = width / quantum, unitsY = height / quantum; const columns = Math.min(3, unitsX); const rows = Math.min(3, unitsY); const channels = rgba ? 4 : 3;
+  const stride = width * channels; const pixels = Buffer.alloc((stride + 1) * height);
+  let previous = Buffer.alloc(stride);
+  const paeth = (a, b, c) => { const p = a + b - c; const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); return pa <= pb && pa <= pc ? a : pb <= pc ? b : c; };
+  for (let y = 0; y < height; y++) {
+    const row = Buffer.alloc(stride);
+    for (let x = 0; x < width; x++) {
+      const sx = fault === 'repeat-x' ? x % Math.max(1, Math.floor(width / 3)) : x;
+      const sy = fault === 'repeat-y' ? y % Math.max(1, Math.floor(height / 3)) : y;
+      let column = Math.min(columns - 1, Math.ceil((Math.floor(sx / quantum) + 1) * columns / unitsX) - 1);
+      let band = Math.min(rows - 1, Math.ceil((Math.floor(sy / quantum) + 1) * rows / unitsY) - 1);
+      if (fault === 'missing-corner' && column === columns - 1 && band === rows - 1) { column = 0; band = 0; }
+      if (fault === 'swapped-corner' && column === 0 && band === 0) { column = columns - 1; band = rows - 1; }
+      const gray = Math.min(255, (band * 3 + column) * 32);
+      row[x * channels] = gray; row[x * channels + 1] = gray; row[x * channels + 2] = gray;
+      if (rgba) row[x * channels + 3] = 255;
+    }
+    const offset = y * (stride + 1); pixels[offset] = filter;
+    for (let i = 0; i < stride; i++) {
+      const a = i < channels ? 0 : row[i - channels], b = previous[i], c = i < channels ? 0 : previous[i - channels];
+      pixels[offset + i + 1] = row[i] - ([0, a, b, Math.floor((a + b) / 2), paeth(a, b, c)][filter] ?? 0);
+    }
+    previous = row;
+  }
+  const crc = bytes => { let n = 0xffffffff; for (const byte of bytes) { n ^= byte; for (let i = 0; i < 8; i++) n = (n >>> 1) ^ ((n & 1) ? 0xedb88320 : 0); } return (n ^ 0xffffffff) >>> 0; };
+  const chunk = (name, body) => { const type = Buffer.from(name), length = Buffer.alloc(4), checksum = Buffer.alloc(4); length.writeUInt32BE(body.length); checksum.writeUInt32BE(crc(Buffer.concat([type, body]))); return Buffer.concat([length, type, body, checksum]); };
+  const header = Buffer.alloc(13); header.writeUInt32BE(width); header.writeUInt32BE(height, 4); header[8] = 8; header[9] = rgba ? 6 : 2;
+  if (fault === 'palette') header[9] = 3;
+  if (fault === 'interlaced') header[12] = 1;
+  if (fault === 'filter') pixels[0] = 5;
+  const data = fault === 'overflow' ? Buffer.concat([pixels, Buffer.alloc(1024 * 1024)]) : fault === 'truncated' ? pixels.subarray(0, pixels.length - 1) : pixels;
+  return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]), chunk('IHDR', header), chunk('IDAT', deflateSync(data)), chunk('IEND', Buffer.alloc(0))]);
+}
+
 const args = process.argv.slice(2);
 const log = process.env.FAKE_ORCA_LOG;
 const mode = process.env.FAKE_ORCA_MODE ?? 'create';
@@ -33,7 +68,8 @@ else if ((mode.startsWith('export') || mode === 'create') && args[0] === 'full-s
     const crc = bytes => { let n = 0xffffffff; for (const byte of bytes) { n ^= byte; for (let i = 0; i < 8; i++) n = (n >>> 1) ^ ((n & 1) ? 0xedb88320 : 0); } return (n ^ 0xffffffff) >>> 0; };
     const chunk = (name, body) => { const type = Buffer.from(name); const length = Buffer.alloc(4); length.writeUInt32BE(body.length); const checksum = Buffer.alloc(4); checksum.writeUInt32BE(crc(Buffer.concat([type, body]))); return Buffer.concat([length, type, body, checksum]); };
     const header = Buffer.alloc(13); header.writeUInt32BE(width); header.writeUInt32BE(height, 4); header[8] = 8; header[9] = 2;
-    const png = Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]), chunk('IHDR', header), chunk('IDAT', deflateSync(Buffer.alloc((width * 3 + 1) * height))), ...(mode === 'export-large' ? [chunk('tEXt', Buffer.alloc(800001, 65))] : []), chunk('IEND', Buffer.alloc(0))]);
+    let png = Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]), chunk('IHDR', header), chunk('IDAT', deflateSync(Buffer.alloc((width * 3 + 1) * height))), ...(mode === 'export-large' ? [chunk('tEXt', Buffer.alloc(800001, 65))] : []), chunk('IEND', Buffer.alloc(0))]);
+    if (state.exportUrl?.includes('/_capture/') || mode.startsWith('export-calibration-')) png = calibrationPng(width, height, mode === 'export-calibration-first' ? (state.width === 800 ? 'repeat-x' : '') : mode.replace('export-calibration-', ''), process.env.FAKE_ORCA_CALIBRATION_RGBA === '1', Number(process.env.FAKE_ORCA_CALIBRATION_FILTER ?? 0), Math.max(1, state.scale ?? 1));
     if (mode === 'export-invalid') png[40] ^= 1;
     emit({ data: png.toString('base64'), format: 'png' });
   }
