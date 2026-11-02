@@ -112,7 +112,7 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
         {layouts.map(layout => {
           const document = state.artboards[layout.id]; const board = state.manifest!.variants.flatMap(variant => variant.artboards).find(board => board.id === layout.id)!;
           const base = drag.preview?.homes.find(home => home.id === board.id) ?? layout; const position = drag.preview?.positions[board.id]; const y = position?.y ?? layout.y;
-          return <ArtboardFrame key={board.id} {...layout} x={base.x} y={y} resetting={drag.resetting} offset={(position?.x ?? base.x) - base.x} pending={state.pending} dragging={drag.preview?.id === board.id && drag.preview.active} name={board.name} selected={selected === board.id} onSelect={() => select(board.id)} onFocus={() => onFocus?.(board.id)} onPreview={document?.interactions.length && onPreview ? mode => onPreview(board.id, mode) : undefined}
+          return <ArtboardFrame key={board.id} {...layout} x={base.x} y={y} resetting={drag.resetting} offset={(position?.x ?? base.x) - base.x} pending={state.pending} dragging={drag.preview?.id === board.id && drag.preview.active} name={board.name} selected={selected === board.id} onSelect={() => select(board.id)} onFocus={() => onFocus?.(board.id)}
             currentName={() => store.state.artboards[board.id]?.name ?? board.name}
             onRename={name => { const current = store.state.artboards[board.id]; return current ? store.execute([{ type: 'artboard.replace', artboard: { ...current, name } }]) : Promise.resolve(false); }}
             onExport={onExport ? () => onExport(board.id) : undefined}

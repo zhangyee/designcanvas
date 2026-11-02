@@ -98,7 +98,7 @@ test('selected editor places Play and panel beside the accessible percent, with 
   await expect.poll(() => capsuleButtons.evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label')))).toEqual(expectedControls);
   for (const name of expectedControls) await expect(page.locator('.studio-title-capsule').getByRole('button', { name, exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Task menu' }).click(); await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeVisible(); await expect(page.getByRole('button', { name: 'Export', exact: true })).toBeVisible(); await page.keyboard.press('Escape');
-  await controls.getByRole('button', { name: 'Preview prototype' }).click(); await expect(page.getByRole('dialog', { name: 'Play options' })).toBeVisible(); await page.keyboard.press('Escape'); await expect(controls.getByRole('button', { name: 'Preview prototype' })).toBeFocused();
+  await controls.getByRole('button', { name: 'Preview prototype' }).click(); await expect(page.getByRole('dialog', { name: 'Prototype preview' })).toHaveAttribute('data-mode', 'fullscreen'); await page.keyboard.press('Escape'); await expect(controls.getByRole('button', { name: 'Preview prototype' })).toBeFocused();
   await viewOptions(page); await page.getByLabel('Canvas theme', { exact: true }).selectOption('light');
   await expect(page.locator('.studio-shell')).toHaveCSS('color-scheme', 'light'); await expect(page.locator('.gjs-frame')).toHaveCSS('color-scheme', 'normal');
   await page.getByLabel('Canvas theme', { exact: true }).selectOption('dark'); await expect(page.locator('.studio-shell')).toHaveCSS('color-scheme', 'dark'); await expect(page.locator('.gjs-frame')).toHaveCSS('color-scheme', 'normal');

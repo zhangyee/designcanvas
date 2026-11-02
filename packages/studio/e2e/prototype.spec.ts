@@ -10,8 +10,7 @@ test('prototype edits select and preview navigates with back and restart; snapsh
   expect(before.taskRevision).toBe(2);
   await page.frameLocator('.gjs-frame').locator(`[data-dc-id="${ids[0]}"]`).click();
   await expect(page.getByLabel('Editor: Page', { exact: true })).toBeVisible();
-  await (await taskAction(page, 'Preview prototype')).click();
-  await page.getByRole('button', { name: 'Play on canvas', exact: true }).click();
+  await page.getByRole('button', { name: 'Preview prototype', exact: true }).click();
   await page.frameLocator('iframe[title="Prototype: Page"]').locator(`[data-dc-id="${ids[0]}"]`).click();
   await expect(page.locator('iframe[title="Prototype: Second"]')).toBeVisible();
   await page.getByRole('button', { name: 'Back', exact: true }).click();
@@ -81,8 +80,7 @@ test('prototype preview keeps form fields static and never executes scripts or r
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard }] });
   const remote: string[] = []; page.on('request', request => { if (request.url().startsWith('https://example.invalid')) remote.push(request.url()); });
   await design.open(); const url = page.url();
-  await (await taskAction(page, 'Preview prototype')).click();
-  await page.getByRole('button', { name: 'Play on canvas', exact: true }).click();
+  await page.getByRole('button', { name: 'Preview prototype', exact: true }).click();
   const frame = page.frameLocator('iframe[title="Prototype: Page"]');
   const input = frame.locator(`[data-dc-id="${field}"]`); await input.click(); await input.press('End'); await input.press('A');
   await expect(input).toHaveValue('Static value');

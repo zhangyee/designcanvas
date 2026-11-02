@@ -49,14 +49,14 @@ for (const width of [650, 1097]) test(`primary controls and view popup own their
   }
 });
 
-for (const mode of ['canvas', 'fullscreen'] as const) test(`static Play ${mode} owns initial focus and the toolbar/iframe Tab cycle`, async ({ page, design }) => {
+test('static fullscreen Play owns initial focus and the toolbar/iframe Tab cycle', async ({ page, design }) => {
   const next = structuredClone(design.artboard); const field = crypto.randomUUID();
   next.nodes.push({ id: field, hidden: false, locked: false });
   (rootComponent(next).components as core.JsonValue[]).push({ tagName: 'input', attributes: { 'data-dc-id': field, value: 'Static value' } });
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard: next }] });
   await design.open(); const editor = await page.locator('.gjs-frame').elementHandle();
   const play = page.getByLabel('Canvas view controls').getByRole('button', { name: 'Preview prototype', exact: true });
-  await play.click(); await page.getByRole('button', { name: mode === 'canvas' ? 'Play on canvas' : 'Play full screen', exact: true }).click();
+  await play.click();
   const preview = page.locator('.prototype-preview');
   await expect(preview.getByRole('button', { name: 'Restart', exact: true })).toBeFocused();
   await expect(page.locator('.studio-workspace')).toHaveAttribute('inert', ''); await expect(page.locator('.studio-dock')).toHaveAttribute('inert', '');
@@ -134,7 +134,6 @@ test('board-only properties hide empty links while node navigation and existing 
 
 test('Play includes a projection without focusable content in both directions of its Tab cycle', async ({ page, design }) => {
   await design.open(); await page.getByLabel('Canvas view controls').getByRole('button', { name: 'Preview prototype', exact: true }).click();
-  await page.getByRole('button', { name: 'Play on canvas', exact: true }).click();
   const preview = page.getByRole('dialog', { name: 'Prototype preview' }); const frame = preview.locator('iframe');
   await expect(page.frameLocator('.prototype-preview iframe').getByText('Layer 1', { exact: true })).toBeVisible();
   await page.keyboard.press('Shift+Tab'); await expect(frame).toBeFocused();
@@ -142,31 +141,21 @@ test('Play includes a projection without focusable content in both directions of
   await page.keyboard.press('Tab'); await expect(frame).toBeFocused(); await page.keyboard.press('Tab'); await expect(preview.getByRole('button', { name: 'Restart' })).toBeFocused();
 });
 
-for (const entry of ['toolbar', 'task', 'artboard']) test(`pending canonical edits disable ${entry} Play entry until saved`, async ({ page, design }) => {
-  if (entry === 'artboard') {
+for (const interactive of [false, true]) test(`pending canonical edits disable global Play on ${interactive ? 'interactive' : 'static'} boards until saved`, async ({ page, design }) => {
+  if (interactive) {
     const second = (await core.readTask(design.project, design.taskId)).variants[0]!.artboards[1]!.id;
     await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard: { ...design.artboard, interactions: [{ triggerNodeId: ids[0]!, event: 'click', action: { type: 'navigate', targetArtboardId: second } }] } }] });
   }
-  await design.open();
-  if (entry === 'toolbar') await page.getByLabel('Canvas view controls').getByRole('button', { name: 'Preview prototype', exact: true }).click();
-  if (entry === 'task') {
-    await page.getByRole('button', { name: 'Close properties', exact: true }).click();
-    await page.getByRole('button', { name: 'Task menu', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Task actions' }).getByRole('button', { name: 'Preview prototype', exact: true }).click();
-  }
-  if (entry === 'artboard') { const play = page.getByRole('button', { name: 'Play Page', exact: true }); await play.focus(); await page.keyboard.press('Enter'); }
+  await design.open({ properties: false, view: 'initial' });
   let release!: () => void; const held = new Promise<void>(resolve => { release = resolve; }); let pending = false;
   await page.route('**/commands', async route => { if (route.request().postDataJSON().command === 'transaction apply') { pending = true; await held; } await route.continue(); });
-  // Keyboard editing can leave the menu open. A title commit also covers the
-  // quiet overview route with no inspector available.
+  // A title commit covers the quiet overview route with no inspector available.
   const title = page.getByRole('textbox', { name: 'Artboard title Page', exact: true }); await title.focus(); await title.fill('Edited page'); await page.keyboard.press('Enter');
   await expect.poll(() => pending).toBe(true);
-  await expect(page.getByRole('button', { name: 'Play on canvas', exact: true })).toBeDisabled();
-  await expect(page.getByRole('button', { name: 'Play full screen', exact: true })).toBeDisabled();
+  const play = page.getByRole('button', { name: 'Preview prototype', exact: true }); await expect(play).toBeDisabled();
   await expect(page.getByRole('dialog', { name: 'Prototype preview' })).toHaveCount(0); await expect(page.locator('.studio-workspace')).not.toHaveAttribute('inert');
-  release(); await expect(page.getByRole('button', { name: 'Play on canvas', exact: true })).toBeEnabled();
-  await page.getByRole('button', { name: 'Play on canvas', exact: true }).click(); await expect(page.getByRole('dialog', { name: 'Prototype preview' })).toBeVisible();
-  expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(entry === 'artboard' ? 3 : 2);
+  release(); await expect(play).toBeEnabled(); await play.click(); await expect(page.getByRole('dialog', { name: 'Prototype preview' })).toHaveAttribute('data-mode', 'fullscreen');
+  expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(interactive ? 3 : 2);
 });
 
 test('the retained Properties toggle keeps keyboard focus when closing a pointer-selected board dock', async ({ page, design }) => {

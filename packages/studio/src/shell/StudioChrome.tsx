@@ -6,11 +6,11 @@ import { Icon } from '../canvas/Icons.js';
 import { ExportPanel } from '../panels/ExportPanel.js';
 import { VariantsPanel } from '../panels/VariantsPanel.js';
 import { SnapshotsPanel } from '../panels/SnapshotsPanel.js';
-export function StudioChrome({ store, state, onProperties, dockOpen, onPreview, tool, onTool, exportRequest, commentMode, onComments }: {
+export function StudioChrome({ store, state, onProperties, dockOpen, tool, onTool, exportRequest, commentMode, onComments }: {
   commentMode: boolean; onComments: () => void;
-  tool: 'select' | 'hand'; onTool: (tool: 'select' | 'hand') => void; exportRequest: number; store: StudioStore; state: StudioState; onProperties: () => void; dockOpen: boolean; onPreview: (id: string, mode: 'canvas' | 'fullscreen') => void;
+  tool: 'select' | 'hand'; onTool: (tool: 'select' | 'hand') => void; exportRequest: number; store: StudioStore; state: StudioState; onProperties: () => void; dockOpen: boolean;
 }) {
-  const [menu, setMenu] = useState<'task' | 'versions' | 'export' | 'play'>();
+  const [menu, setMenu] = useState<'task' | 'versions' | 'export'>();
   const invoker = useRef<HTMLElement | null>(null); const panel = useRef<HTMLDivElement>(null);
   const close = () => { setMenu(undefined); invoker.current?.focus(); };
   const open = (next: typeof menu, target: HTMLElement) => { invoker.current = target; setMenu(previous => previous === next ? undefined : next); };
@@ -28,11 +28,10 @@ export function StudioChrome({ store, state, onProperties, dockOpen, onPreview, 
       <button aria-label="Hand" title="Hand" aria-pressed={!commentMode && tool === 'hand'} onClick={() => onTool('hand')}><Icon name="hand" /></button>
       {state.manifest && !state.manifest.readOnly && <button aria-label="Comments" title="Comments" aria-pressed={commentMode} onClick={onComments}><Icon name="comment" /></button>}
     </div>
-    <div hidden={!menu} ref={panel} className={`studio-popover studio-popover-${menu}`} role="dialog" aria-label={menu === 'task' ? 'Task actions' : menu === 'play' ? 'Play options' : menu === 'export' ? 'Export design' : 'Design versions'}>
-      {menu === 'task' && <><div className="popover-heading"><TaskName name={state.manifest?.name ?? ''} store={store} pending={blocked} label="Task name" /></div><button aria-label={dockOpen ? 'Artboards and layers' : 'Properties'} onClick={() => { setMenu(undefined); onProperties(); }}>Artboards and layers</button>{!dockOpen && <button aria-label="Preview prototype" disabled={!state.active || blocked} onClick={() => setMenu('play')}>Play</button>}<button aria-label="Versions" onClick={() => setMenu('versions')}>Versions <span>Variants & snapshots</span></button><button aria-label="Export" onClick={() => setMenu('export')}>Export design</button></>}
+    <div hidden={!menu} ref={panel} className={`studio-popover studio-popover-${menu}`} role="dialog" aria-label={menu === 'task' ? 'Task actions' : menu === 'export' ? 'Export design' : 'Design versions'}>
+      {menu === 'task' && <><div className="popover-heading"><TaskName name={state.manifest?.name ?? ''} store={store} pending={blocked} label="Task name" /></div><button aria-label={dockOpen ? 'Artboards and layers' : 'Properties'} onClick={() => { setMenu(undefined); onProperties(); }}>Artboards and layers</button><button aria-label="Versions" onClick={() => setMenu('versions')}>Versions <span>Variants & snapshots</span></button><button aria-label="Export" onClick={() => setMenu('export')}>Export design</button></>}
       {menu === 'versions' && <><div className="popover-heading">Versions<button aria-label="Close versions" onClick={close}><Icon name="close" /></button></div><VariantsPanel store={store} state={state} /><SnapshotsPanel store={store} state={state} /></>}
       <div hidden={menu !== 'export'}><div className="popover-heading">Export design<button aria-label="Close export" onClick={close}><Icon name="close" /></button></div><ExportPanel store={store} state={state} currentArtboardRequest={exportRequest} /></div>
-      {menu === 'play' && <>{(['canvas', 'fullscreen'] as const).map(mode => <button key={mode} disabled={blocked || !state.active} onClick={() => { if (state.active) onPreview(state.active.id, mode); setMenu(undefined); }}>{mode === 'canvas' ? 'Play on canvas' : 'Play full screen'}</button>)}</>}
     </div>
   </div>;
 }

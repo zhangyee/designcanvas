@@ -62,7 +62,7 @@ test('artboard and layer context commit width background radius and text once pe
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(5);
 });
 
-test('task actions and both static Play modes remain reachable without revisions', async ({ page, design }) => {
+test('task actions and direct static fullscreen Play remain reachable without revisions', async ({ page, design }) => {
   await design.open({ properties: false, view: 'initial' }); await page.getByRole('button', { name: 'Task menu', exact: true }).click();
   await page.getByRole('button', { name: 'Versions', exact: true }).click();
   await expect(page.getByLabel('Snapshot name', { exact: true })).toBeVisible();
@@ -70,12 +70,10 @@ test('task actions and both static Play modes remain reachable without revisions
   await page.keyboard.press('Escape');
   await (await taskAction(page, 'Export')).click(); await expect(page.getByLabel('Export format', { exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
-  for (const mode of ['Play on canvas', 'Play full screen']) {
-    await (await taskAction(page, 'Preview prototype')).click(); await page.getByRole('button', { name: mode, exact: true }).click();
-    const preview = page.getByRole('dialog', { name: 'Prototype preview', exact: true }); await expect(preview).toBeVisible();
-    await expect(preview).toHaveAttribute('data-mode', mode === 'Play full screen' ? 'fullscreen' : 'canvas');
-    await page.getByRole('button', { name: 'Close preview', exact: true }).click();
-  }
+  await page.getByRole('button', { name: 'Preview prototype', exact: true }).click();
+  const preview = page.getByRole('dialog', { name: 'Prototype preview', exact: true }); await expect(preview).toBeVisible();
+  await expect(preview).toHaveAttribute('data-mode', 'fullscreen');
+  await page.getByRole('button', { name: 'Close preview', exact: true }).click();
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
 });
 
@@ -120,7 +118,8 @@ test('light and warm view themes carry through to Properties and floating menus 
     await page.keyboard.press('Escape');
     await page.locator('.canvas-artboard').first().hover();
     await page.getByLabel('Canvas view controls', { exact: true }).getByRole('button', { name: 'Preview prototype', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: 'Play options' })).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(page.getByRole('dialog', { name: 'Prototype preview' })).toHaveAttribute('data-mode', 'fullscreen');
+    await expect(page.locator('.prototype-preview .toolbar')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
     await page.keyboard.press('Escape');
   }
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);

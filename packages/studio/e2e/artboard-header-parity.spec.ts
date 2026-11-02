@@ -29,7 +29,11 @@ test('passive Focus uses the clicked board without writes or replacing the sole 
   await page.keyboard.press('Escape'); await expect(focus).toBeFocused(); expect(await revision(design)).toBe(1);
 });
 
-test('direct passive Export binds current scope to the clicked board without canonical writes', async ({ page, design }) => {
+for (const interactive of [false, true]) test(`direct passive ${interactive ? 'interactive' : 'static'} Export binds current scope to the clicked board without canonical writes`, async ({ page, design }) => {
+  if (interactive) {
+    const task = await core.readTask(design.project, design.taskId); const second = task.variants[0]!.artboards[1]!.id;
+    await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard: { ...design.artboard, id: second, name: 'Second', interactions: [{ triggerNodeId: ids[0]!, event: 'click', action: { type: 'navigate', targetArtboardId: design.artboard.id } }] } }] });
+  }
   await design.open({ properties: false, view: 'initial' });
   const second = (await core.readTask(design.project, design.taskId)).variants[0]!.artboards[1]!.id;
   const requests: { command: string; artboardIds: string[] }[] = [];
@@ -46,22 +50,8 @@ test('direct passive Export binds current scope to the clicked board without can
   const activeAction = page.getByRole('button', { name: 'Export Second', exact: true }); await activeAction.focus(); await page.keyboard.press('Enter');
   await expect(dialog.getByLabel('Export scope', { exact: true })).toHaveValue('current');
   await dialog.getByRole('button', { name: 'Export artboards', exact: true }).click(); await expect.poll(() => requests.length).toBe(2); expect(requests[1]!.artboardIds).toEqual([second]);
-  await page.keyboard.press('Escape'); await expect(activeAction).toBeFocused(); expect(await revision(design)).toBe(1);
+  await page.keyboard.press('Escape'); await expect(activeAction).toBeFocused(); expect(await revision(design)).toBe(interactive ? 2 : 1);
 });
-
-test('only linked prototype boards replace Focus with Play and preserve navigation and both play modes', async ({ page, design }) => {
-  const task = await core.readTask(design.project, design.taskId); const second = task.variants[0]!.artboards[1]!.id;
-  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard: { ...design.artboard, interactions: [{ triggerNodeId: ids[0]!, event: 'click', action: { type: 'navigate', targetArtboardId: second } }] } }] });
-  await design.open();
-  const actions = page.locator('.canvas-artboard').first().locator('.dc-btns > button'); expect(await actions.evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label')))).toEqual(['Export Page', 'Play Page']);
-  const play = page.getByRole('button', { name: 'Play Page', exact: true }); await play.focus(); await page.keyboard.press('Enter'); await page.keyboard.press('Escape'); await expect(play).toBeFocused();
-  await play.click(); await page.getByRole('button', { name: 'Play on canvas', exact: true }).click();
-  await page.frameLocator('iframe[title="Prototype: Page"]').locator(`[data-dc-id="${ids[0]}"]`).click(); await expect(page.locator('iframe[title="Prototype: Second"]')).toBeVisible();
-  await page.getByRole('button', { name: 'Close preview', exact: true }).click(); await expect(play).toBeFocused();
-  await play.click(); await page.getByRole('button', { name: 'Play full screen', exact: true }).click(); await expect(page.getByRole('dialog', { name: 'Prototype preview' })).toBeVisible();
-  expect(await revision(design)).toBe(2);
-});
-
 
 test('pending canonical edits disable direct Focus and Export on active and passive boards', async ({ page, design }) => {
   await design.open(); let release!: () => void; const held = new Promise<void>(resolve => { release = resolve; });
