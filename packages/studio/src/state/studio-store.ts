@@ -48,8 +48,14 @@ export class StudioStore {
   }
   async activate(id: string) {
     if (this.state.manifest?.readOnly) return;
-    if (this.state.pending) return;
     const request = ++this.request;
+    const busy = () => this.state.pending || this.refreshes > 0 || !!this.queue?.pending;
+    if (busy()) {
+      // A native blur can submit a draft before the passive board's click.
+      // Preserve the latest intent without interrupting its save or refresh.
+      await new Promise<void>(resolve => { const unsubscribe = this.subscribe(() => { if (!busy()) { unsubscribe(); resolve(); } }); });
+      if (request !== this.request || this.state.manifest?.readOnly || !this.state.manifest?.variants.some(variant => variant.artboards.some(board => board.id === id))) return;
+    }
     // Unmount the old editor before fetching another canonical document.
     this.update({ active: undefined, selected: [] });
     try { const active = await this.client.artboard(id); if (request === this.request) this.update({ active, activeVariantId: this.state.manifest?.variants.find(variant => variant.artboards.some(board => board.id === id))?.id, artboards: { ...this.state.artboards, [id]: active }, error: undefined }); }

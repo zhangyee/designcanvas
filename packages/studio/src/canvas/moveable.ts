@@ -30,6 +30,7 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
     const unregisterChrome = registerEditorChrome(body.ownerDocument, [moveable.getControlBoxElement(), ...Array.from(body.children).filter(element => !existingChildren.has(element))]);
     const inline = attachInlineText(body, document, store);
     let targets: HTMLElement[] = []; let changed = false;
+    let gesture: object | undefined;
     const originals = new Map<HTMLElement, string>();
     const origins = new Map<HTMLElement, { x: number; y: number }>();
     const setSelection = (ids: string[]) => {
@@ -46,21 +47,23 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
     // libraries on the same press cancels Moveable's drag state midway through a gesture.
     selecto.on('dragStart', event => { if ((event.inputEvent.target as Element).closest('[data-dc-id],.moveable-control-box')) event.stop(); });
     selecto.on('selectEnd', event => { if (store.state.pending) return; const ids = event.selected.map(element => element.getAttribute('data-dc-id')!).filter(Boolean); store.select(ids); setSelection(ids); });
-    const start = () => {
+    const start = (owner: object) => {
       if (inline.editing) return false;
-      try { assertEditable(document, targets.map(target => target.dataset.dcId!)); store.begin(); changed = false; for (const target of targets) {
+      let began = false;
+      try { assertEditable(document, targets.map(target => target.dataset.dcId!)); store.begin(); began = true; gesture = owner; changed = false; for (const target of targets) {
         originals.set(target, target.getAttribute('style') ?? '');
         const computed = body.ownerDocument.defaultView!.getComputedStyle(target);
         // offsetLeft/Top are used pixels in the actual containing block, unlike
         // canonical left/top which may come from CSS, percentages, or normal flow.
         origins.set(target, { x: target.offsetLeft - (parseFloat(computed.marginLeft) || 0), y: target.offsetTop - (parseFloat(computed.marginTop) || 0) });
       } return true; }
-      catch (error) { store.fail(error); return false; }
+      catch (error) { if (began) abort(owner); store.fail(error); return false; }
     };
     const reset = () => { for (const [target, style] of originals) target.setAttribute('style', style); originals.clear(); origins.clear(); };
-    const finish = (operations: Operation[]) => { reset(); if (changed) void store.end(operations); else store.cancel(); };
-    moveable.on('dragStart', event => { if (!start()) event.stop(); });
-    moveable.on('drag', event => { changed = true; (event.target as HTMLElement).style.transform = event.transform; });
+    const abort = (owner = gesture) => { if (!owner || gesture !== owner) return; gesture = undefined; moveable.stopDrag(); reset(); store.cancel(); };
+    const finish = (owner: object, operations: Operation[]) => { if (gesture !== owner) return; gesture = undefined; reset(); if (changed) void store.end(operations); else store.cancel(); };
+    moveable.on('dragStart', event => { if (!start(event.datas)) event.stop(); });
+    moveable.on('drag', event => { if (gesture !== event.datas) return; changed = true; (event.target as HTMLElement).style.transform = event.transform; });
     const dragOperations = (target: HTMLElement, delta: number[]): Operation[] => {
       const id = target.dataset.dcId!; const layer = layers(document).find(item => item.id === id)!;
       const rect = target.parentElement?.getBoundingClientRect();
@@ -84,19 +87,20 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
       } : {};
       return endDrag(document, id, { x: delta[0] ?? 0, y: delta[1] ?? 0, mode, index, ...(origins.has(target) ? { origin: origins.get(target)! } : {}), ...grid });
     };
-    moveable.on('dragEnd', event => { try { finish(event.lastEvent ? dragOperations(event.target as HTMLElement, event.lastEvent.beforeTranslate) : []); } catch (error) { reset(); store.cancel(); store.fail(error); } });
-    moveable.on('resizeStart', event => { if (!start()) event.stop(); });
-    moveable.on('resize', event => { changed = true; const target = event.target as HTMLElement; target.style.width = `${event.width}px`; target.style.height = `${event.height}px`; target.style.transform = event.drag.transform; });
+    moveable.on('dragEnd', event => { if (gesture !== event.datas) return; try { finish(event.datas, event.lastEvent ? dragOperations(event.target as HTMLElement, event.lastEvent.beforeTranslate) : []); } catch (error) { abort(event.datas); store.fail(error); } });
+    moveable.on('resizeStart', event => { if (!start(event.datas)) event.stop(); });
+    moveable.on('resize', event => { if (gesture !== event.datas) return; changed = true; const target = event.target as HTMLElement; target.style.width = `${event.width}px`; target.style.height = `${event.height}px`; target.style.transform = event.drag.transform; });
     const resizeOperations = (target: HTMLElement, delta?: number[]) => {
       const operations = [...patchProperties(document, [target.dataset.dcId!], ['style', 'width'], target.style.width), ...patchProperties(document, [target.dataset.dcId!], ['style', 'height'], target.style.height)];
       const display = target.parentElement ? body.ownerDocument.defaultView!.getComputedStyle(target.parentElement).display : '';
       if (delta && delta.some(value => value !== 0) && !display.includes('flex') && !display.includes('grid')) operations.push(...endDrag(document, target.dataset.dcId!, { x: delta[0] ?? 0, y: delta[1] ?? 0, mode: 'Free', ...(origins.has(target) ? { origin: origins.get(target)! } : {}) }));
       return operations;
     };
-    moveable.on('resizeEnd', event => { try { finish(resizeOperations(event.target as HTMLElement, event.lastEvent?.drag.beforeDist)); } catch (error) { reset(); store.cancel(); store.fail(error); } });
-    moveable.on('dragGroupStart', event => { if (!start()) event.stop(); });
-    moveable.on('dragGroup', event => { changed = true; for (const child of event.events) (child.target as HTMLElement).style.transform = child.transform; });
+    moveable.on('resizeEnd', event => { if (gesture !== event.datas) return; try { finish(event.datas, resizeOperations(event.target as HTMLElement, event.lastEvent?.drag.beforeDist)); } catch (error) { abort(event.datas); store.fail(error); } });
+    moveable.on('dragGroupStart', event => { if (!start(event.datas)) event.stop(); });
+    moveable.on('dragGroup', event => { if (gesture !== event.datas) return; changed = true; for (const child of event.events) (child.target as HTMLElement).style.transform = child.transform; });
     moveable.on('dragGroupEnd', event => {
+      if (gesture !== event.datas) return;
       try {
         let next = document; const operations: Operation[] = [];
         for (const child of event.events) if (child.lastEvent) {
@@ -106,12 +110,12 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
             const replacement = reorder[0]; if (replacement?.type === 'artboard.replace') next = replacement.artboard;
           } else operations.push(operation);
         }
-        finish(next !== document ? [{ type: 'artboard.replace', artboard: next }, ...operations] : operations);
-      } catch (error) { reset(); store.cancel(); store.fail(error); }
+        finish(event.datas, next !== document ? [{ type: 'artboard.replace', artboard: next }, ...operations] : operations);
+      } catch (error) { abort(event.datas); store.fail(error); }
     });
-    moveable.on('resizeGroupStart', event => { if (!start()) event.stop(); });
-    moveable.on('resizeGroup', event => { changed = true; for (const child of event.events) { const target = child.target as HTMLElement; target.style.width = `${child.width}px`; target.style.height = `${child.height}px`; target.style.transform = child.drag.transform; } });
-    moveable.on('resizeGroupEnd', event => { try { finish(event.events.flatMap(child => resizeOperations(child.target as HTMLElement, child.lastEvent?.drag.beforeDist))); } catch (error) { reset(); store.cancel(); store.fail(error); } });
+    moveable.on('resizeGroupStart', event => { if (!start(event.datas)) event.stop(); });
+    moveable.on('resizeGroup', event => { if (gesture !== event.datas) return; changed = true; for (const child of event.events) { const target = child.target as HTMLElement; target.style.width = `${child.width}px`; target.style.height = `${child.height}px`; target.style.transform = child.drag.transform; } });
+    moveable.on('resizeGroupEnd', event => { if (gesture !== event.datas) return; try { finish(event.datas, event.events.flatMap(child => resizeOperations(child.target as HTMLElement, child.lastEvent?.drag.beforeDist))); } catch (error) { abort(event.datas); store.fail(error); } });
     let pendingPress: MouseEvent | undefined;
     let shiftSelectionTarget: HTMLElement | undefined;
     const releasePress = () => { pendingPress = undefined; };
@@ -120,6 +124,10 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
       if (event.button !== 0 || inline.editing) return;
       const target = (event.target as Element).closest<HTMLElement>('[data-dc-id]');
       if (!target || (event.target as Element).closest('.moveable-control-box')) return;
+      // Route the press before a selected ancestor's native Gesto listener.
+      // Otherwise it begins the ancestor transaction before this handler changes
+      // targets, and replacing that Gesto loses its terminal dragEnd.
+      event.stopPropagation();
       if (event.shiftKey) { shiftSelectionTarget = target; const id = target.dataset.dcId!; const ids = targets.map(item => item.dataset.dcId!); const next = ids.includes(id) ? ids.filter(item => item !== id) : [...ids, id]; store.select(next); setSelection(next); return; }
       if (!targets.includes(target)) {
         pendingPress = event;
@@ -142,11 +150,11 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
       // selection is disabled and cannot resolve a selectable model here.
       if (target && event.button === 0 && event.shiftKey && (event.target as Element).closest('[data-dc-id]') === target) event.stopPropagation();
     };
-    body.addEventListener('mousedown', down);
+    body.addEventListener('mousedown', down, true);
     body.addEventListener('click', click, true);
     body.ownerDocument.addEventListener('mouseup', releasePress, true);
     window.addEventListener('mouseup', releasePress, true);
-    cleanup = () => { inline.destroy(); releasePress(); shiftSelectionTarget = undefined; body.removeEventListener('mousedown', down); body.removeEventListener('click', click, true); body.ownerDocument.removeEventListener('mouseup', releasePress, true); window.removeEventListener('mouseup', releasePress, true); unregisterChrome(); moveable.destroy(); selecto.destroy(); };
+    cleanup = () => { abort(); inline.destroy(); releasePress(); shiftSelectionTarget = undefined; body.removeEventListener('mousedown', down, true); body.removeEventListener('click', click, true); body.ownerDocument.removeEventListener('mouseup', releasePress, true); window.removeEventListener('mouseup', releasePress, true); unregisterChrome(); moveable.destroy(); selecto.destroy(); };
   };
   editor.on('load', mount); editor.on('canvas:frame:load:body', mount);
   return { select: (ids: string[]) => updateSelection(ids), destroy: () => { editor.off('load', mount); editor.off('canvas:frame:load:body', mount); cleanup(); mountedBody = undefined; } };

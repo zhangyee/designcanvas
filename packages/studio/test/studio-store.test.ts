@@ -66,3 +66,31 @@ it('keeps refresh failure separate from connection and historical errors until c
   store.connection('offline'); expect(store.state.refreshFailed).toBe(false); store.connection('saved'); expect(store.state.refreshFailed).toBe(false);
   await store.reconnect(); expect(store.state.refreshFailed).toBe(false);
 });
+it.each([false, true])('defers only the latest activation through canonical refresh and ignores deleted targets (deleted: %s)', async deleted => {
+  const a = board(); const b = { ...board(), name: 'B' }; const c = { ...board(), name: 'C' };
+  let documents = [a, b, c]; let revision = 1; let release!: () => void; let gate: Promise<void> | undefined;
+  const reads: string[] = [];
+  const client = createStudioClient(async (url, init) => {
+    let value: unknown;
+    if (url === '/session') value = { taskId: 'task', csrf: 'csrf' };
+    else if (String(url).endsWith('/manifest')) {
+      if (gate) await gate;
+      value = { schemaVersion: 1, taskId: 'task', taskRevision: revision, name: 'Task', variants: [{ id: 'variant', number: 1, name: 'Variant', artboards: documents.map(document => ({ id: document.id, name: document.name, object: document.id })) }] };
+    } else {
+      const id = JSON.parse(String(init?.body)).input.artboardId as string; reads.push(id);
+      value = { ok: true, data: { artboard: documents.find(document => document.id === id) } };
+    }
+    return new Response(JSON.stringify(value));
+  });
+  const store = new StudioStore(client); await store.load(); reads.length = 0;
+  gate = new Promise<void>(resolve => { release = resolve; }); revision = 2;
+  if (deleted) documents = [a, b];
+  store.receive({ revision, changedArtboards: deleted ? [c.id] : [] });
+  const first = store.activate(b.id); const latest = store.activate(c.id);
+  expect(store.state.active!.id).toBe(a.id); expect(() => store.begin()).toThrow('CONTEXT_REFRESHING');
+  release(); await Promise.all([first, latest]);
+  await vi.waitFor(() => expect(store.state.pending).toBe(false));
+  expect(store.state.active!.id).toBe(deleted ? a.id : c.id);
+  expect(reads).not.toContain(b.id);
+  if (deleted) expect(reads).not.toContain(c.id);
+});
