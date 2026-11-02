@@ -1,4 +1,8 @@
 import { expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import * as core from '../../core/src/index.js';
 import { StudioStore } from '../src/state/studio-store.js';
 import { createStudioClient } from '../src/api/client.js';
 import { board } from './editing-fixture.js';
@@ -93,4 +97,68 @@ it.each([false, true])('defers only the latest activation through canonical refr
   expect(store.state.active!.id).toBe(deleted ? a.id : c.id);
   expect(reads).not.toContain(b.id);
   if (deleted) expect(reads).not.toContain(c.id);
+});
+
+it('holds the rejected-save recovery lifetime so a late context read cannot replace the latest activation', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dc-store-recovery-'));
+  const gate = () => { let release!: () => void; const promise = new Promise<void>(resolve => { release = resolve; }); return { promise, release }; };
+  const transaction = gate(); const reconnect = gate(); const recovery = gate();
+  const reconnectStarted = gate(); const recoveryStarted = gate();
+  try {
+    const project = await core.initializeProject(root, { runtimeRoot: join(root, 'runtime') });
+    const task = await core.createTask(project, { name: 'Recovery activation' });
+    const a = board(); const b = { ...board(), name: 'B' }; const c = { ...board(), name: 'C' };
+    await core.applyTransaction(project, { schemaVersion: 1, taskId: task.taskId, baseTaskRevision: 0, operations: [{ type: 'variant.create', variantId: crypto.randomUUID(), artboards: [a, b, c] }] });
+    const readBoard = async (id: string) => {
+      const manifest = await core.readTask(project, task.taskId);
+      const ref = manifest.variants.flatMap(variant => variant.artboards).find(board => board.id === id)!;
+      return JSON.parse(Buffer.from(await core.getObject(core.openTask(project, task.taskId), ref.object)).toString()) as core.ArtboardDocumentV1;
+    };
+    let manifestReads = 0; let recovering = false; let recoveryId: string | undefined; let attempts = 0;
+    const client = createStudioClient(async (url, init) => {
+      let value: unknown;
+      if (url === '/session') value = { taskId: task.taskId, csrf: 'csrf' };
+      else if (String(url).endsWith('/manifest')) {
+        if (++manifestReads === 3) { reconnectStarted.release(); await reconnect.promise; recovering = true; }
+        value = await core.readTaskView(project, task.taskId);
+      } else {
+        const body = JSON.parse(String(init?.body)) as { command: string; input: core.TransactionV1 & { artboardId: string } };
+        if (body.command === 'transaction apply') {
+          attempts++; await transaction.promise;
+          try { value = { ok: true, data: await core.applyTransaction(project, body.input) }; }
+          catch (error) { const conflict = error as core.DesignCanvasError; return new Response(JSON.stringify({ error: { code: conflict.code, message: conflict.message, details: conflict.details } }), { status: 409 }); }
+        } else {
+          if (recovering && !recoveryId) { recoveryId = body.input.artboardId; recoveryStarted.release(); await recovery.promise; }
+          value = { ok: true, data: { artboard: await readBoard(body.input.artboardId) } };
+        }
+      }
+      return new Response(JSON.stringify(value));
+    });
+    const store = new StudioStore(client); await store.load();
+    const activeIds: string[] = [];
+    store.subscribe(() => { if (store.state.active) activeIds.push(store.state.active.id); });
+    const saving = store.execute([{ type: 'node.patch', artboardId: a.id, nodeId: a.nodes[0]!.id, path: ['style', 'color'], value: 'blue' }]);
+    await vi.waitFor(() => expect(attempts).toBe(1));
+    const external = await core.applyTransaction(project, { schemaVersion: 1, taskId: task.taskId, baseTaskRevision: 1, operations: [{ type: 'node.patch', artboardId: a.id, nodeId: a.nodes[0]!.id, path: ['style', 'color'], value: 'red' }] });
+    store.receive(external); const first = store.activate(b.id); transaction.release();
+    await reconnectStarted.promise;
+    // On the broken path B has already escaped the barrier. Let that read
+    // complete, while a correct path remains pending on canonical A.
+    await vi.waitFor(() => expect(store.state.pending || store.state.active?.id === b.id).toBe(true));
+    const pendingDuringReconnect = store.state.pending;
+    reconnect.release(); await recoveryStarted.promise;
+    const pendingDuringRecovery = store.state.pending; const latest = store.activate(c.id);
+    // Exercise the old late-B-over-C interleaving without waiting for an early
+    // activation on the fixed path, where the recovery lifetime still owns it.
+    await vi.waitFor(() => expect(store.state.pending || store.state.active?.id === c.id).toBe(true));
+    recovery.release(); expect(await saving).toBe(false); await Promise.all([first, latest]);
+    expect(store.state.active!.name).toBe('C');
+    expect(activeIds.slice(activeIds.indexOf(c.id) + 1)).not.toContain(b.id);
+    expect(pendingDuringReconnect).toBe(true); expect(pendingDuringRecovery).toBe(true); expect(recoveryId).toBe(a.id);
+    expect(store.state.pending).toBe(false); expect(store.state.status).toBe('conflict'); expect(store.state.canUndo).toBe(false);
+    expect((await core.readTask(project, task.taskId)).taskRevision).toBe(2); expect(attempts).toBe(1);
+    const canonical = await readBoard(a.id);
+    expect(JSON.stringify(canonical.projectData)).toContain('"color":"red"');
+    expect(JSON.stringify(canonical.projectData)).not.toContain('"color":"blue"');
+  } finally { transaction.release(); reconnect.release(); recovery.release(); await rm(root, { recursive: true, force: true }); }
 });

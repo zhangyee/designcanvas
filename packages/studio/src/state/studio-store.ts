@@ -23,13 +23,15 @@ export class StudioStore {
   private ownRevision?: number; private before: StudioState | undefined; private request = 0;
   private gestureBase = 0; private concurrent = false;
   private refreshes = 0;
+  /** Own the complete end/recovery lifetime, beyond queue and refresh completion. */
+  private endings = 0;
   constructor(readonly client: StudioClient) {}
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   snapshot = () => this.state;
   private update(change: Partial<StudioState>) { this.state = { ...this.state, ...change }; for (const listener of this.listeners) listener(); }
   private schedule(event: RevisionEvent, manifest?: TaskReadView) {
     this.refreshes++; this.update({ pending: true });
-    this.updates = this.updates.then(() => this.refresh(event, manifest)).catch(error => { this.update({ status: 'offline', refreshFailed: true }); this.fail(error); }).finally(() => { this.refreshes--; if (!this.refreshes && !this.queue?.pending) this.update({ pending: false }); });
+    this.updates = this.updates.then(() => this.refresh(event, manifest)).catch(error => { this.update({ status: 'offline', refreshFailed: true }); this.fail(error); }).finally(() => { this.refreshes--; if (!this.refreshes && !this.queue?.pending && !this.endings) this.update({ pending: false }); });
   }
   async load() {
     try {
@@ -49,7 +51,7 @@ export class StudioStore {
   async activate(id: string) {
     if (this.state.manifest?.readOnly) return;
     const request = ++this.request;
-    const busy = () => this.state.pending || this.refreshes > 0 || !!this.queue?.pending;
+    const busy = () => this.state.pending || this.endings > 0 || this.refreshes > 0 || !!this.queue?.pending;
     if (busy()) {
       // A native blur can submit a draft before the passive board's click.
       // Preserve the latest intent without interrupting its save or refresh.
@@ -77,7 +79,8 @@ export class StudioStore {
   cancel() { this.queue?.cancel(); this.update({ pending: false }); }
   async end(operations: Operation[], remember = true) {
     if (!this.queue) return false;
-    this.update({ status: 'saving' });
+    this.endings++;
+    this.update({ status: 'saving', pending: true });
     try {
       await this.queue.end(operations); await this.updates;
       if (operations.some(operation => ['snapshot.restore', 'variant.create', 'variant.delete'].includes(operation.type))) { this.history = []; this.future = []; }
@@ -110,7 +113,7 @@ export class StudioStore {
       if (id) try { this.update({ active: await this.client.artboard(id) }); } catch { /* Offline keeps last canonical state. */ }
       this.update({ status: this.queue.status }); this.fail(error);
       return false;
-    } finally { this.before = undefined; this.update({ pending: false, canUndo: !!this.history.length, canRedo: !!this.future.length }); }
+    } finally { this.endings--; this.before = undefined; this.update({ pending: this.endings > 0 || this.refreshes > 0 || !!this.queue.pending, canUndo: !!this.history.length, canRedo: !!this.future.length }); }
   }
   async execute(operations: Operation[], remember = true, expectedRevision?: number) {
     if (expectedRevision !== undefined && (expectedRevision !== this.state.manifest?.taskRevision || this.state.pending)) { this.fail(new Error('Text draft discarded because the canonical design changed.')); return false; }
