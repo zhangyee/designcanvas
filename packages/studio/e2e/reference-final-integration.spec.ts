@@ -143,6 +143,10 @@ test('Play includes a projection without focusable content in both directions of
 });
 
 for (const entry of ['toolbar', 'task', 'artboard']) test(`pending canonical edits disable ${entry} Play entry until saved`, async ({ page, design }) => {
+  if (entry === 'artboard') {
+    const second = (await core.readTask(design.project, design.taskId)).variants[0]!.artboards[1]!.id;
+    await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard: { ...design.artboard, interactions: [{ triggerNodeId: ids[0]!, event: 'click', action: { type: 'navigate', targetArtboardId: second } }] } }] });
+  }
   await design.open();
   if (entry === 'toolbar') await page.getByLabel('Canvas view controls').getByRole('button', { name: 'Preview prototype', exact: true }).click();
   if (entry === 'task') {
@@ -162,7 +166,7 @@ for (const entry of ['toolbar', 'task', 'artboard']) test(`pending canonical edi
   await expect(page.getByRole('dialog', { name: 'Prototype preview' })).toHaveCount(0); await expect(page.locator('.studio-workspace')).not.toHaveAttribute('inert');
   release(); await expect(page.getByRole('button', { name: 'Play on canvas', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Play on canvas', exact: true }).click(); await expect(page.getByRole('dialog', { name: 'Prototype preview' })).toBeVisible();
-  expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(2);
+  expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(entry === 'artboard' ? 3 : 2);
 });
 
 test('the retained Properties toggle keeps keyboard focus when closing a pointer-selected board dock', async ({ page, design }) => {

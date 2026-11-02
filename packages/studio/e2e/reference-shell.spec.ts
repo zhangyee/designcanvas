@@ -119,9 +119,9 @@ test('light and warm view themes carry through to Properties and floating menus 
     await expect(page.getByRole('dialog', { name: 'Task actions' })).toHaveCSS('background-color', 'rgb(255, 255, 255)');
     await page.keyboard.press('Escape');
     await page.locator('.canvas-artboard').first().hover();
-    await page.getByLabel('Play Page', { exact: true }).click();
-    await expect(page.locator('.canvas-artboard .dc-menu')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
-    await page.getByLabel('Play Page', { exact: true }).press('Escape');
+    await page.getByLabel('Canvas view controls', { exact: true }).getByRole('button', { name: 'Preview prototype', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'Play options' })).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await page.keyboard.press('Escape');
   }
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
 });

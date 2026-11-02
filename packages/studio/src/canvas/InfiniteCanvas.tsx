@@ -16,12 +16,12 @@ import { useViewport, viewportPreferenceKey } from './useViewport.js';
 export interface InfiniteCanvasProps {
   store: StudioStore; state: StudioState; selectedArtboardId?: string | undefined;
   onBackgroundDismiss?: (() => void) | undefined;
-  onSelectArtboard?: ((id: string) => void) | undefined; onOpenProperties?: (() => void) | undefined;
+  onSelectArtboard?: ((id: string) => void) | undefined;
   onToggleProperties?: (() => void) | undefined; dockOpen?: boolean | undefined; tool?: 'select' | 'hand'; onExport?: ((id: string) => void) | undefined;
   onReviewBrief?: (() => void) | undefined; onFocus?: ((id: string) => void) | undefined;
   onPreview?: ((id: string, mode: 'canvas' | 'fullscreen') => void) | undefined;
 }
-export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtboard, onBackgroundDismiss, onOpenProperties, onPreview, onReviewBrief, dockOpen = false, tool = 'select', onExport, onFocus, onToggleProperties }: InfiniteCanvasProps) {
+export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtboard, onBackgroundDismiss, onPreview, onReviewBrief, dockOpen = false, tool = 'select', onExport, onFocus, onToggleProperties }: InfiniteCanvasProps) {
   const host = useRef<HTMLDivElement>(null); const world = useRef<HTMLDivElement>(null);
   const preferenceKey = state.projectHash && state.manifest ? viewportPreferenceKey(state.projectHash, state.manifest.taskId) : undefined;
   const activeSeen = useRef<string | undefined>(undefined);
@@ -112,10 +112,10 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
         {layouts.map(layout => {
           const document = state.artboards[layout.id]; const board = state.manifest!.variants.flatMap(variant => variant.artboards).find(board => board.id === layout.id)!;
           const base = drag.preview?.homes.find(home => home.id === board.id) ?? layout; const position = drag.preview?.positions[board.id]; const y = position?.y ?? layout.y;
-          return <ArtboardFrame key={board.id} {...layout} x={base.x} y={y} resetting={drag.resetting} offset={(position?.x ?? base.x) - base.x} pending={state.pending} dragging={drag.preview?.id === board.id && drag.preview.active} name={board.name} selected={selected === board.id} onSelect={() => select(board.id)} onFocus={() => onFocus?.(board.id)} onOpenProperties={onOpenProperties ? () => { select(board.id); onOpenProperties(); } : undefined} onPreview={onPreview ? mode => onPreview(board.id, mode) : undefined}
+          return <ArtboardFrame key={board.id} {...layout} x={base.x} y={y} resetting={drag.resetting} offset={(position?.x ?? base.x) - base.x} pending={state.pending} dragging={drag.preview?.id === board.id && drag.preview.active} name={board.name} selected={selected === board.id} onSelect={() => select(board.id)} onFocus={() => onFocus?.(board.id)} onPreview={document?.interactions.length && onPreview ? mode => onPreview(board.id, mode) : undefined}
             currentName={() => store.state.artboards[board.id]?.name ?? board.name}
             onRename={name => { const current = store.state.artboards[board.id]; return current ? store.execute([{ type: 'artboard.replace', artboard: { ...current, name } }]) : Promise.resolve(false); }}
-            onDelete={() => { void store.execute([{ type: 'artboard.delete', artboardId: board.id }]); }} onExport={onExport ? () => onExport(board.id) : undefined}
+            onExport={onExport ? () => onExport(board.id) : undefined}
             onMoveStart={event => drag.start(board.id, event)} onMove={drag.move} onMoveEnd={drag.end} onMoveCancel={drag.cancel}>
             {state.active?.id === board.id ? <ArtboardEditor document={state.active} store={store} selected={state.selected} /> : <VirtualArtboard document={document} name={board.name} width={layout.width} height={layout.height} url={`${store.client.projectionUrl(board.id)}?revision=${state.projectionVersions[board.id] ?? 0}`} activate={() => select(board.id)} />}
           </ArtboardFrame>;

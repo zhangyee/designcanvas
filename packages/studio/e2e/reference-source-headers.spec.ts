@@ -41,7 +41,7 @@ test('inline labels and task name commit once, cancel cleanly and support undo r
   const menuName = page.getByRole('textbox', { name: 'Task name', exact: true }); await menuName.fill('Cancelled menu title'); await menuName.press('Escape'); await expect(menuName).toHaveText('New task');
   await menuName.fill('Menu rename'); await menuName.press('Enter'); await expect.poll(() => revision(design)).toBe(6); await expect(task).toHaveText('Menu rename');
 });
-test('grip reorders row with one write; title and cancelled drag never write; delete dismissal disarms', async ({ page, design }) => {
+test('grip reorders row with one write; title and cancelled drag never write; Properties retains deletion and undo', async ({ page, design }) => {
   await design.open({ properties: false, view: 'initial' });
   const first = page.locator('[data-dc-artboard]').first(); const second = page.locator('[data-dc-artboard]').nth(1); const id = await first.getAttribute('data-dc-artboard');
   const a = await first.boundingBox(); const b = await second.boundingBox();
@@ -55,11 +55,12 @@ test('grip reorders row with one write; title and cancelled drag never write; de
   await page.mouse.down(); await page.mouse.move(g!.x + 5 + b!.x - a!.x, g!.y + 5, { steps: 5 });
   await expect.poll(async () => (await second.boundingBox())!.x).toBeCloseTo(a!.x, 1); expect(await revision(design)).toBe(1); await page.mouse.up();
   await expect.poll(() => revision(design)).toBe(2); expect((await core.readTask(design.project, design.taskId)).variants[0]!.artboards[1]!.id).toBe(id);
-  await page.getByRole('button', { name: 'More Page', exact: true }).click(); await page.getByRole('button', { name: 'Delete Page', exact: true }).click(); await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: 'More Page', exact: true }).click(); await expect(page.getByRole('button', { name: 'Delete Page', exact: true })).toBeVisible(); await expect(page.getByRole('button', { name: 'Click again to delete' })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Delete Page', exact: true }).click(); await page.locator('.canvas-viewport').click({ position: { x: 10, y: 100 } });
-  await page.getByRole('button', { name: 'More Page', exact: true }).click(); await expect(page.getByRole('button', { name: 'Delete Page', exact: true })).toBeVisible(); await page.keyboard.press('Escape');
   await (await taskAction(page, 'Undo')).click(); await expect.poll(() => revision(design)).toBe(3); expect((await core.readTask(design.project, design.taskId)).variants[0]!.artboards[0]!.id).toBe(id);
+  await (await taskAction(page, 'Properties')).click(); await page.getByText('Artboard actions', { exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Delete artboard', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Delete artboard', exact: true }).click();
+  await expect.poll(() => revision(design)).toBe(4); expect((await core.readTask(design.project, design.taskId)).variants[0]!.artboards.map(board => board.id)).not.toContain(id);
+  await (await taskAction(page, 'Undo')).click(); await expect.poll(() => revision(design)).toBe(5); expect((await core.readTask(design.project, design.taskId)).variants[0]!.artboards[0]!.id).toBe(id);
 });
 test('Hand preserves selected layer while panning active and passive boards and Select restores editing', async ({ page, design }) => {
   await design.open(); await page.getByRole('button', { name: 'Layer 1', exact: true }).click();
@@ -82,7 +83,7 @@ test('whole zoom readout opens source radio presets and numeric entry inside the
   await page.getByRole('spinbutton', { name: 'Canvas zoom percent' }).fill('34'); await page.getByRole('spinbutton', { name: 'Canvas zoom percent' }).press('Enter'); await expect(zoom).toHaveText('34%');
   await page.keyboard.press('Escape'); await expect(zoom).toBeFocused(); expect(await revision(design)).toBe(1);
 });
-test('source headers keep SVG dimensions, hide tiny labels and render overview and selected editing', async ({ page, design }) => {
+test('source headers keep SVG dimensions, hide tiny labels and render overview and selected editing', async ({ page, design }, testInfo) => {
   await page.setViewportSize({ width: 1097, height: 850 });
   const task = await core.readTask(design.project, design.taskId);
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.create', variantId: task.variants[0]!.id, artboard: { ...board(), name: 'Third' } }, { type: 'brief.set', brief: { ...confirmedBrief, contentAssumptions: ['Synthetic layout for source chrome comparison.'] } }] });
@@ -92,14 +93,15 @@ test('source headers keep SVG dimensions, hide tiny labels and render overview a
   for (const grip of await page.locator('.dc-grip svg').all()) { await expect(grip).toHaveAttribute('width', '9'); await expect(grip).toHaveAttribute('height', '13'); await expect(grip.locator('circle')).toHaveCount(6); }
   await page.locator('.canvas-viewport').click({ position: { x: 10, y: 100 } });
   await expect(page.getByRole('button', { name: /^Zoom: \d+%$/ })).not.toBeFocused();
-  await page.screenshot({ path: '.superpowers/sdd/2026-10-23-studio-source-parity/task-2-overview-34.png' });
+  await page.screenshot({ path: testInfo.outputPath('overview-34.png') });
   await page.locator('.canvas-artboard').nth(1).locator('.dc-card').click({ position: { x: 100, y: 100 } });
   await viewOptions(page); await page.getByLabel('Canvas theme', { exact: true }).selectOption('light'); await page.getByRole('button', { name: 'Fit', exact: true }).click(); await page.keyboard.press('Escape');
-  await expect(page.getByRole('button', { name: 'Play Second', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Play Second', exact: true })).toHaveCSS('border-style', 'solid');
-  expect((await page.getByRole('button', { name: 'Play Second', exact: true }).boundingBox())!.width).toBeGreaterThan(40);
-  await page.getByRole('button', { name: 'Play Second', exact: true }).click();
-  await page.screenshot({ path: '.superpowers/sdd/2026-10-23-studio-source-parity/task-2-selected-play.png' });
+  const actions = page.locator('.canvas-artboard').nth(1).locator('.dc-btns > button');
+  expect(await actions.evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label')))).toEqual(['Focus Second', 'Export Second']);
+  await expect(page.getByRole('button', { name: 'Focus Second', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Focus Second', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Artboard focus preview' })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('selected-focus.png') });
   await page.keyboard.press('Escape'); await viewOptions(page); await zoom.fill('10'); await zoom.press('Enter'); await page.keyboard.press('Escape');
   await expect(page.locator('.dc-labeltext').first()).toBeHidden(); expect(await revision(design)).toBe(2);
 });

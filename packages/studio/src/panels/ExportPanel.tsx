@@ -1,11 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { StudioState, StudioStore } from '../state/studio-store.js';
 
 interface ExportResult { artboardId: string; ok: boolean; destination: string; error?: { code: string; message: string } }
 interface ExportReport { taskRevision?: number; results: ExportResult[]; manifest?: string; affectedDestinations?: string[]; rolledBack?: boolean; manifestError?: { code: string; message: string } }
-export function ExportPanel({ store, state }: { store: StudioStore; state: StudioState }) {
+export function ExportPanel({ store, state, currentArtboardRequest = 0 }: { store: StudioStore; state: StudioState; currentArtboardRequest?: number }) {
   const [format, setFormat] = useState<'png' | 'pdf'>('png'); const [scale, setScale] = useState('1');
   const [scope, setScope] = useState('current'); const [selected, setSelected] = useState<string[]>([]); const [destination, setDestination] = useState('');
+  useEffect(() => { if (currentArtboardRequest) setScope('current'); }, [currentArtboardRequest]);
   const [pending, setPending] = useState<string[]>(); const [report, setReport] = useState<ExportReport>(); const [error, setError] = useState(''); const [unsupported, setUnsupported] = useState(false);
   const boards = state.manifest?.variants.flatMap(variant => variant.artboards) ?? [];
   const ids = scope === 'all' ? boards.map(board => board.id) : scope === 'selected' ? boards.filter(board => selected.includes(board.id)).map(board => board.id) : state.active ? [state.active.id] : [];
