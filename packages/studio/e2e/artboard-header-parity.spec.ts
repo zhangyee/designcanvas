@@ -1,4 +1,5 @@
 import { test, expect, core, ids } from './fixture.js';
+import { board } from '../test/editing-fixture.js';
 
 const revision = async (design: { project: core.ProjectContext; taskId: string }) => (await core.readTask(design.project, design.taskId)).taskRevision;
 
@@ -70,4 +71,40 @@ test('pending canonical edits disable direct Focus and Export on active and pass
   await expect(page.getByRole('dialog', { name: 'Export design' })).toHaveCount(0); release();
   for (const name of ['Page', 'Second']) for (const action of ['Focus', 'Export']) await expect(page.getByRole('button', { name: `${action} ${name}`, exact: true })).toBeEnabled();
   expect(await revision(design)).toBe(2);
+});
+
+
+test('a superseded passive Export cancels after another board becomes the sole editor', async ({ page, design }) => {
+  const task = await core.readTask(design.project, design.taskId); const second = task.variants[0]!.artboards[1]!.id; const third = { ...board(), name: 'Third' };
+  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.create', variantId: task.variants[0]!.id, artboard: third }] });
+  await design.open({ properties: false, view: 'initial' });
+  let release!: () => void; const held = new Promise<void>(resolve => { release = resolve; }); let requested!: () => void; const started = new Promise<void>(resolve => { requested = resolve; }); const exports: string[] = [];
+  await page.route('**/commands', async route => {
+    const body = route.request().postDataJSON();
+    if (body.command.startsWith('export ')) exports.push(body.command);
+    if (body.command === 'context' && body.input.artboardId === second) { requested(); await held; }
+    await route.continue();
+  });
+  try {
+    await page.getByRole('button', { name: 'Export Second', exact: true }).click(); await started;
+    await page.getByRole('button', { name: 'Edit Third', exact: true }).click();
+    await expect(page.locator('.canvas-artboard:has(.gjs-editor)')).toHaveAttribute('data-dc-artboard', third.id);
+    const staleResponse = page.waitForResponse(response => { if (!response.url().endsWith('/commands')) return false; const body = response.request().postDataJSON(); return body.command === 'context' && body.input.artboardId === second; });
+    release(); await (await staleResponse).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(page.getByRole('dialog', { name: 'Export design' })).toHaveCount(0);
+    await expect(page.locator('.canvas-artboard:has(.gjs-editor)')).toHaveAttribute('data-dc-artboard', third.id); await expect(page.locator('.gjs-editor')).toHaveCount(1);
+    expect(exports).toEqual([]); expect(await revision(design)).toBe(2);
+  } finally { release(); }
+});
+
+test('a failed passive Export activation does not open an untargeted export dialog', async ({ page, design }) => {
+  await design.open({ properties: false, view: 'initial' }); const second = (await core.readTask(design.project, design.taskId)).variants[0]!.artboards[1]!.id;
+  await page.route('**/commands', async route => {
+    const body = route.request().postDataJSON();
+    if (body.command === 'context' && body.input.artboardId === second) await route.fulfill({ status: 503, json: { ok: false, error: { message: 'Synthetic activation unavailable' } } }); else await route.continue();
+  });
+  await page.getByRole('button', { name: 'Export Second', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('Synthetic activation unavailable');
+  await expect(page.getByRole('dialog', { name: 'Export design' })).toHaveCount(0); expect(await revision(design)).toBe(1);
 });
