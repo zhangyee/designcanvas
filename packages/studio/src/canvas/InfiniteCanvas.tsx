@@ -1,3 +1,5 @@
+import { CanvasItems } from './CanvasItems.js';
+import type { CanvasTool } from './canvas-tools.js';
 import { useEffect, useRef, useState } from 'react';
 import { publishView, stopPublishingView } from '../state/studio-store.js';
 import { visibleFrameRect } from '../annotations/hit-test.js';
@@ -17,28 +19,29 @@ export interface InfiniteCanvasProps {
   store: StudioStore; state: StudioState; selectedArtboardId?: string | undefined;
   onBackgroundDismiss?: (() => void) | undefined;
   onSelectArtboard?: ((id: string) => void) | undefined;
-  onToggleProperties?: (() => void) | undefined; dockOpen?: boolean | undefined; tool?: 'select' | 'hand'; onExport?: ((id: string) => void) | undefined;
+  onToggleProperties?: (() => void) | undefined; dockOpen?: boolean | undefined; tool?: CanvasTool; onTool?: ((tool: CanvasTool) => void) | undefined; onExport?: ((id: string) => void) | undefined;
   onReviewBrief?: (() => void) | undefined; onFocus?: ((id: string) => void) | undefined;
   onPreview?: ((id: string, mode: 'canvas' | 'fullscreen') => void) | undefined;
 }
-export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtboard, onBackgroundDismiss, onPreview, onReviewBrief, dockOpen = false, tool = 'select', onExport, onFocus, onToggleProperties }: InfiniteCanvasProps) {
+export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtboard, onBackgroundDismiss, onPreview, onReviewBrief, dockOpen = false, tool = 'select', onTool = () => {}, onExport, onFocus, onToggleProperties }: InfiniteCanvasProps) {
   const host = useRef<HTMLDivElement>(null); const world = useRef<HTMLDivElement>(null);
   const preferenceKey = state.projectHash && state.manifest ? viewportPreferenceKey(state.projectHash, state.manifest.taskId) : undefined;
   const activeSeen = useRef<string | undefined>(undefined);
   const [explicit, setExplicit] = useState<string>();
   useEffect(() => { if (dockOpen && state.active) setExplicit(state.active.id); }, [dockOpen]);
   useEffect(() => { if (state.active) { if (activeSeen.current && activeSeen.current !== state.active.id) setExplicit(state.active.id); activeSeen.current = state.active.id; } }, [state.active?.id]);
-  const { view, setView, theme, setTheme, restored, pointerHandlers } = useViewport(host, world, preferenceKey, () => { setExplicit(undefined); if (onBackgroundDismiss) onBackgroundDismiss(); else store.select([]); }, tool === 'hand');
+  const { view, current, setView, theme, setTheme, restored, pointerHandlers } = useViewport(host, world, preferenceKey, () => { setExplicit(undefined); if (onBackgroundDismiss) onBackgroundDismiss(); else store.select([]); }, tool === 'hand');
   const sections = sectionLayouts(state.manifest, state.artboards, view.zoom);
   const layouts = sections.flatMap(section => section.boards);
   const drag = useArtboardDrag(store, state, layouts, view.zoom);
-  const selected = selectedArtboardId ?? explicit ?? (state.selected.length ? state.active?.id : undefined);
+  const selected = state.selectedCanvasItemIds.length ? undefined : selectedArtboardId ?? explicit ?? (state.selected.length ? state.active?.id : undefined);
   const initiallyFitted = useRef<string | undefined>(undefined);
   const notes = useRef<HTMLDivElement>(null);
   const noteOrigin = layouts.length ? { x: Math.max(...layouts.map(board => board.x + board.width)) + 32, y: Math.min(...layouts.map(board => board.y)) } : undefined;
   const fit = (all: boolean) => {
+    const selectedItems = !all && state.selectedCanvasItemIds.length > 0;
     const candidates = all ? layouts : layouts.filter(board => board.id === (selected ?? state.active?.id));
-    if (!host.current || !candidates.length) return;
+    if (!host.current || (!candidates.length && !(state.manifest?.canvasItems?.length && (all || selectedItems)))) return;
     const headings = [...(world.current?.querySelectorAll<HTMLElement>('.dc-sectionhead') ?? [])].map(element => ({ id: element.dataset.dcSection, rect: element.getBoundingClientRect() }));
     const noteBounds: CanvasBounds[] = [];
     if (all && notes.current && noteOrigin) {
@@ -49,9 +52,10 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
         noteBounds.push({ x: (rect.x - anchor.x) / view.zoom, y: (rect.y - anchor.y) / view.zoom, width: rect.width / view.zoom, height: rect.height / view.zoom });
       }
     }
+    const itemBounds: CanvasBounds[] = all || selectedItems ? [...(world.current?.querySelectorAll<HTMLElement>('[data-canvas-item]') ?? [])].filter(element => all || state.selectedCanvasItemIds.includes(element.dataset.canvasItem!)).map(element => { const rect = element.getBoundingClientRect(); const home = world.current!.getBoundingClientRect(); return { x: (rect.x - home.x) / view.zoom, y: (rect.y - home.y) / view.zoom, width: rect.width / view.zoom, height: rect.height / view.zoom }; }) : [];
     const sceneAt = (zoom: number) => {
       const sectionsAt = sectionLayouts(state.manifest, state.artboards, zoom); const boards = sectionsAt.flatMap(section => section.boards);
-      const scene: CanvasBounds[] = all ? [...boards] : boards.filter(board => board.id === (selected ?? state.active?.id));
+      const scene: CanvasBounds[] = all ? [...boards, ...itemBounds] : selectedItems ? itemBounds : boards.filter(board => board.id === (selected ?? state.active?.id));
       if (all) {
         for (const section of sectionsAt) { const heading = headings.find(item => item.id === section.id); if (heading) scene.push({ x: section.x, y: section.y, width: heading.rect.width / zoom, height: heading.rect.height / zoom }); }
         const origin = { x: Math.max(...boards.map(board => board.x + board.width)) + 32, y: Math.min(...boards.map(board => board.y)) };
@@ -77,7 +81,7 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
     setView({ ...fitted, y: fitted.y + obscuredTop });
   };
   useEffect(() => {
-    if (preferenceKey && initiallyFitted.current !== preferenceKey && layouts.length && layouts.every(board => state.artboards[board.id])) { initiallyFitted.current = preferenceKey; if (!restored.current) fit(true); }
+    if (preferenceKey && initiallyFitted.current !== preferenceKey && (layouts.length || state.manifest?.canvasItems?.length) && layouts.every(board => state.artboards[board.id])) { initiallyFitted.current = preferenceKey; if (!restored.current) fit(true); }
   }, [state.manifest, state.artboards]);
   useEffect(() => () => stopPublishingView(store), [store]);
   useEffect(() => {
@@ -98,9 +102,9 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
     window.addEventListener('resize', publish); host.current.addEventListener('load', publish, true);
     const element = host.current;
     return () => { disposed = true; clearTimeout(timer); observer?.disconnect(); mutations.disconnect(); window.removeEventListener('resize', publish); element.removeEventListener('load', publish, true); };
-  }, [store, state.manifest, state.active?.id, state.selected, state.pending, state.textDraftDirty, view, dockOpen]);
+  }, [store, state.manifest, state.active?.id, state.selected, state.selectedCanvasItemIds, state.pending, state.textDraftDirty, view, dockOpen]);
   const changeZoom = (zoom: number) => setView(value => zoomAt(value, { x: (host.current?.clientWidth ?? 0) / 2, y: (host.current?.clientHeight ?? 0) / 2 }, zoom));
-  const select = (id: string) => { if (tool === 'hand') return; setExplicit(id); onSelectArtboard?.(id); if (state.active?.id !== id) void store.activate(id); };
+  const select = (id: string) => { if (tool !== 'select') return; setExplicit(id); onSelectArtboard?.(id); if (state.active?.id !== id) void store.activate(id); };
   return <section className={`studio-canvas dc-canvas${tool === 'hand' ? ' dc-hand-tool' : ''}`} data-theme={theme} aria-label="Design canvas">
     <CanvasToolbar selected={!!selected} dockOpen={dockOpen} onProperties={onToggleProperties} onPreview={onPreview} state={state} zoom={view.zoom} onZoom={changeZoom} onFit={fit} theme={theme} onTheme={setTheme} />
     <div ref={host} className="canvas-viewport" {...pointerHandlers}>
@@ -120,10 +124,11 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
             {state.active?.id === board.id ? <ArtboardEditor document={state.active} store={store} selected={state.selected} /> : <VirtualArtboard document={document} name={board.name} width={layout.width} height={layout.height} url={`${store.client.projectionUrl(board.id)}?revision=${state.projectionVersions[board.id] ?? 0}`} activate={() => select(board.id)} />}
           </ArtboardFrame>;
         })}
+        <CanvasItems store={store} state={state} tool={tool} onTool={onTool} world={world} viewport={current} onArtboard={id => { setExplicit(id); onSelectArtboard?.(id); }} dark={theme === 'dark'} />
         {noteOrigin && <div ref={notes} className="dc-notes-anchor" style={{ left: noteOrigin.x, top: noteOrigin.y }}><BriefNotes assumptions={state.brief?.contentAssumptions ?? []} /></div>}
         {drag.guides.map(guide => <div key={guide.axis} data-testid="artboard-snap-guide" aria-hidden="true" style={{ position: 'absolute', pointerEvents: 'none', background: '#e348a0', zIndex: 5, ...(guide.axis === 'x' ? { left: guide.position, top: -1000, width: 1 / view.zoom, height: 4000 } : { top: guide.position, left: -1000, height: 1 / view.zoom, width: 4000 }) }} />)}
       </div>
     </div>
-    {!layouts.length && <div className="canvas-state">{!state.manifest ? <><h1>{state.error ? 'Unable to open this design' : 'Opening design…'}</h1><p>{state.error ? 'Check the local connection and reopen the design session.' : 'Loading your local task and artboards.'}</p></> : state.briefConfirmed ? <><h1>Your canvas is ready</h1><p>Create an artboard from Properties to start this confirmed brief.</p></> : <><h1>Review your design brief</h1><p>Confirm the brief in your agent conversation before generating artboards.</p><button onClick={onReviewBrief}>Review brief</button></>}</div>}
+    {!layouts.length && !state.manifest?.canvasItems?.length && tool === 'select' && !state.textDraftDirty && <div className="canvas-state">{!state.manifest ? <><h1>{state.error ? 'Unable to open this design' : 'Opening design…'}</h1><p>{state.error ? 'Check the local connection and reopen the design session.' : 'Loading your local task and artboards.'}</p></> : state.briefConfirmed ? <><h1>Your canvas is ready</h1><p>Choose the Artboard tool (A) to start this confirmed brief.</p></> : <><h1>Review your design brief</h1><p>Confirm the brief in your agent conversation before generating artboards.</p><button onClick={onReviewBrief}>Review brief</button></>}</div>}
   </section>;
 }

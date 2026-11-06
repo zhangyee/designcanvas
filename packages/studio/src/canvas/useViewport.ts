@@ -101,7 +101,7 @@ export function useViewport(host: RefObject<HTMLDivElement | null>, world: RefOb
   const point = (x: number, y: number) => { const rect = host.current!.getBoundingClientRect(); return { x: x - rect.x, y: y - rect.y }; };
   const onPointerDown: PointerEventHandler<HTMLDivElement> = event => {
     const target = event.target as Element;
-    if (event.button !== 1 && (event.button !== 0 || (!hand && target.closest('[data-dc-artboard],[data-dc-section],.dc-notes-anchor,input,button,textarea,select,a,[role=dialog],[role=menu],[contenteditable=true],.dc-editable')))) return;
+    if (event.button !== 1 && (event.button !== 0 || (!hand && target.closest('[data-dc-artboard],[data-canvas-item],.dc-placement-surface,[data-dc-section],.dc-notes-anchor,input,button,textarea,select,a,[role=dialog],[role=menu],[contenteditable=true],.dc-editable')))) return;
     event.stopPropagation();
     event.preventDefault();
     if (!hand && event.button === 0 && event.pointerType !== 'touch') {

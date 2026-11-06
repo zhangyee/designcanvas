@@ -20,7 +20,7 @@ export function CanvasToolbar({ zoom, onZoom, onFit, theme, onTheme, state, dock
     <button aria-label="Zoom out" onClick={() => onZoom(zoom / 1.2)}><Icon name="minus" />Zoom out</button>
     <button aria-label="Zoom in" onClick={() => onZoom(zoom * 1.2)}><Icon name="plus" />Zoom in</button>
     <div role="radiogroup" aria-label="Zoom preset">{[.25, .5, .75, 1, 1.5, 2].map(value => <button key={value} role="radio" aria-checked={Math.abs(zoom - value) < .0001} onClick={() => onZoom(value)}>{value * 100}%</button>)}</div>
-    <button onClick={() => onFit(false)} title="Fit active artboard">Fit</button><button onClick={() => onFit(true)}>Fit all</button>
+    <button onClick={() => onFit(false)} title={state.selectedCanvasItemIds.length ? 'Fit selected canvas items' : 'Fit active artboard'}>Fit</button><button onClick={() => onFit(true)}>Fit all</button>
     <select aria-label="Canvas theme" value={theme} onChange={event => onTheme(event.target.value as CanvasTheme)}><option value="dark">Dark</option><option value="light">Light</option><option value="warm">Warm</option></select>
     </div>}
   </div>;

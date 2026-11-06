@@ -1,4 +1,4 @@
-import type { ArtboardDocumentV1, TaskReadView, BriefV1 } from '@designcanvas/core';
+import type { ArtboardDocumentV1, TaskReadView, BriefV1, CanvasItemV1 } from '@designcanvas/core';
 import type { StudioClient } from '../api/client.js';
 import type { Operation } from '../editor/commands.js';
 import { TransactionQueue } from '../sync/transaction-queue.js';
@@ -8,6 +8,7 @@ export interface StudioState {
   /** Canonical refresh outcome; transport status and diagnostic text are independent. */
   refreshFailed?: boolean;
   textDraftDirty: boolean;
+  canvasItemPreview?: CanvasItemV1 | undefined;
   error?: string | undefined; pending: boolean; projectionVersions: Record<string, number>; canUndo: boolean; canRedo: boolean;
   artboards: Record<string, ArtboardDocumentV1>;
   briefConfirmed: boolean;
@@ -69,6 +70,7 @@ export class StudioStore {
     ++this.request; this.update({ active: undefined, activeVariantId: id, selected: [], selectedCanvasItemIds: [] });
     if (variant.artboards[0]) await this.activate(variant.artboards[0].id);
   }
+  setCanvasItemPreview(canvasItemPreview: CanvasItemV1 | undefined) { this.update({ canvasItemPreview, textDraftDirty: !!canvasItemPreview }); }
   setTextDraftDirty(dirty: boolean) { if (this.state.textDraftDirty !== dirty) this.update({ textDraftDirty: dirty }); }
   select(ids: string[]) { if (!this.state.pending) this.update({ selected: ids, selectedCanvasItemIds: [] }); }
   selectCanvasItems(ids: string[]) {
@@ -88,7 +90,10 @@ export class StudioStore {
     this.update({ status: 'saving', pending: true });
     try {
       await this.queue.end(operations); await this.updates;
-      if (operations.some(operation => ['snapshot.restore', 'variant.create', 'variant.delete'].includes(operation.type))) { this.history = []; this.future = []; }
+      // The canvas's first Artboard is one reversible gesture, even if notes/text
+      // already exist. Other direction changes retain their history barrier.
+      const firstCanvasBoard = operations.length === 1 && operations[0]?.type === 'variant.create' && operations[0].artboards.length === 1 && this.before?.manifest?.variants.length === 0;
+      if (operations.some(operation => operation.type === 'snapshot.restore' || (remember && !firstCanvasBoard && ['variant.create', 'variant.delete'].includes(operation.type)))) { this.history = []; this.future = []; }
       if (remember && !this.concurrent && this.ownRevision === this.gestureBase + 1 && operations.length && this.before) {
         const undo: Operation[] = []; const restored = new Set<string>(); const restoredItems = new Set<string>();
         for (const operation of [...operations].reverse()) {
@@ -100,6 +105,7 @@ export class StudioStore {
             const document = this.before.artboards[id];
             if (document && !restored.has(id)) { undo.push({ type: 'artboard.replace', artboard: document }); restored.add(id); }
           } else if (operation.type === 'task.rename' && this.before.manifest) undo.push({ type: 'task.rename', name: this.before.manifest.name });
+          else if (operation.type === 'variant.create' && firstCanvasBoard) undo.push({ type: 'variant.delete', variantId: operation.variantId });
           else if (operation.type === 'artboard.create') undo.push({ type: 'artboard.delete', artboardId: operation.artboard.id });
           else if (operation.type === 'artboard.delete') {
             const variant = this.before.manifest?.variants.find(variant => variant.artboards.some(board => board.id === operation.artboardId)); const document = this.before.artboards[operation.artboardId];

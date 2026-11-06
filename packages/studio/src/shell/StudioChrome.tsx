@@ -1,3 +1,4 @@
+import { artboardCreationReason, type CanvasTool } from '../canvas/canvas-tools.js';
 import { useEffect, useRef, useState } from 'react';
 import type { StudioStore, StudioState } from '../state/studio-store.js';
 import { useDismiss } from '../canvas/useDismiss.js';
@@ -8,7 +9,7 @@ import { VariantsPanel } from '../panels/VariantsPanel.js';
 import { SnapshotsPanel } from '../panels/SnapshotsPanel.js';
 export function StudioChrome({ store, state, onProperties, dockOpen, tool, onTool, exportRequest, commentMode, onComments }: {
   commentMode: boolean; onComments: () => void;
-  tool: 'select' | 'hand'; onTool: (tool: 'select' | 'hand') => void; exportRequest: number; store: StudioStore; state: StudioState; onProperties: () => void; dockOpen: boolean;
+  tool: CanvasTool; onTool: (tool: CanvasTool) => void; exportRequest: number; store: StudioStore; state: StudioState; onProperties: () => void; dockOpen: boolean;
 }) {
   const [menu, setMenu] = useState<'task' | 'versions' | 'export'>();
   const invoker = useRef<HTMLElement | null>(null); const panel = useRef<HTMLDivElement>(null);
@@ -17,7 +18,7 @@ export function StudioChrome({ store, state, onProperties, dockOpen, tool, onToo
   useDismiss(!!menu, panel, invoker, () => setMenu(undefined));
   useEffect(() => { if (menu) [...panel.current?.querySelectorAll<HTMLElement>('button,input,select') ?? []].find(element => element.getClientRects().length && !element.matches(':disabled'))?.focus(); }, [menu]);
   useEffect(() => { if (exportRequest) { invoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setMenu('export'); } }, [exportRequest]);
-  const blocked = state.pending || !!state.manifest?.readOnly;
+  const blocked = state.pending || state.textDraftDirty || !!state.manifest?.readOnly;
   return <div className="studio-chrome">
     <div className="studio-title-capsule">
       <button className="studio-task-title" aria-label="Task menu" aria-expanded={menu === 'task'} onClick={event => open('task', event.currentTarget)}><strong>{state.manifest?.name ?? 'Loading session…'}</strong><Icon name="down" /></button>
@@ -26,6 +27,7 @@ export function StudioChrome({ store, state, onProperties, dockOpen, tool, onToo
       <button aria-label="Redo" title="Redo" disabled={!state.canRedo || blocked} onClick={() => { void store.redo(); }}><Icon name="redo" /></button>
       <button aria-label="Select" title="Select" aria-pressed={!commentMode && tool === 'select'} onClick={() => onTool('select')}><Icon name="select" /></button>
       <button aria-label="Hand" title="Hand" aria-pressed={!commentMode && tool === 'hand'} onClick={() => onTool('hand')}><Icon name="hand" /></button>
+      {(['text', 'artboard', 'note'] as const).map(value => <button key={value} aria-label={`${value[0]!.toUpperCase() + value.slice(1)} tool`} title={value === 'artboard' ? artboardCreationReason(state) ?? 'Artboard (A)' : value === 'text' ? 'Text (T)' : 'Note (N)'} disabled={blocked || !state.manifest} aria-pressed={!commentMode && tool === value} onClick={() => onTool(value)}><Icon name={value} /></button>)}
       {state.manifest && !state.manifest.readOnly && <button aria-label="Comments" title="Comments" aria-pressed={commentMode} onClick={onComments}><Icon name="comment" /></button>}
     </div>
     <div hidden={!menu} ref={panel} className={`studio-popover studio-popover-${menu}`} role="dialog" aria-label={menu === 'task' ? 'Task actions' : menu === 'export' ? 'Export design' : 'Design versions'}>
