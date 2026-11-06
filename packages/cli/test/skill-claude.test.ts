@@ -33,7 +33,6 @@ it.each(['claude-parent', 'skills-parent', 'wrong-target', 'dangling-target'])('
 
 it('leaves a correct alias inode untouched across repeat init and canonical upgrade', async () => {
   const f = await fixture(); await f.cli(['init']); const before = await lstat(alias(f.project));
-  await writeFile(join(canonical(f.project), 'SKILL.md'), 'customized');
   expect((await f.cli(['init'])).exitCode).toBe(0); expect((await f.cli(['skill', 'upgrade'])).exitCode).toBe(0);
   expect((await lstat(alias(f.project))).ino).toBe(before.ino);
   expect(await readlink(alias(f.project))).toBe('../../.agents/skills/designcanvas');

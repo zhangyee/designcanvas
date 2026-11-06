@@ -54,6 +54,29 @@ async function sourceSnapshot(skillRoot: string, staging: string): Promise<strin
   const destination = join(staging, 'skill');
   await assembleSkill({ runtimeRoot: frozen, templateRoot: join(frozen, 'dist/managed'), destination, identity: { sourceRevision: refreshed.sourceRevision, buildKind: refreshed.buildKind } }); return destination;
 }
+/** Cache-only materialization for explicit installs; never prepares a target project. */
+export async function materializeLocalSkill(): Promise<{ root: string; manifest: DistributionManifestV1 }> {
+  const ownPackage = fileURLToPath(new URL(/* @vite-ignore */ '../', import.meta.url));
+  const ownRoot = resolve(ownPackage, '../..');
+  let temporary: string | undefined;
+  try {
+    temporary = await mkdtemp(join(tmpdir(), 'designcanvas-install-'));
+    let source: string;
+    let workspace: { name?: string; private?: boolean } | undefined;
+    if (resolve(ownPackage) === join(ownRoot, 'packages/cli')) {
+      try { workspace = JSON.parse(await readFile(join(ownRoot, 'package.json'), 'utf8')); } catch (error) { if (!isFsError(error, 'ENOENT')) throw error; }
+    }
+    if (resolve(ownPackage) === join(ownRoot, 'packages/cli') && workspace?.name === 'designcanvas' && workspace.private === true) source = await sourceSnapshot(ownRoot, temporary);
+    else {
+      const identity = await verifyRuntime(ownPackage);
+      source = join(temporary, 'skill');
+      await assembleSkill({ runtimeRoot: ownPackage, templateRoot: join(ownPackage, 'dist/managed'), destination: source, identity: { sourceRevision: identity.sourceRevision, buildKind: identity.buildKind } });
+    }
+    const manifest = await verifySkill(source);
+    return { root: await cacheRuntime(source, manifest), manifest };
+  } catch (error) { return distributionFailure(error); }
+  finally { if (temporary) await rm(temporary, { recursive: true, force: true }); }
+}
 export async function prepareRuntime(options: PrepareRuntimeOptions): Promise<{ bin: string; manifest: DistributionManifestV1; project: ProjectContext }> {
   let temporary: string | undefined;
   try {

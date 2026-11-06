@@ -12,15 +12,17 @@ A running local Orca application and CLI are required to open Studio, read live 
 
 Installed tarballs bundle the CLI, Studio, managed skill and PDF composer with zero external runtime, optional or peer npm dependencies. There is no compiled exporter, Xcode/Swift, signing step or downloaded browser dependency. Secure publication and ACL checks use the built-in macOS `/usr/bin/osascript` fixed-API filesystem bridge; core process identity uses its existing system bridge.
 
-Build and verify a local tarball with the development commands below, then install it from its absolute `.tgz` path. Only `designcanvas-cli` is public; all `@designcanvas/*` workspaces are private and bundled.
+Load the complete Skill from its directory in your agent. In a source checkout, build once in the repository (`npm ci`, `npm run build`), then start Pi from the target project:
 
 ```sh
-npm install /absolute/path/designcanvas-cli-0.2.0.tgz
-designcanvas-cli init --project /absolute/path/application --json
-designcanvas-cli doctor --project /absolute/path/application --json
+pi --skill /absolute/path/designcanvas
 ```
 
-`init` installs the managed `/design` skill under `.agents/skills/designcanvas/`, preserves `AGENTS.md`, installs a safe Claude alias under `.claude/skills/designcanvas/`, and excludes canonical data from Git. `skill install`, `skill upgrade` and `skill unlink` preserve ownership boundaries; `skill link` is explicitly for an external development test project. See the installed `references/cli-contract.md` for strict payloads.
+The repository root is the source entry; recursive discovery finds exactly one `design` Skill. Invoke Pi `/skill:design`. `/design` names the design workflow convention; no native Pi alias is registered by the script. The agent resolves scripts relative to the loaded SKILL.md and automatically runs `node <loaded-skill>/scripts/designcanvas.mjs prepare --project <absolute-target> --json`, then forwards stable CLI commands through that same entry. The target needs no Node package, manual init, project Skill copy/link or global CLI.
+
+A complete copied/installed Skill contains its own verified runtime and can move independently of this checkout. Build and audit a frozen CLI tarball with the development commands below, then `npm run pack:skill -- --tarball /absolute/path/designcanvas-cli-0.2.0.tgz --destination /absolute/new-output`; the output contains the complete `designcanvas/` directory and versioned ZIP. Only `designcanvas-cli` is public; all `@designcanvas/*` workspaces are private and bundled.
+
+Legacy direct `designcanvas-cli init` remains available from a built checkout or installed CLI package; it explicitly installs a complete project Skill and safe Claude alias and initializes canonical data. `skill install/upgrade/unlink` use a sibling ownership receipt outside the exact bundle. Unknown, customized and external copied trees are preserved. Known unmodified four-file installations can migrate; ambiguous legacy bytes require an explicit user move/separate destination. `skill link` remains an explicit external development-test API and is never required by the loaded workflow.
 
 ## Design workflow and CLI
 
@@ -70,6 +72,8 @@ npm run verify:pack
 ```
 
 Install Playwright Chromium first when absent (`npx playwright install chromium`). `npm test` includes real security/atomicity/recovery/parity/pack gates and real adapter load/serialize measurements at 300/1,000/3,000 layers, with no machine-fragile timing thresholds. Artifact assembly is sequential; do not run shared build/dist writes concurrently. `DESIGNCANVAS_TEST_PREBUILT=1` verifies existing artifacts instead of rebuilding them for a release; `DESIGNCANVAS_PACK_TARBALL=/absolute/path/file.tgz` or `verify:pack -- --tarball <path>` audits/smokes that exact tarball. Automated smoke uses an explicit fake Orca in its own temporary project; it never drives real user tabs. Smoke installs it offline in a clean temporary project, tests init/status/doctor/skill/open/PNG export/stop, refuses source-tree fallbacks, and cleans up.
+
+For source instruction/reference/workflow edits, Pi `/reload` or the next script invocation uses current finite source templates without a TypeScript rebuild; instruction changes alter the bundle digest without changing execution identity. TypeScript/CLI/server/Studio edits require `npm run build` in the repository. No watcher or implicit rebuild is installed. A mismatched running service is preserved; inspect `status`/`doctor` and explicitly stop/reopen when appropriate. Installed Skill copies stay independent of subsequent source edits.
 
 `DESIGNCANVAS_DEV_ASSETS=1` explicitly permits source-worktree lookup when packaged assets are unavailable; it is never set during release smoke. License scanning is offline/deterministic over lockfile-verified installed runtime workspaces, transitive dependencies and actual bundle contributors; missing/unknown/GPL-incompatible licenses fail closed. Runtime license notices are packaged under `dist/licenses/`. The report distinguishes conservative compatibility-only dependencies from redistributed bundle contents. Where upstream npm archives omit standalone licenses, [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) preserves exact source copyright lines and standard permission text as distributor-compiled notices, with pinned package/version/source/notice hashes; missing or drifting evidence fails the gate.
 

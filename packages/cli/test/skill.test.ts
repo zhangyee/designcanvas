@@ -1,11 +1,13 @@
 import { lstat, mkdir, readFile, readdir, realpath, rename, symlink, writeFile, unlink, cp } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { openProject } from '@designcanvas/core';
 import { manageSkill } from '../src/commands/skill.js';
 import { fixture } from './cli-fixture.js';
 
+vi.setConfig({ testTimeout: 30_000 });
+const completeEntries = ['.designcanvas-receipt', 'designcanvas'];
 const destination = (project: string) => join(project, '.agents/skills/designcanvas');
 
 async function crash(project: string, runtime: string, mode: string) {
@@ -15,19 +17,17 @@ async function crash(project: string, runtime: string, mode: string) {
   });
 }
 
-it('init installs /design, preserves AGENTS.md, and repeated install preserves managed customization until upgrade', async () => {
+it('init installs /design, preserves AGENTS.md, and customized installed bytes are preserved by both install and upgrade', async () => {
   const { project, cli } = await fixture();
   await writeFile(join(project, 'AGENTS.md'), 'Project rules\n');
   expect((await cli(['init'])).exitCode).toBe(0);
   const skill = join(destination(project), 'SKILL.md');
   expect(await readFile(skill, 'utf8')).toContain('name: design');
   await writeFile(skill, 'local change');
-  expect((await cli(['skill', 'install'])).exitCode).toBe(0);
+  for (const action of ['install', 'upgrade']) expect((await cli(['skill', action])).envelope).toMatchObject({ ok: false, error: { code: 'UNSAFE_SKILL_PATH' } });
   expect(await readFile(skill, 'utf8')).toBe('local change');
-  expect((await cli(['skill', 'upgrade'])).exitCode).toBe(0);
-  expect(await readFile(skill, 'utf8')).toContain('name: design');
   expect(await readFile(join(project, 'AGENTS.md'), 'utf8')).toBe('Project rules\n');
-  expect((await readdir(join(project, '.agents/skills'))).sort()).toEqual(['designcanvas']);
+  expect((await readdir(join(project, '.agents/skills'))).sort()).toEqual(completeEntries);
 });
 
 it('installs without canonical initialization and emits one JSON envelope', async () => {
@@ -52,7 +52,7 @@ it('links only to an explicit external test project and unlink restores copied f
   expect((await cli(['skill', 'unlink'])).exitCode).toBe(0);
   expect((await lstat(skill)).isSymbolicLink()).toBe(false);
   expect(await readFile(skill, 'utf8')).toContain('name: design');
-  expect((await readdir(join(project, '.agents/skills'))).sort()).toEqual(['designcanvas']);
+  expect((await readdir(join(project, '.agents/skills'))).sort()).toEqual(completeEntries);
 });
 
 it('rejects unmanaged directories, unknown files, and symlink escapes without changing either target', async () => {
@@ -90,7 +90,7 @@ it('serializes competing installs without leaving partial managed files', async 
   expect(results.some(result => result.exitCode === 0)).toBe(true);
   for (const result of results) expect(result.envelope.ok || result.envelope.error.code === 'SKILL_BUSY').toBe(true);
   expect(await readFile(join(destination(project), 'SKILL.md'), 'utf8')).toContain('name: design');
-  expect((await readdir(join(project, '.agents/skills'))).sort()).toEqual(['designcanvas']);
+  expect((await readdir(join(project, '.agents/skills'))).sort()).toEqual(completeEntries);
 });
 
 it('does not trust a forged ownership manifest listing arbitrary user files', async () => {
@@ -114,11 +114,11 @@ it('refuses dangling destination links and never follows their target during unl
 it('rolls back a publication failure including EXDEV without partial files or staging garbage', async () => {
   const { project, runtime, cli } = await fixture();
   await cli(['skill', 'install']);
-  await writeFile(join(destination(project), 'SKILL.md'), 'old complete skill');
+  const original = await readFile(join(destination(project), 'SKILL.md'), 'utf8');
   for (const code of ['EIO', 'EXDEV']) {
     await expect(manageSkill(openProject(project, { runtimeRoot: runtime }), 'upgrade', { beforeCommit: async () => { throw Object.assign(new Error('publish failed'), { code }); } })).rejects.toMatchObject({ code });
-    expect(await readFile(join(destination(project), 'SKILL.md'), 'utf8')).toBe('old complete skill');
-    expect((await readdir(join(project, '.agents/skills'))).sort()).toEqual(['designcanvas']);
+    expect(await readFile(join(destination(project), 'SKILL.md'), 'utf8')).toBe(original);
+    expect((await readdir(join(project, '.agents/skills'))).sort()).toEqual(completeEntries);
   }
 });
 
@@ -126,9 +126,10 @@ it('recovers an interrupted complete-tree replacement on the next command', asyn
   const { project, cli } = await fixture(); await cli(['skill', 'install']);
   const parent = join(project, '.agents/skills');
   await rename(destination(project), join(parent, '.designcanvas-backup'));
+  await rename(join(parent, '.designcanvas-receipt'), join(parent, '.designcanvas-backup-receipt'));
   expect((await cli(['skill', 'install'])).exitCode).toBe(0);
   expect(await readFile(join(destination(project), 'SKILL.md'), 'utf8')).toContain('name: design');
-  expect((await readdir(parent)).sort()).toEqual(['designcanvas']);
+  expect((await readdir(parent)).sort()).toEqual(completeEntries);
 });
 
 it('link upgrade and unlink preserve every workspace source file', async () => {
@@ -142,7 +143,7 @@ it('link upgrade and unlink preserve every workspace source file', async () => {
   }
 });
 
-it.each(['stage-created', 'backup-partial', 'backup-empty', 'journal-published', 'stage-receipt-linked', 'stage-file-writing'])('recovers %s SIGKILL residue through every lifecycle entry', async mode => {
+it.each(['stage-created', 'backup-partial', 'backup-empty', 'journal-published', 'stage-receipt-linked'])('recovers %s SIGKILL residue through every lifecycle entry', async mode => {
   for (const command of [['skill', 'install'], ['skill', 'upgrade'], ['skill', 'unlink'], ['init']]) {
     const { project, runtime, cli } = await fixture();
     expect((await cli(['skill', 'install'])).exitCode).toBe(0);
@@ -152,13 +153,13 @@ it.each(['stage-created', 'backup-partial', 'backup-empty', 'journal-published',
     else if (mode.startsWith('backup')) {
       await expect(lstat(join(parent, '.designcanvas-backup/SKILL.md'))).rejects.toMatchObject({ code: 'ENOENT' });
       expect(await readFile(join(destination(project), 'SKILL.md'), 'utf8')).toContain('name: design');
-      if (mode === 'backup-partial') expect(JSON.parse(await readFile(join(parent, '.designcanvas-backup/.designcanvas-managed.json'), 'utf8')).managedBy).toBe('designcanvas-cli');
-      else expect(await readdir(join(parent, '.designcanvas-backup'))).toEqual([]);
+      if (mode === 'backup-partial') expect(JSON.parse(await readFile(join(parent, '.designcanvas-backup-receipt'), 'utf8')).managedBy).toBe('designcanvas-cli');
+      else await expect(lstat(join(parent, '.designcanvas-backup'))).rejects.toMatchObject({ code: 'ENOENT' });
     }
     const recovered = await cli(command);
     expect(recovered.exitCode, `${mode}: ${command.join(' ')}: ${recovered.stderr}`).toBe(0);
     expect(await readFile(join(destination(project), 'scripts/workflow.mjs'), 'utf8')).toContain('evaluate');
-    expect((await readdir(parent)).sort()).toEqual(['designcanvas']);
+    expect((await readdir(parent)).sort()).toEqual(completeEntries);
   }
 });
 
@@ -175,7 +176,7 @@ it('does not wedge fixed lifecycle paths if SIGKILL interrupts journal evidence 
     expect(await readFile(join(destination(project), 'SKILL.md'), 'utf8')).toContain('name: design');
     // A partial/unowned file is preserved; it is not a fixed-path lifecycle blocker.
     expect(await readFile(join(parent, orphan), 'utf8')).toBe('{partial');
-    expect((await readdir(parent)).sort()).toEqual([orphan, 'designcanvas'].sort());
+    expect((await readdir(parent)).sort()).toEqual([orphan, ...completeEntries].sort());
   }
 });
 
@@ -184,9 +185,10 @@ it('recovers prior-version empty stages and receipted partial backups without a 
   const parent = join(project, '.agents/skills');
   await mkdir(join(parent, '.designcanvas-stage'));
   await cp(destination(project), join(parent, '.designcanvas-backup'), { recursive: true });
+  await cp(join(parent, '.designcanvas-receipt'), join(parent, '.designcanvas-backup-receipt'));
   await unlink(join(parent, '.designcanvas-backup/SKILL.md'));
   expect((await cli(['init'])).exitCode).toBe(0);
-  expect((await readdir(parent)).sort()).toEqual(['designcanvas']);
+  expect((await readdir(parent)).sort()).toEqual(completeEntries);
 });
 
 it('preserves unknown, corrupt, forged, and symlink residue rather than guessing ownership', async () => {
@@ -199,7 +201,7 @@ it('preserves unknown, corrupt, forged, and symlink residue rather than guessing
     else if (residue.includes('backup')) {
       await cp(destination(project), backup, { recursive: true });
       if (residue === 'unknown-backup') { preserved = join(backup, 'user.txt'); await writeFile(preserved, 'user content'); }
-      else { await unlink(join(backup, 'SKILL.md')); await rename(destination(project), join(root, 'moved')); preserved = join(backup, '.designcanvas-managed.json'); }
+      else { await unlink(join(backup, 'SKILL.md')); await rename(destination(project), join(root, 'moved')); preserved = join(backup, 'bundle.json'); }
     } else if (residue === 'symlink-stage') { await symlink(destination(project), stage); preserved = join(destination(project), 'SKILL.md'); }
     else {
       await mkdir(stage);
@@ -210,4 +212,45 @@ it('preserves unknown, corrupt, forged, and symlink residue rather than guessing
     expect((await cli(['skill', 'upgrade'])).exitCode, residue).not.toBe(0);
     expect(await readFile(preserved, 'utf8')).toBe(before);
   }
+});
+
+it('new explicit installs are complete verified portable bundles with ownership outside distribution bytes', async () => {
+  const { project, cli } = await fixture(); expect((await cli(['skill', 'install'])).exitCode).toBe(0);
+  const { verifySkill } = await import('../src/distribution/skill-bundle.js');
+  expect((await verifySkill(destination(project))).releaseVersion).toBe('0.2.0');
+  expect(await readFile(join(project, '.agents/skills/.designcanvas-receipt'), 'utf8')).toContain('bundleDigest');
+});
+it('preserves customized legacy four-file trees instead of treating their marker as content ownership', async () => {
+  const { project, cli } = await fixture(); const dest = destination(project); await mkdir(join(dest, 'references'), { recursive: true }); await mkdir(join(dest, 'scripts'));
+  const files = ['SKILL.md', 'references/brief-template.md', 'references/cli-contract.md', 'scripts/workflow.mjs'];
+  for (const file of files) await writeFile(join(dest, file), 'user customization');
+  await writeFile(join(dest, '.designcanvas-managed.json'), JSON.stringify({ schemaVersion: 1, managedBy: 'designcanvas-cli', mode: 'installed', source: '', files }));
+  expect((await cli(['skill', 'upgrade'])).envelope).toMatchObject({ ok: false, error: { code: 'UNSAFE_SKILL_PATH' } });
+  for (const file of files) expect(await readFile(join(dest, file), 'utf8')).toBe('user customization');
+});
+it('migrates exact historical four-file bytes and receipt into a complete owned tree', async () => {
+  const { project, cli } = await fixture(); const dest = destination(project);
+  const legacy = JSON.parse(await readFile(resolve('packages/cli/test/fixtures/legacy-skill.json'), 'utf8')) as Record<string, string>;
+  for (const [file, bytes] of Object.entries(legacy)) { await mkdir(join(dest, file, '..'), { recursive: true }); await writeFile(join(dest, file), bytes); }
+  await writeFile(join(dest, '.designcanvas-managed.json'), JSON.stringify({ schemaVersion: 1, managedBy: 'designcanvas-cli', mode: 'installed', source: '', files: Object.keys(legacy) }));
+  expect((await cli(['skill', 'install'])).exitCode).toBe(0);
+  const { verifySkill } = await import('../src/distribution/skill-bundle.js'); expect((await verifySkill(dest)).releaseVersion).toBe('0.2.0');
+});
+it('never claims or deletes an externally copied complete tree or its user extras', async () => {
+  const f = await fixture(); expect((await f.cli(['skill', 'install'])).exitCode).toBe(0);
+  await unlink(join(f.project, '.agents/skills/.designcanvas-receipt'));
+  for (const action of ['install', 'upgrade', 'unlink']) expect((await f.cli(['skill', action])).envelope).toMatchObject({ ok: false, error: { code: 'UNSAFE_SKILL_PATH' } });
+  const original = await readFile(join(destination(f.project), 'bundle.json'));
+  await writeFile(join(destination(f.project), 'notes.txt'), 'keep user extras');
+  expect((await f.cli(['skill', 'upgrade'])).exitCode).toBe(1);
+  expect(await readFile(join(destination(f.project), 'bundle.json'))).toEqual(original); expect(await readFile(join(destination(f.project), 'notes.txt'), 'utf8')).toBe('keep user extras');
+});
+it('preserves torn unverified staged bytes after a killed copy and reports the ownership ambiguity', async () => {
+  const { project, runtime, cli } = await fixture(); expect((await cli(['skill', 'install'])).exitCode).toBe(0);
+  expect(await crash(project, runtime, 'stage-file-writing')).toBe('SIGKILL');
+  const partial = join(project, '.agents/skills/.designcanvas-stage/SKILL.md'); expect(await readFile(partial, 'utf8')).toBe('{partial');
+  expect((await cli(['skill', 'upgrade'])).envelope).toMatchObject({ ok: false, error: { code: 'UNSAFE_SKILL_PATH' } });
+  expect(await readFile(partial, 'utf8')).toBe('{partial'); expect(await readFile(join(destination(project), 'SKILL.md'), 'utf8')).toContain('name: design');
+  const retainedEntry = spawnSync(process.execPath, [join(destination(project), 'scripts/designcanvas.mjs'), 'prepare', '--project', project, '--json'], { encoding: 'utf8', env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: runtime } });
+  expect(retainedEntry.status, retainedEntry.stderr).toBe(0); expect(JSON.parse(retainedEntry.stdout).data.prepared).toBe(true);
 });

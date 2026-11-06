@@ -1,10 +1,11 @@
 # Stable CLI contract
 
-Use `designcanvas-cli <command> --project <project-root> --json --input <file|->`. Stdin/file contains one JSON object with `schemaVersion: 1`. Store input files outside `.designcanvas/`. stdout is one envelope `{schemaVersion:1, ok:true, data:...}` or `{schemaVersion:1, ok:false, error:{code,message,retryable,details?}}`; diagnostics are on stderr. Check exit code and `ok` before continuing.
+Resolve `SKILL_ROOT` from the absolute path of the loaded SKILL.md. Use `node "$SKILL_ROOT/scripts/designcanvas.mjs" <command> --project <absolute-project-root> --json --input <file|->`; this invokes the verified runtime bundled with that loaded Skill (or this checkout’s verified prebuilt runtime). See [first use](first-use.md). Run `prepare --project <absolute-project-root> --json` automatically before the first workflow command. No global CLI, project package, manual init or Skill link is needed. Stdin/file contains one JSON object with `schemaVersion: 1`. Store input files outside `.designcanvas/`. stdout is one envelope `{schemaVersion:1, ok:true, data:...}` or `{schemaVersion:1, ok:false, error:{code,message,retryable,details?}}`; diagnostics are on stderr. Check exit code and `ok` before continuing.
 
 | Command | Input beyond schemaVersion |
 | --- | --- |
-| `init`, `task list`, `status`, `stop`, `doctor` | none |
+| `prepare`, `task list`, `status`, `stop`, `doctor` | none |
+| `init` | compatibility API only; explicitly installs a complete project Skill and initializes canonical data |
 | `task create` | `name` |
 | `task show`, `brief show`, `variant list`, `artboard list`, `snapshot list` | `taskId` |
 | `brief set` | `taskId`, `baseTaskRevision`, `brief` (see brief template) |
@@ -43,7 +44,7 @@ Comment bodies are plain text, at most 4096 characters. Studio owns canvas comme
 
 ## Workflow evidence
 
-The installed `scripts/workflow.mjs` reads JSON stdin and returns a decision, never performing writes or interpreting natural language. It cannot authenticate conversation evidence: the agent must compare each quote and reference against the actual user messages. It is not a security boundary or a replacement for confirmation.
+The loaded `node "$SKILL_ROOT/scripts/workflow.mjs"` reads JSON stdin and returns a decision, never performing writes or interpreting natural language. It cannot authenticate conversation evidence: the agent must compare each quote and reference against the actual user messages. It is not a security boundary or a replacement for confirmation.
 
 Use `schemaVersion:1`, `intent` (`design`, `implement`, or `coding`), and `request:{messageId,quote}` for the initiating user message. For design, add `contextInspected:true` after inspection and `missingAssets:[{purpose,selection,evidence:{messageId,quote}}]`. Each missing asset has one unique `purpose` and one `selection`; duplicates require clarification even when their selections agree. `selection` is exactly one of `network-search`, `imagegen`, `placeholder`; omit it when the user merely lists choices. Include every missing key asset. An empty array means no missing assets.
 

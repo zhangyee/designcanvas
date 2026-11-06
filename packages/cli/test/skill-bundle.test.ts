@@ -30,6 +30,7 @@ async function fixture() {
     'dist/licenses/THIRD_PARTY_NOTICES': 'notice',
     'dist/managed/SKILL.md': '---\nname: design\n---\nFixture instruction',
     'dist/managed/references/brief-template.md': 'brief', 'dist/managed/references/cli-contract.md': 'contract',
+    'dist/managed/scripts/designcanvas.mjs': 'console.log("synthetic wrapper")',
     'dist/managed/scripts/workflow.mjs': 'export const fixture = true;',
   };
   for (const [path, content] of Object.entries(files)) { await mkdir(join(runtimeRoot, path, '..'), { recursive: true }); await writeFile(join(runtimeRoot, path), content); }
@@ -144,4 +145,10 @@ it('requires independent contributor evidence for the optional bootstrap and aud
 it('rejects coercible digest values at the exported strict manifest boundary', async () => {
   const { sealRuntime, validateManifest } = await api(); const args = await fixture(); const manifest = await sealRuntime(args);
   expect(() => validateManifest({ ...manifest, runtimeDigest: [manifest.runtimeDigest] }, 'runtime')).toThrowError(expect.objectContaining({ code: 'DISTRIBUTION_MANIFEST_VERSION' }));
+});
+
+it('requires the portable entry in every sealed complete runtime', async () => {
+  const { sealRuntime } = await api(); const args = await fixture();
+  await rm(join(args.templateRoot, 'scripts/designcanvas.mjs'));
+  await expect(sealRuntime(args)).rejects.toMatchObject({ code: 'DISTRIBUTION_RUNTIME_LAYOUT' });
 });

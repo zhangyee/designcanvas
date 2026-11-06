@@ -14,7 +14,7 @@ const unlink = fs.unlink;
 fs.unlink = async (path, ...args) => {
   const result = await unlink(path, ...args);
   if (mode === 'backup-partial' && String(path).endsWith('/.designcanvas-backup/SKILL.md')) kill();
-  if (mode === 'backup-empty' && String(path).endsWith('/.designcanvas-backup/.designcanvas-managed.json')) kill();
+  if (mode === 'backup-empty' && String(path).endsWith('/.designcanvas-backup-receipt')) kill();
   return result;
 };
 const rm = fs.rm;
@@ -43,7 +43,7 @@ fs.rename = async (from, to, ...args) => {
 const link = fs.link;
 fs.link = async (from, to, ...args) => {
   const result = await link(from, to, ...args);
-  if (mode === 'stage-receipt-linked' && String(to).endsWith('/.designcanvas-stage/.designcanvas-managed.json')) kill();
+  if (mode === 'stage-receipt-linked' && String(to).endsWith('/.designcanvas-stage-receipt')) kill();
   return result;
 };
 syncBuiltinESMExports();

@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readdir, readlink, realpath, rename, rmdir, symlink, unlink } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve, win32 } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { DesignCanvasError, isFsError, openProject, withTaskLock } from '@designcanvas/core';
@@ -9,19 +9,22 @@ import type { ProjectContext } from '@designcanvas/core';
 import { parseInput } from '../io.js';
 import { CommandInput } from './schema.js';
 import type { Command } from './index.js';
-import { managedSkill } from '../packaged-assets.js';
+import { materializeLocalSkill } from '../bootstrap.js';
+import { bundleDigest, canonicalJSON, sha256, safePath, templatePaths, validateManifest, type DistributionManifestV1 } from '../distribution/manifest.js';
+import { verifySkill } from '../distribution/skill-bundle.js';
+import { regularRead } from '../distribution/runtime-cache.js';
 
 const files = ['SKILL.md', 'references/brief-template.md', 'references/cli-contract.md', 'scripts/workflow.mjs'];
 const marker = '.designcanvas-managed.json';
-const receiptBase = z.object({ schemaVersion: z.literal(1), managedBy: z.literal('designcanvas-cli'), mode: z.enum(['installed', 'linked']), source: z.string(), files: z.array(z.string()).min(1) }).strict();
+const receiptBase = z.object({ schemaVersion: z.literal(1), managedBy: z.literal('designcanvas-cli'), mode: z.enum(['installed', 'linked']), source: z.string(), files: z.array(z.string()).min(1), manifest: z.unknown().optional(), bundleSha256: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict();
 // The immutable journal is also the new tree's receipt, published there by hard link.
 // Keeping the previous receipt outside backup makes its final unlink recoverable.
 const receiptSchema = receiptBase.extend({ previous: receiptBase.nullable().optional() });
 const journalSchema = receiptBase.extend({ previous: receiptBase.nullable() });
 type Receipt = z.infer<typeof receiptSchema>;
-const unsafe = () => new DesignCanvasError('UNSAFE_SKILL_PATH', 'Skill path is not an owned managed tree; preserve user files and customize AGENTS.md');
+const unsafe = () => new DesignCanvasError('UNSAFE_SKILL_PATH', 'Skill ownership or original bytes cannot be proven; customized, unknown and external trees were preserved. Choose a separate destination or move the existing tree explicitly');
 async function exists(path: string) { try { return await lstat(path); } catch (error) { if (isFsError(error, 'ENOENT')) return undefined; throw error; } }
-function safeRelative(path: string): boolean { return /^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/.test(path) && !path.split('/').some(part => part === '.' || part === '..') && path !== marker; }
+function safeRelative(path: string): boolean { return safePath(path) && path !== marker; }
 async function directory(path: string) {
   try { await mkdir(path, { mode: 0o700 }); await syncDirectory(dirname(path)); } catch (error) { if (!isFsError(error, 'EEXIST')) throw error; }
   const stat = await lstat(path);
@@ -31,40 +34,68 @@ async function safeRead(path: string) {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try { if (!(await file.stat()).isFile()) throw unsafe(); return await file.readFile('utf8'); } finally { await file.close(); }
 }
-async function writeSynced(path: string, contents: string) {
+async function writeSynced(path: string, contents: string | Uint8Array) {
   const file = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try { await file.writeFile(contents); await file.sync(); } finally { await file.close(); }
 }
 async function syncDirectory(path: string) { const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW); try { await file.sync(); } finally { await file.close(); } }
 
+// Known unmodified four-file distribution, captured before the portable entry update.
+const legacyHashes: Record<string, string> = {
+  'SKILL.md': 'a928690a611bf3bea0b81a4761ba83c8d8698b5d1900282141695e97cfb651ed',
+  'references/brief-template.md': '846527714df325f841959acb168846549cc1cb0bb67b7d63e0303f23267e2df2',
+  'references/cli-contract.md': '9020349f070a862d37aa653a44c580ec55d1eaf6e2545a4be925bcc1e5d4a0eb',
+  'scripts/workflow.mjs': '1125a634b4eaa0bbb20c04ef70437432a9c6335befc9428cf5cbc804aa5c3bdd',
+};
+function receiptPath(path: string) {
+  const name = basename(path);
+  if (!['designcanvas', '.designcanvas-stage', '.designcanvas-backup'].includes(name)) throw unsafe();
+  return join(dirname(path), name === 'designcanvas' ? '.designcanvas-receipt' : name + '-receipt');
+}
+function fullManifest(receipt: Receipt): DistributionManifestV1 | undefined {
+  return receipt.manifest === undefined ? undefined : validateManifest(receipt.manifest, 'skill');
+}
 function validateReceipt(receipt: Receipt): Receipt {
-  // A copied/forged marker cannot claim arbitrary user files as managed.
-  // Future distributions must explicitly list supported old file sets here.
-  if (!receipt.files.every(safeRelative) || [...receipt.files].sort().join('\n') !== [...files].sort().join('\n') || (receipt.mode === 'linked' && !isAbsolute(receipt.source)) || (receipt.mode === 'installed' && receipt.source !== '')) throw unsafe();
+  const manifest = fullManifest(receipt);
+  const expected = manifest ? ['bundle.json', ...manifest.files.map(file => file.path)] : receipt.mode === 'linked' && receipt.files.length === templatePaths.length ? templatePaths : files;
+  if (!receipt.files.every(safeRelative) || [...receipt.files].sort().join('\n') !== [...expected].sort().join('\n') || (receipt.mode === 'linked' && (!isAbsolute(receipt.source) || manifest)) || (receipt.mode === 'installed' && receipt.source !== '') || Boolean(manifest) !== Boolean(receipt.bundleSha256)) throw unsafe();
+  if (manifest && bundleDigest({ sourceRevision: manifest.sourceRevision, buildKind: manifest.buildKind }, manifest.runtimeDigest, manifest.files) !== manifest.bundleDigest) throw unsafe();
   if (receipt.previous) validateReceipt(receipt.previous);
   return receipt;
 }
 function base(receipt: Receipt) { const { previous: _previous, ...value } = receipt; return value; }
-function sameReceipt(left: Receipt, right: Receipt) { return left.mode === right.mode && left.source === right.source && [...left.files].sort().join('\n') === [...right.files].sort().join('\n'); }
+function sameReceipt(left: Receipt, right: Receipt) { return canonicalJSON(base(left)) === canonicalJSON(base(right)); }
 
-/** Validate every descendant before replacing/deleting; unknown files are never managed. */
+/** All paths and present bytes are validated before replacement or cleanup. */
 async function owned(path: string, partial = false, expected?: Receipt): Promise<Receipt> {
   const stat = await lstat(path); if (!stat.isDirectory() || stat.isSymbolicLink()) throw unsafe();
-  // Only an entirely empty tree may lack its in-tree receipt. No nonempty
-  // unowned tree or corrupt receipt is reclassified using journal evidence.
   if (partial && expected && (await readdir(path)).length === 0) return expected;
   let receipt: Receipt;
-  try { receipt = validateReceipt(receiptSchema.parse(JSON.parse(await safeRead(join(path, marker))))); } catch { throw unsafe(); }
+  try {
+    const external = await exists(receiptPath(path));
+    const internal = await exists(join(path, marker));
+    if (external) receipt = validateReceipt(receiptSchema.parse(JSON.parse(await safeRead(receiptPath(path)))));
+    else if (internal) receipt = validateReceipt(receiptSchema.parse(JSON.parse(await safeRead(join(path, marker)))));
+    else if (expected) receipt = validateReceipt(expected);
+    else throw unsafe();
+    if (external && internal || fullManifest(receipt) && internal) throw unsafe();
+  } catch { throw unsafe(); }
   if (expected && !sameReceipt(receipt, expected)) throw unsafe();
-  const found = new Set<string>();
+  const manifest = fullManifest(receipt); const found = new Set<string>();
   async function visit(folder: string, prefix = ''): Promise<void> {
     for (const name of await readdir(folder)) {
       const entry = prefix + name; const full = join(folder, name); const info = await lstat(full);
-      if (entry === marker) { if (!info.isFile() || info.isSymbolicLink()) throw unsafe(); continue; }
+      if (entry === marker && !manifest) { if (!info.isFile() || info.isSymbolicLink()) throw unsafe(); continue; }
       if (receipt.files.includes(entry)) {
         if (receipt.mode === 'linked') {
           if (!info.isSymbolicLink() || await readlink(full) !== join(receipt.source, entry)) throw unsafe();
-        } else if (!info.isFile() || info.isSymbolicLink()) throw unsafe();
+        } else {
+          if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1) throw unsafe();
+          const bytes = await regularRead(path, entry);
+          const pinned = manifest?.files.find(file => file.path === entry);
+          const hash = entry === 'bundle.json' ? receipt.bundleSha256 : pinned?.sha256 ?? legacyHashes[entry];
+          if (!hash || sha256(bytes) !== hash || pinned && pinned.size !== bytes.length) throw unsafe();
+        }
         found.add(entry);
       } else if (info.isDirectory() && !info.isSymbolicLink() && receipt.files.some(file => file.startsWith(`${entry}/`))) await visit(full, `${entry}/`);
       else throw unsafe();
@@ -72,24 +103,27 @@ async function owned(path: string, partial = false, expected?: Receipt): Promise
   }
   await visit(path);
   if (!partial && found.size !== receipt.files.length) throw unsafe();
+  if (!partial && manifest) {
+    try { if (canonicalJSON(await verifySkill(path)) !== canonicalJSON(manifest)) throw unsafe(); } catch { throw unsafe(); }
+  }
   return receipt;
 }
-
-/** Receipt last, directories only when empty: crashes never orphan nonempty ownership. */
+async function publishReceipt(path: string, receipt: Receipt) {
+  const target = receiptPath(path); const temporary = target + '-' + randomUUID() + '.tmp';
+  await writeSynced(temporary, JSON.stringify(receipt)); await rename(temporary, target); await syncDirectory(dirname(path));
+}
+/** Receipt last; remove only proven, unchanged finite entries and empty directories. */
 async function removeManaged(path: string, expected?: Receipt) {
-  await owned(path, true, expected);
-  for (const file of files) {
-    try { await unlink(join(path, file)); } catch (error) { if (!isFsError(error, 'ENOENT')) throw error; }
-  }
-  for (const folder of ['references', 'scripts']) {
-    if (await exists(join(path, folder))) { await syncDirectory(join(path, folder)); await rmdir(join(path, folder)); }
-  }
+  const receipt = await owned(path, true, expected);
+  for (const file of receipt.files) { try { await unlink(join(path, file)); } catch (error) { if (!isFsError(error, 'ENOENT')) throw error; } }
+  const directories = new Set<string>();
+  for (const file of receipt.files) { let folder = dirname(file); while (folder !== '.') { directories.add(folder); folder = dirname(folder); } }
+  for (const folder of [...directories].sort((a, b) => b.length - a.length)) if (await exists(join(path, folder))) { await syncDirectory(join(path, folder)); await rmdir(join(path, folder)); }
   await syncDirectory(path);
-  const remaining = await readdir(path);
-  if (remaining.some(name => name !== marker)) throw unsafe();
+  const remaining = await readdir(path); if (remaining.some(name => name !== marker)) throw unsafe();
   if (remaining.includes(marker)) await unlink(join(path, marker));
-  await syncDirectory(path);
-  await rmdir(path);
+  await syncDirectory(path); await rmdir(path);
+  if (await exists(receiptPath(path))) await unlink(receiptPath(path));
   await syncDirectory(dirname(path));
 }
 
@@ -100,31 +134,39 @@ async function recover(parent: string) {
   if (await exists(journalPath)) {
     try { journal = journalSchema.parse(JSON.parse(await safeRead(journalPath))); validateReceipt(journal); } catch { throw unsafe(); }
   }
+  if (!(await exists(destination)) && await exists(receiptPath(destination)) && !journal && !(await exists(backup))) throw unsafe();
   if (await exists(backup)) {
     if (journal && !journal.previous) throw unsafe();
     if (!(await exists(destination))) {
-      // Partial backups can never become the installed tree.
-      await owned(backup, false, journal?.previous ?? undefined);
-      await rename(backup, destination); await syncDirectory(parent);
+      const old = await owned(backup, false, journal?.previous ?? undefined);
+      await rename(backup, destination);
+      if (await exists(receiptPath(backup))) await rename(receiptPath(backup), receiptPath(destination));
+      else if (fullManifest(old)) await publishReceipt(destination, old);
+      await syncDirectory(parent);
     } else {
-      // Partial cleanup is safe only behind a complete, validated new install.
       await owned(destination, false, journal);
       await removeManaged(backup, journal?.previous ?? undefined);
     }
   }
+  if (await exists(destination) && journal && !(await exists(stage))) {
+    // New tree may be published before the separate receipt rename.
+    try { await owned(destination, false, journal); if (fullManifest(journal)) await publishReceipt(destination, journal); }
+    catch { if (!journal.previous) throw unsafe(); await owned(destination, false, journal.previous); }
+  }
   if (await exists(stage)) {
     const stat = await lstat(stage); if (!stat.isDirectory() || stat.isSymbolicLink()) throw unsafe();
-    // Also recover the prior implementation's crash immediately after mkdir.
-    // rmdir cannot delete any file or nonempty user-owned directory.
-    if ((await readdir(stage)).length === 0) { await rmdir(stage); await syncDirectory(parent); }
-    else await removeManaged(stage, journal);
+    if ((await readdir(stage)).length === 0) {
+      await rmdir(stage);
+      if (await exists(receiptPath(stage))) { if (!journal) throw unsafe(); await unlink(receiptPath(stage)); }
+      await syncDirectory(parent);
+    } else await removeManaged(stage, journal);
+  }
+  for (const residue of [receiptPath(stage), receiptPath(backup)]) {
+    if (await exists(residue)) { if (!journal) throw unsafe(); const receipt = validateReceipt(receiptSchema.parse(JSON.parse(await safeRead(residue)))); if (!sameReceipt(receipt, journal) && (!journal.previous || !sameReceipt(receipt, journal.previous))) throw unsafe(); await unlink(residue); }
   }
   if (journal) { await unlink(journalPath); await syncDirectory(parent); }
 }
 
-async function bundledSource(): Promise<string> {
-  return (await managedSkill()).path;
-}
 async function workspaceSource(): Promise<string> {
   // The bundled CLI's sibling workspace; deliberately unavailable in a normal npm install.
   for (const candidate of [fileURLToPath(new URL('../../skill/managed', import.meta.url)), fileURLToPath(new URL('../../../skill/managed', import.meta.url))]) {
@@ -194,18 +236,16 @@ export async function manageSkill(project: ProjectContext, action: SkillAction, 
     let previousReceipt: Receipt | undefined;
     if (previous) {
       previousReceipt = await owned(destination);
-      if (action === 'install') return { destination, mode: previousReceipt.mode, changed: false };
+      if (action === 'install' && fullManifest(previousReceipt)) return { destination, mode: previousReceipt.mode, changed: false };
     }
-    const source = options.source ?? await bundledSource();
+    let source: string; let selectedFiles: string[]; let manifest: DistributionManifestV1 | undefined;
+    if (action === 'link') { source = options.source ?? await workspaceSource(); selectedFiles = templatePaths; }
+    else { const materialized = options.source ? { root: options.source, manifest: await verifySkill(options.source) } : await materializeLocalSkill(); source = materialized.root; manifest = materialized.manifest; selectedFiles = ['bundle.json', ...manifest.files.map(file => file.path)]; }
     const sourceStat = await lstat(source); if (!sourceStat.isDirectory() || sourceStat.isSymbolicLink()) throw unsafe();
-    const contents = new Map<string, string>();
-    // Validate/read all source bytes before touching the current install.
-    for (const file of files) {
-      let path = source;
-      for (const part of file.split('/').slice(0, -1)) { path = join(path, part); const stat = await lstat(path); if (!stat.isDirectory() || stat.isSymbolicLink()) throw unsafe(); }
-      contents.set(file, await safeRead(join(source, file)));
-    }
-    const receipt: Receipt = { schemaVersion: 1, managedBy: 'designcanvas-cli', mode: action === 'link' ? 'linked' : 'installed', source: action === 'link' ? await realpath(source) : '', files, previous: previousReceipt ? base(previousReceipt) : null };
+    const contents = new Map<string, Buffer>();
+    for (const file of selectedFiles) contents.set(file, await regularRead(source, file));
+    const receipt: Receipt = { schemaVersion: 1, managedBy: 'designcanvas-cli', mode: action === 'link' ? 'linked' : 'installed', source: action === 'link' ? await realpath(source) : '', files: selectedFiles, ...(manifest ? { manifest, bundleSha256: sha256(contents.get('bundle.json')!) } : {}), previous: previousReceipt ? base(previousReceipt) : null };
+    validateReceipt(receipt);
     // A crash while writing this uniquely named file cannot corrupt or wedge
     // the fixed journal. Interrupted temp files are preserved, never guessed at.
     const journalTemporary = join(parent, `.designcanvas-journal-${randomUUID()}.tmp`);
@@ -220,22 +260,24 @@ export async function manageSkill(project: ProjectContext, action: SkillAction, 
       await mkdir(stage, { mode: 0o700 }); staged = true;
       await syncDirectory(parent);
       // Atomic hard-link publication means a crash cannot leave a torn receipt.
-      await link(journalPath, join(stage, marker)); await syncDirectory(stage);
+      await link(journalPath, receiptPath(stage)); await syncDirectory(parent);
       for (const [file, contentsOfFile] of contents) {
         const path = join(stage, file); await mkdir(dirname(path), { recursive: true, mode: 0o700 });
         if (action === 'link') await symlink(join(receipt.source, file), path);
         else await writeSynced(path, contentsOfFile);
       }
-      for (const folder of ['references', 'scripts', '']) await syncDirectory(join(stage, folder));
-      if (previous) { await rename(destination, backup); moved = true; await syncDirectory(parent); }
+      const folders = new Set(['', ...selectedFiles.flatMap(file => { const result: string[] = []; let folder = dirname(file); while (folder !== '.') { result.push(folder); folder = dirname(folder); } return result; })]);
+      for (const folder of [...folders].sort((a, b) => b.length - a.length)) await syncDirectory(join(stage, folder));
+      await owned(stage, false, receipt);
+      if (previous) { await rename(destination, backup); moved = true; if (await exists(receiptPath(destination))) await rename(receiptPath(destination), receiptPath(backup)); await syncDirectory(parent); }
       await options.beforeCommit?.();
-      await rename(stage, destination); staged = false;
+      await rename(stage, destination); staged = false; await rename(receiptPath(stage), receiptPath(destination));
       await syncDirectory(parent);
       if (moved) { await removeManaged(backup, previousReceipt); moved = false; }
       await syncDirectory(parent);
       return { destination, mode: receipt.mode, changed: true };
     } catch (error) {
-      if (moved && !(await exists(destination))) { await owned(backup, false, previousReceipt); await rename(backup, destination); await syncDirectory(parent); }
+      if (moved && !(await exists(destination))) { await owned(backup, false, previousReceipt); await rename(backup, destination); if (await exists(receiptPath(backup))) await rename(receiptPath(backup), receiptPath(destination)); await syncDirectory(parent); }
       throw error;
     } finally {
       if (staged) await removeManaged(stage, receipt);
