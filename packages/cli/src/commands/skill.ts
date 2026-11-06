@@ -69,7 +69,6 @@ function sameReceipt(left: Receipt, right: Receipt) { return canonicalJSON(base(
 /** All paths and present bytes are validated before replacement or cleanup. */
 async function owned(path: string, partial = false, expected?: Receipt): Promise<Receipt> {
   const stat = await lstat(path); if (!stat.isDirectory() || stat.isSymbolicLink()) throw unsafe();
-  if (partial && expected && (await readdir(path)).length === 0) return expected;
   let receipt: Receipt;
   try {
     const external = await exists(receiptPath(path));
@@ -150,15 +149,16 @@ async function recover(parent: string) {
   }
   if (await exists(destination) && journal && !(await exists(stage))) {
     // New tree may be published before the separate receipt rename.
-    try { await owned(destination, false, journal); if (fullManifest(journal)) await publishReceipt(destination, journal); }
+    try { await owned(destination, false, journal); if (!(await exists(join(destination, marker)))) await publishReceipt(destination, journal); }
     catch { if (!journal.previous) throw unsafe(); await owned(destination, false, journal.previous); }
   }
   if (await exists(stage)) {
     const stat = await lstat(stage); if (!stat.isDirectory() || stat.isSymbolicLink()) throw unsafe();
     if ((await readdir(stage)).length === 0) {
-      await rmdir(stage);
-      if (await exists(receiptPath(stage))) { if (!journal) throw unsafe(); await unlink(receiptPath(stage)); }
-      await syncDirectory(parent);
+      if (await exists(receiptPath(stage))) {
+        if (!journal) throw unsafe();
+        await removeManaged(stage, journal);
+      } else { await rmdir(stage); await syncDirectory(parent); }
     } else await removeManaged(stage, journal);
   }
   for (const residue of [receiptPath(stage), receiptPath(backup)]) {
@@ -255,7 +255,7 @@ export async function manageSkill(project: ProjectContext, action: SkillAction, 
     } finally {
       if (await exists(journalTemporary)) await unlink(journalTemporary);
     }
-    let staged = false; let moved = false;
+    let staged = false; let moved = false; let published = false; let receiptCommitted = false;
     try {
       await mkdir(stage, { mode: 0o700 }); staged = true;
       await syncDirectory(parent);
@@ -271,8 +271,9 @@ export async function manageSkill(project: ProjectContext, action: SkillAction, 
       await owned(stage, false, receipt);
       if (previous) { await rename(destination, backup); moved = true; if (await exists(receiptPath(destination))) await rename(receiptPath(destination), receiptPath(backup)); await syncDirectory(parent); }
       await options.beforeCommit?.();
-      await rename(stage, destination); staged = false; await rename(receiptPath(stage), receiptPath(destination));
-      await syncDirectory(parent);
+      await rename(stage, destination); staged = false; published = true;
+      await rename(receiptPath(stage), receiptPath(destination));
+      await syncDirectory(parent); receiptCommitted = true;
       if (moved) { await removeManaged(backup, previousReceipt); moved = false; }
       await syncDirectory(parent);
       return { destination, mode: receipt.mode, changed: true };
@@ -281,7 +282,7 @@ export async function manageSkill(project: ProjectContext, action: SkillAction, 
       throw error;
     } finally {
       if (staged) await removeManaged(stage, receipt);
-      if (!(await exists(stage)) && !(await exists(backup))) { await unlink(journalPath); await syncDirectory(parent); }
+      if ((!published || receiptCommitted) && !(await exists(stage)) && !(await exists(backup))) { await unlink(journalPath); await syncDirectory(parent); }
     }
   });
 }

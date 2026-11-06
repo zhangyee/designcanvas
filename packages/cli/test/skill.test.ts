@@ -254,3 +254,40 @@ it('preserves torn unverified staged bytes after a killed copy and reports the o
   const retainedEntry = spawnSync(process.execPath, [join(destination(project), 'scripts/designcanvas.mjs'), 'prepare', '--project', project, '--json'], { encoding: 'utf8', env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: runtime } });
   expect(retainedEntry.status, retainedEntry.stderr).toBe(0); expect(JSON.parse(retainedEntry.stdout).data.prepared).toBe(true);
 });
+
+function receiptFault(project: string, runtime: string, fault: string, words: string[], input: unknown = { schemaVersion: 1 }) {
+  const result = spawnSync(process.execPath, ['--import', resolve('packages/cli/test/fixtures/skill-receipt-failure.mjs'), resolve('packages/cli/dist/bin.js'), ...words, '--project', project, '--json', '--input', '-'], { encoding: 'utf8', input: JSON.stringify(input), env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: runtime, SKILL_TEST_RECEIPT_FAULT: fault } });
+  return { ...result, envelope: JSON.parse(result.stdout) };
+}
+it.each(['corrupt', 'mismatch', 'symlink'])('preserves %s receipts beside empty stages before recovery deletes anything', async kind => {
+  const f = await fixture(); expect((await f.cli(['skill', 'install'])).exitCode).toBe(0);
+  const parent = join(f.project, '.agents/skills'); const stage = join(parent, '.designcanvas-stage'); const receipt = join(parent, '.designcanvas-stage-receipt');
+  const journal = await readFile(join(parent, '.designcanvas-receipt')); await writeFile(join(parent, '.designcanvas-journal'), journal); await mkdir(stage);
+  if (kind === 'corrupt') await writeFile(receipt, 'Unknown receipt bytes');
+  else if (kind === 'mismatch') await writeFile(receipt, JSON.stringify({ schemaVersion: 1, managedBy: 'designcanvas-cli', mode: 'linked', source: f.root, files: ['SKILL.md', 'references/brief-template.md', 'references/cli-contract.md', 'scripts/workflow.mjs'] }));
+  else { const outside = join(f.root, 'outside-receipt'); await writeFile(outside, journal); await symlink(outside, receipt); }
+  const before = await readFile(receipt); const result = await f.cli(['skill', 'install']);
+  expect(result.envelope).toMatchObject({ ok: false, error: { code: 'UNSAFE_SKILL_PATH' } });
+  expect(await readFile(receipt)).toEqual(before); expect((await lstat(receipt)).isSymbolicLink()).toBe(kind === 'symlink');
+  expect(await readdir(stage)).toEqual([]); expect(await readFile(join(parent, '.designcanvas-journal'))).toEqual(journal);
+});
+it.each(['corrupt', 'mismatch', 'symlink'])('preserves %s receipts when failed installation cleans an empty stage', async kind => {
+  const f = await fixture(); const result = receiptFault(f.project, f.runtime, 'empty-stage-' + kind, ['skill', 'install']);
+  expect(result.envelope).toMatchObject({ ok: false, error: { code: 'UNSAFE_SKILL_PATH' } });
+  const parent = join(f.project, '.agents/skills'); const receipt = join(parent, '.designcanvas-stage-receipt');
+  const journal = await readFile(join(parent, '.designcanvas-journal'), 'utf8');
+  const expectedBytes = kind === 'corrupt' ? 'Unknown receipt bytes' : kind === 'symlink' ? journal : JSON.stringify({ schemaVersion: 1, managedBy: 'designcanvas-cli', mode: 'linked', source: '/synthetic-unrelated-source', files: ['SKILL.md', 'references/brief-template.md', 'references/cli-contract.md', 'scripts/workflow.mjs'] });
+  expect(await readdir(join(parent, '.designcanvas-stage'))).toEqual([]); expect(await readFile(receipt, 'utf8')).toBe(expectedBytes);
+  expect((await lstat(receipt)).isSymbolicLink()).toBe(kind === 'symlink'); expect(await readFile(join(parent, '.designcanvas-journal'), 'utf8')).toContain('bundleDigest');
+});
+it.each(['installed', 'linked'])('recovers the first %s tree when only sibling receipt publication fails', async mode => {
+  const f = await fixture(); const words = mode === 'linked' ? ['skill', 'link'] : ['skill', 'install']; const input = mode === 'linked' ? { schemaVersion: 1, targetProject: f.project } : { schemaVersion: 1 };
+  const failed = receiptFault(f.project, f.runtime, 'publication', words, input); expect(failed.status).toBe(1);
+  const parent = join(f.project, '.agents/skills'); const stagedReceipt = await readFile(join(parent, '.designcanvas-stage-receipt'));
+  expect(await readFile(join(parent, '.designcanvas-journal'))).toEqual(stagedReceipt);
+  const before = await readFile(join(destination(f.project), 'SKILL.md'));
+  const retried = await f.cli(words, input); expect(retried.exitCode, retried.stderr).toBe(0);
+  expect(await readFile(join(destination(f.project), 'SKILL.md'))).toEqual(before);
+  expect((await lstat(join(destination(f.project), 'SKILL.md'))).isSymbolicLink()).toBe(mode === 'linked');
+  expect((await readdir(parent)).sort()).toEqual(completeEntries);
+});
