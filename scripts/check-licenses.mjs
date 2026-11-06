@@ -52,7 +52,7 @@ export function auditRuntime(root = projectRoot, { bundleLocations = [] } = {}) 
   };
   if (!Array.isArray(manifest.workspaces) || manifest.workspaces.some(pattern => pattern !== 'packages/*')) fail('Unsupported workspace topology');
   for (const name of readdirSync(join(root, 'packages')).sort()) { const directory = join(root, 'packages', name); if (existsSync(join(directory, 'package.json'))) visit(directory); }
-  for (const bundle of ['packages/cli/dist/runtime-modules.json', 'packages/studio/dist/runtime-modules.json']) {
+  for (const bundle of ['packages/cli/dist/runtime-modules.json', 'packages/cli/dist/bootstrap-runtime-modules.json', 'packages/studio/dist/runtime-modules.json']) {
     if (!existsSync(join(root, bundle))) continue; const value = read(join(root, bundle));
     if (value.schemaVersion !== 1 || !Array.isArray(value.packageLocations)) fail('Invalid bundle dependency inventory'); bundleLocations.push(...value.packageLocations);
   }

@@ -10,7 +10,10 @@ it('runs init/status/doctor/open/PNG export from an audited tarball in a clean p
   expect(result.status, result.stdout + result.stderr).toBe(0);
   const report = JSON.parse(result.stdout);
   expect(report).toMatchObject({ schemaVersion: 1, ok: true, releaseVersion: '0.2.0', smoke: { init: 0, status: 0, doctor: 0, open: 0, export: 0, stop: 0 }, sourceFallback: false, host: 'orca', humanGates: { orca: 'UNRUN', minimumMacOS: 'UNRUN', physicalIntel: 'UNRUN', claudeDesignSkill: 'UNRUN', windows: 'UNRUN', linux: 'UNRUN' } });
-  expect(report.inventory).toEqual(expect.arrayContaining(['dist/bin.js', 'dist/studio/index.html', 'dist/managed/SKILL.md', 'LICENSE', 'README.md', 'package.json']));
+  expect(report.runtimeDigest).toMatch(/^[a-f0-9]{64}$/);
+  expect(report.sourceRevision).toMatch(/^[a-f0-9]{40}$/);
+  expect(['development', 'release']).toContain(report.buildKind);
+  expect(report.inventory).toEqual(expect.arrayContaining(['dist/bin.js', 'dist/runtime-identity.json', 'dist/studio/index.html', 'dist/managed/SKILL.md', 'LICENSE', 'README.md', 'package.json']));
 }, 200000);
 it('rejects a tarball whose required distributor permission notice was changed after assembly', async () => {
   const temporary = await mkdtemp(join(tmpdir(), 'designcanvas-pack-notice-'));

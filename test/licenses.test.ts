@@ -76,3 +76,13 @@ it('accepts the pinned PDF compression dependency MIT and Zlib expression', asyn
   try { const result = scan(root); expect(result.status, result.stdout + result.stderr).toBe(0); expect(JSON.parse(result.stdout).packages).toEqual(expect.arrayContaining([expect.objectContaining({ license: '(MIT AND Zlib)' })])); }
   finally { await rm(root, { recursive: true, force: true }); }
 });
+it('audits actual bootstrap contributors in a separate inventory without replacing the CLI inventory', async () => {
+  const root = await licenseFixture();
+  try {
+    await mkdir(join(root, 'packages/cli/dist'), { recursive: true });
+    await writeFile(join(root, 'packages/cli/dist/runtime-modules.json'), '{"schemaVersion":1,"packageLocations":["packages/cli"]}');
+    await writeFile(join(root, 'packages/cli/dist/bootstrap-runtime-modules.json'), '{"schemaVersion":1,"packageLocations":["node_modules/example"]}');
+    const report = auditRuntime(root);
+    expect(report.packages).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'example', redistributed: true })]));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

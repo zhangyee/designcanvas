@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { builtinModules } from 'node:module';
 import { chmod, cp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -27,3 +28,19 @@ await writeFile(`${root}dist/licenses/runtime.json`, JSON.stringify(licenses) + 
 for (const dependency of licenses.packages) for (const notice of dependency.notices) {
   const destination = `${root}dist/licenses/${notice}`; await mkdir(destination.substring(0, destination.lastIndexOf('/')), { recursive: true }); await cp(`${root}../../${notice}`, destination);
 }
+
+// Distribution tools are build tooling, outside the published runtime tree.
+await build({
+  configFile: false, root, logLevel: 'warn',
+  build: {
+    target: 'node22', outDir: '../../dist/distribution', emptyOutDir: true, minify: false,
+    lib: { entry: `${root}src/distribution/skill-bundle.ts`, formats: ['es'], fileName: () => 'skill-bundle.mjs' },
+    rollupOptions: { external: name => builtins.has(name) || name.startsWith('node:') },
+  },
+});
+const { sealRuntime } = await import('../../dist/distribution/skill-bundle.mjs');
+const sourceRoot = fileURLToPath(new URL('../..', import.meta.url));
+const buildKind = process.env.DESIGNCANVAS_BUILD_KIND ?? 'development';
+await sealRuntime({ runtimeRoot: root, sourceRoot, identity: {
+  sourceRevision: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: sourceRoot, encoding: 'utf8' }).trim(), buildKind,
+} });
