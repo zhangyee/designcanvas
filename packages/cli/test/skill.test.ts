@@ -291,3 +291,83 @@ it.each(['installed', 'linked'])('recovers the first %s tree when only sibling r
   expect((await lstat(join(destination(f.project), 'SKILL.md'))).isSymbolicLink()).toBe(mode === 'linked');
   expect((await readdir(parent)).sort()).toEqual(completeEntries);
 });
+
+it.each(['designcanvas', '.designcanvas-receipt'])('preserves a foreign %s introduced at the install syscall and retains recovery evidence', async target => {
+  const f = await fixture(); const parent = join(f.project, '.agents/skills'); const evidence = join(f.root, 'race.json');
+  const result = spawnSync(process.execPath, ['--import', resolve('packages/cli/test/fixtures/skill-publication-race.mjs'), resolve('packages/cli/dist/bin.js'), 'skill', 'install', '--project', f.project, '--json'], { encoding: 'utf8', env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: f.runtime, SKILL_RACE_PROJECT: f.project, SKILL_RACE_TARGET: target, SKILL_RACE_EVIDENCE: evidence } });
+  const observed = JSON.parse(await readFile(evidence, 'utf8'));
+  expect(result.status, result.stdout).toBe(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: 'UNSAFE_SKILL_PATH' } });
+  expect((await lstat(join(parent, target))).ino).toBe(observed.ino);
+  if (target.endsWith('receipt')) expect(await readFile(join(parent, target), 'utf8')).toBe('foreign receipt bytes must be preserved');
+  expect(await readFile(join(parent, '.designcanvas-journal'), 'utf8')).toContain('bundleDigest');
+  expect((await f.cli(['skill', 'install'])).exitCode).toBe(1);
+  expect(await readFile(join(parent, '.designcanvas-journal'), 'utf8')).toContain('bundleDigest');
+  expect((await lstat(join(parent, target))).ino).toBe(observed.ino);
+  // The fixture explicitly moves its own competing entry away; retry can recover.
+  await rename(join(parent, target), join(f.root, 'foreign-preserved'));
+  expect((await f.cli(['skill', 'install'])).exitCode).toBe(0);
+  expect((await readdir(parent)).sort()).toEqual(completeEntries);
+});
+
+it.each(['designcanvas', '.designcanvas-receipt', '.designcanvas-backup', '.designcanvas-backup-receipt'])('preserves prior complete entries on upgrade races at %s and recovers after explicit conflict removal', async target => {
+  const f = await fixture(); expect((await f.cli(['skill', 'install'])).exitCode).toBe(0);
+  const parent = join(f.project, '.agents/skills'); const evidence = join(f.root, 'race.json');
+  const original = await readFile(join(destination(f.project), 'bundle.json'));
+  const result = spawnSync(process.execPath, ['--import', resolve('packages/cli/test/fixtures/skill-publication-race.mjs'), resolve('packages/cli/dist/bin.js'), 'skill', 'upgrade', '--project', f.project, '--json'], { encoding: 'utf8', env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: f.runtime, SKILL_RACE_PROJECT: f.project, SKILL_RACE_TARGET: target, SKILL_RACE_EVIDENCE: evidence } });
+  const observed = JSON.parse(await readFile(evidence, 'utf8')); expect(result.status, result.stdout).toBe(1);
+  expect((await lstat(join(parent, target))).ino).toBe(observed.ino);
+  const old = target === '.designcanvas-backup' ? destination(f.project) : join(parent, '.designcanvas-backup');
+  expect(await readFile(join(old, 'bundle.json'))).toEqual(original);
+  expect(await readFile(join(parent, '.designcanvas-journal'), 'utf8')).toContain('bundleDigest');
+  expect((await f.cli(['skill', 'install'])).exitCode).toBe(1);
+  expect(await readFile(join(parent, '.designcanvas-journal'), 'utf8')).toContain('bundleDigest');
+  expect((await lstat(join(parent, target))).ino).toBe(observed.ino);
+  await rename(join(parent, target), join(f.root, 'foreign-preserved'));
+  expect((await f.cli(['skill', 'install'])).exitCode).toBe(0);
+  expect(await readFile(join(destination(f.project), 'bundle.json'))).toEqual(original);
+  expect((await readdir(parent)).sort()).toEqual(completeEntries);
+});
+
+it.each(['designcanvas', '.designcanvas-receipt'])('refuses no-clobber conflicts while recovering a prior backup at %s', async target => {
+  const f = await fixture(); expect((await f.cli(['skill', 'install'])).exitCode).toBe(0);
+  const parent = join(f.project, '.agents/skills'); const evidence = join(f.root, 'race.json');
+  const original = await readFile(join(destination(f.project), 'bundle.json'));
+  await rename(destination(f.project), join(parent, '.designcanvas-backup')); await rename(join(parent, '.designcanvas-receipt'), join(parent, '.designcanvas-backup-receipt'));
+  const result = spawnSync(process.execPath, ['--import', resolve('packages/cli/test/fixtures/skill-publication-race.mjs'), resolve('packages/cli/dist/bin.js'), 'skill', 'install', '--project', f.project, '--json'], { encoding: 'utf8', env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: f.runtime, SKILL_RACE_PROJECT: f.project, SKILL_RACE_TARGET: target, SKILL_RACE_EVIDENCE: evidence } });
+  const observed = JSON.parse(await readFile(evidence, 'utf8')); expect(result.status, result.stdout).toBe(1);
+  expect((await lstat(join(parent, target))).ino).toBe(observed.ino);
+  expect(await readFile(join(target === 'designcanvas' ? join(parent, '.designcanvas-backup') : destination(f.project), 'bundle.json'))).toEqual(original);
+  if (target.endsWith('receipt')) expect(await readFile(join(parent, target), 'utf8')).toBe('foreign receipt bytes must be preserved');
+  await rename(join(parent, target), join(f.root, 'foreign-preserved'));
+  expect((await f.cli(['skill', 'install'])).exitCode).toBe(0);
+  expect(await readFile(join(destination(f.project), 'bundle.json'))).toEqual(original);
+  expect((await readdir(parent)).sort()).toEqual(completeEntries);
+});
+
+it('accepts an existing trusted 0755 skills parent without changing its mode', async () => {
+  const f = await fixture(); const parent = join(f.project, '.agents/skills'); await mkdir(parent, { recursive: true, mode: 0o755 });
+  const before = (await lstat(parent)).mode;
+  expect((await f.cli(['skill', 'install'])).exitCode).toBe(0); expect((await lstat(parent)).mode).toBe(before);
+});
+
+it('never replaces a competing journal at publication or on retry and keeps the installed entry complete', async () => {
+  const f = await fixture(); expect((await f.cli(['skill', 'install'])).exitCode).toBe(0);
+  const parent = join(f.project, '.agents/skills'); const evidence = join(f.root, 'race.json'); const target = '.designcanvas-journal';
+  const before = await readFile(join(destination(f.project), 'bundle.json'));
+  const result = spawnSync(process.execPath, ['--import', resolve('packages/cli/test/fixtures/skill-publication-race.mjs'), resolve('packages/cli/dist/bin.js'), 'skill', 'upgrade', '--project', f.project, '--json'], { encoding: 'utf8', env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: f.runtime, SKILL_RACE_PROJECT: f.project, SKILL_RACE_TARGET: target, SKILL_RACE_EVIDENCE: evidence } });
+  const observed = JSON.parse(await readFile(evidence, 'utf8'));
+  expect(result.status).toBe(1); expect(JSON.parse(result.stdout)).toMatchObject({ error: { code: 'UNSAFE_SKILL_PATH' } });
+  expect((await lstat(join(parent, target))).ino).toBe(observed.ino); expect(await readFile(join(parent, target), 'utf8')).toBe('foreign receipt bytes must be preserved');
+  expect((await f.cli(['skill', 'install'])).exitCode).toBe(1); expect(await readFile(join(destination(f.project), 'bundle.json'))).toEqual(before);
+  expect((await lstat(join(parent, target))).ino).toBe(observed.ino);
+});
+
+
+it('preserves an unknown replacement of its temporary journal source at the actual syscall', async () => {
+  const f = await fixture(); const evidence = join(f.root, 'race.json');
+  const result = spawnSync(process.execPath, ['--import', resolve('packages/cli/test/fixtures/skill-publication-race.mjs'), resolve('packages/cli/dist/bin.js'), 'skill', 'install', '--project', f.project, '--json'], { encoding: 'utf8', env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: f.runtime, SKILL_RACE_PROJECT: f.project, SKILL_RACE_SOURCE: 'journal', SKILL_RACE_EVIDENCE: evidence } });
+  const observed = JSON.parse(await readFile(evidence, 'utf8')); expect(result.status).toBe(1);
+  const path = join(f.project, '.agents/skills', observed.target);
+  expect((await lstat(path)).ino).toBe(observed.ino); expect(await readFile(path, 'utf8')).toBe('foreign receipt bytes must be preserved');
+});

@@ -1,3 +1,4 @@
+import { readOrcaScreenshot } from './secure-publisher.js';
 import { captureGeometry, verifyCalibration } from './capture-calibration.js';
 import { DesignCanvasError } from '@designcanvas/core';
 import { checkOrcaCapture, checkOrcaHost, orcaJson, OrcaHostError, selectLocalWorktree } from '../hosts/orca.js';
@@ -49,10 +50,13 @@ export async function captureArtboard(input: { pageUrl: string; width: number; h
         // The documented predicate observes readiness without modifying the page.
         const ready = `document.readyState === 'complete' && Array.from(document.images).every(image => image.complete && image.naturalWidth > 0) && (!document.fonts || document.fonts.status === 'loaded')`;
         await orcaJson('wait', [...page, '--fn', ready, '--timeout', '5000'], { timeoutMs: 6000 });
-        const result = await orcaJson<{ data?: unknown; format?: unknown }>('full-screenshot', [...page, '--format', 'png'], { timeoutMs: 15000, maximumBytes: 256 * 1024 * 1024 });
-        if (result?.format !== 'png' || typeof result.data !== 'string') throw new OrcaHostError('ORCA_UNSUPPORTED_VERSION');
-        if (!result.data.length || result.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(result.data)) throw new DesignCanvasError('INVALID_SCREENSHOT', 'Orca returned an invalid PNG');
-        const bytes = Buffer.from(result.data, 'base64');
+        const result = await orcaJson<{ data?: unknown; format?: unknown; path?: unknown; expiresAt?: unknown }>('full-screenshot', [...page, '--format', 'png'], { timeoutMs: 15000, maximumBytes: 256 * 1024 * 1024 });
+        if (result?.format !== 'png' || typeof result.data !== 'string' && typeof result.path !== 'string') throw new OrcaHostError('ORCA_UNSUPPORTED_VERSION');
+        let bytes: Buffer;
+        if (typeof result.data === 'string') {
+          if (!result.data.length || result.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(result.data)) throw new DesignCanvasError('INVALID_SCREENSHOT', 'Orca returned an invalid PNG');
+          bytes = Buffer.from(result.data, 'base64');
+        } else bytes = await readOrcaScreenshot(result.path, result.expiresAt);
         if (!validPng(bytes)) throw new DesignCanvasError('INVALID_SCREENSHOT', 'Orca returned an invalid PNG');
         if (bytes.readUInt32BE(16) !== width * scale || bytes.readUInt32BE(20) !== height * scale) throw new DesignCanvasError('CAPTURE_DIMENSIONS_MISMATCH', 'Captured PNG dimensions do not match the requested artboard');
         if (calibration) verifyCalibration(bytes, pixels.width, pixels.height, scale);

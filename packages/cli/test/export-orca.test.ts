@@ -244,3 +244,23 @@ it.each([1, 2, 3])('verifies actual Orca neutral calibration raster at %sx', asy
   const bytes = await readFile(resolve(`packages/cli/test/fixtures/calibration-orca-400x300-${scale}x.png`));
   expect(() => verifyCalibration(bytes, 400 * scale, 300 * scale, scale)).not.toThrow();
 });
+
+
+it('ingests current Orca local-file screenshots for calibration and artboard without deleting host files', async () => {
+  const f = await fake(); vi.stubEnv('FAKE_ORCA_MODE', 'export-file');
+  try {
+    const bytes = await captureArtboard({ pageId: 'page-1', worktree: f.root, pageUrl: 'http://127.0.0.1:1/e/secret/a', width: 400, height: 300, scale: 1 });
+    expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([400, 300]);
+    const paths = (await readFile(f.log + '.files', 'utf8')).trim().split('\n');
+    expect(paths).toHaveLength(2); for (const path of paths) expect((await readFile(path)).length).toBeGreaterThan(45);
+  } finally {
+    for (const path of (await readFile(f.log + '.files', 'utf8')).trim().split('\n')) await rm(path);
+  }
+});
+
+
+it.each([['export-file-invalid', 'INVALID_SCREENSHOT'], ['export-file-mismatch', 'CAPTURE_DIMENSIONS_MISMATCH']])('applies PNG validation to local file transport %s', async (mode, code) => {
+  const f = await fake(); vi.stubEnv('FAKE_ORCA_MODE', mode!);
+  try { await expect(captureArtboard({ pageId: 'page-1', worktree: f.root, pageUrl: 'http://127.0.0.1:1/e/secret/a', width: 400, height: 300, scale: 1 })).rejects.toMatchObject({ code }); }
+  finally { for (const path of (await readFile(f.log + '.files', 'utf8')).trim().split('\n')) await rm(path); }
+});

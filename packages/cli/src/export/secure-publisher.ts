@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { lstat } from 'node:fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
 import { DesignCanvasError } from '@designcanvas/core';
 import { BridgeError, filesystemBridge } from './filesystem-bridge.js';
 
 type Bridge = ReturnType<typeof filesystemBridge>;
-interface Info { identity: string; mode: number; uid: number; size: number; }
+interface Info { identity: string; mode: number; uid: number; size: number; links: number; modified: string; }
 interface Directory { fd: number; identity: string; path: string }
 interface Publication { name: string; fd: number; identity: string; hash: string }
 interface Pending extends Publication { stage: Directory; sourceName: string; cleaned: boolean; attempted: boolean }
@@ -16,7 +17,7 @@ function childName(value: string): void { if (!value || value === '.' || value =
 function decodeStat(encoded: string): Info {
   const bytes = Buffer.from(encoded, 'base64'); if (bytes.length !== 144) throw unsafe();
   const size = bytes.readBigInt64LE(96); if (size < 0n || size > BigInt(Number.MAX_SAFE_INTEGER)) throw unsafe();
-  return { identity: `${bytes.readUInt32LE(0)}:${bytes.readBigUInt64LE(8)}`, mode: bytes.readUInt16LE(4), uid: bytes.readUInt32LE(16), size: Number(size) };
+  return { identity: `${bytes.readUInt32LE(0)}:${bytes.readBigUInt64LE(8)}`, mode: bytes.readUInt16LE(4), uid: bytes.readUInt32LE(16), size: Number(size), links: bytes.readUInt16LE(6), modified: bytes.subarray(48, 80).toString('hex') };
 }
 class DescriptorFilesystem {
   constructor(readonly bridge: Bridge, readonly maximumFileBytes = 256 * 1024 * 1024) {}
@@ -276,4 +277,58 @@ export async function publishOwnedDirectory(parent: string, source: string, dest
     if (!await fs.matches(directory.fd, destination, identity)) throw changed();
     await bridge.request({ op: 'sync', fd: directory.fd }); await fs.check(records);
   } finally { await bridge.close(); }
+}
+
+/** Managed entries may live in ordinary user-owned 0755 parents. Retain the
+ * trusted ancestry and inspect its ACLs; never chmod/clear an existing parent. */
+export async function openOwnedEntryMover(parent: string) {
+  const bridge = filesystemBridge(); const fs = new DescriptorFilesystem(bridge);
+  try {
+    const records = await fs.walk(parent, false); const directory = records.at(-1)!;
+    if ((await fs.stat(directory.fd)).uid !== process.geteuid?.()) throw unsafe();
+    return {
+      async move(source: string, destination: string, identity: string, isDirectory: boolean) {
+        childName(source); childName(destination); await fs.check(records);
+        const handle = await fs.open(directory.fd, source, isDirectory);
+        try {
+          const info = await fs.stat(handle);
+          if (info.identity !== identity || info.uid !== process.geteuid?.() || (info.mode & 0xf000) !== (isDirectory ? 0x4000 : 0x8000) || (info.mode & 0o022) !== 0 || !await fs.matches(directory.fd, source, identity)) throw changed();
+          await fs.acl(handle);
+          await bridge.request({ op: 'renameExclusive', fd: directory.fd, name: source, destinationFd: directory.fd, destination, sourceFd: handle, parentPath: directory.path });
+          if (!await fs.matches(directory.fd, destination, identity)) throw changed();
+          await bridge.request({ op: 'sync', fd: directory.fd }); await fs.check(records);
+        } finally { await fs.release(handle); }
+      },
+      close: () => bridge.close(),
+    };
+  } catch (error) { await bridge.close(); throw error; }
+}
+
+/** Orca owns these files and their expiry/cleanup. Never unlink them or accept
+ * arbitrary paths from a subprocess response. Reads use retained nofollow FDs. */
+export async function readOrcaScreenshot(path: unknown, expiresAt: unknown): Promise<Buffer> {
+  const invalid = () => failure('INVALID_SCREENSHOT', 'Orca returned an unsafe or expired screenshot file');
+  const root = join(tmpdir(), 'orca-browser-screenshots');
+  if (typeof path !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}-screenshot\.png$/i.test(basename(path)) || path !== join(root, basename(path)) || typeof expiresAt !== 'string') throw invalid();
+  const expiry = Date.parse(expiresAt);
+  const live = () => { if (!Number.isFinite(expiry) || expiry <= Date.now() || expiry > Date.now() + 24 * 60 * 60 * 1000) throw invalid(); };
+  live();
+  const bridge = filesystemBridge(); const fs = new DescriptorFilesystem(bridge);
+  try {
+    const records = await fs.walk(root, false); const directory = records.at(-1)!;
+    await fs.private(directory.fd, true); await fs.acl(directory.fd, false, true);
+    const name = basename(path); const named = await fs.statAt(directory.fd, name);
+    const fd = await fs.open(directory.fd, name); const before = await fs.private(fd, false); await fs.acl(fd, false, true);
+    if (before.identity !== named.identity || before.links !== 1 || before.size < 45 || before.size > 192 * 1024 * 1024) throw invalid();
+    const bytes = Buffer.alloc(before.size); let offset = 0;
+    while (offset < bytes.length) {
+      live(); const part = Buffer.from(await bridge.request<string>({ op: 'read', fd, offset, size: Math.min(65536, bytes.length - offset) }), 'base64');
+      if (!part.length || part.length > bytes.length - offset) throw invalid(); part.copy(bytes, offset); offset += part.length;
+    }
+    const after = await fs.private(fd, false); const current = await fs.statAt(directory.fd, name);
+    if (after.identity !== before.identity || after.modified !== before.modified || after.size !== before.size || after.links !== 1 || current.identity !== before.identity || current.modified !== before.modified || current.size !== before.size || current.links !== 1) throw invalid();
+    await fs.acl(fd, false, true); await fs.private(directory.fd, true); await fs.acl(directory.fd, false, true); await fs.check(records); live();
+    return bytes;
+  } catch { throw invalid(); }
+  finally { await bridge.close(); }
 }

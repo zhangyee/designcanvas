@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-import { appendFileSync, chmodSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { appendFileSync, chmodSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { dirname, join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { runInNewContext } from 'node:vm';
 function calibrationPng(width, height, fault = '', rgba = false, filter = 0, quantum = 1) {
@@ -64,14 +66,19 @@ else if ((mode.startsWith('export') || mode === 'create') && args[0] === 'wait')
 else if ((mode.startsWith('export') || mode === 'create') && args[0] === 'full-screenshot') {
   if (mode === 'export-unsupported') emit({ path: '/secret/path' });
   else {
-    const width = (state.width ?? 400) * (state.scale ?? 1) + (mode === 'export-mismatch' ? 1 : 0); const height = (state.height ?? 300) * (state.scale ?? 1);
+    const width = (state.width ?? 400) * (state.scale ?? 1) + (['export-mismatch', 'export-file-mismatch'].includes(mode) ? 1 : 0); const height = (state.height ?? 300) * (state.scale ?? 1);
     const crc = bytes => { let n = 0xffffffff; for (const byte of bytes) { n ^= byte; for (let i = 0; i < 8; i++) n = (n >>> 1) ^ ((n & 1) ? 0xedb88320 : 0); } return (n ^ 0xffffffff) >>> 0; };
     const chunk = (name, body) => { const type = Buffer.from(name); const length = Buffer.alloc(4); length.writeUInt32BE(body.length); const checksum = Buffer.alloc(4); checksum.writeUInt32BE(crc(Buffer.concat([type, body]))); return Buffer.concat([length, type, body, checksum]); };
     const header = Buffer.alloc(13); header.writeUInt32BE(width); header.writeUInt32BE(height, 4); header[8] = 8; header[9] = 2;
     let png = Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]), chunk('IHDR', header), chunk('IDAT', deflateSync(Buffer.alloc((width * 3 + 1) * height))), ...(mode === 'export-large' ? [chunk('tEXt', Buffer.alloc(800001, 65))] : []), chunk('IEND', Buffer.alloc(0))]);
     if (state.exportUrl?.includes('/_capture/') || mode.startsWith('export-calibration-')) png = calibrationPng(width, height, mode === 'export-calibration-first' ? (state.width === 800 ? 'repeat-x' : '') : mode.replace('export-calibration-', ''), process.env.FAKE_ORCA_CALIBRATION_RGBA === '1', Number(process.env.FAKE_ORCA_CALIBRATION_FILTER ?? 0), Math.max(1, state.scale ?? 1));
-    if (mode === 'export-invalid') png[40] ^= 1;
-    emit({ data: png.toString('base64'), format: 'png' });
+    if (['export-invalid', 'export-file-invalid'].includes(mode)) png[40] ^= 1;
+    if (mode.startsWith('export-file')) {
+      const directory = join(tmpdir(), 'orca-browser-screenshots'); mkdirSync(directory, { recursive: true, mode: 0o700 });
+      const path = join(directory, randomUUID() + '-screenshot.png'); writeFileSync(path, png, { flag: 'wx', mode: 0o600 });
+      if (log) appendFileSync(log + '.files', path + '\n');
+      emit({ path, format: 'png', expiresAt: new Date(Date.now() + 60000).toISOString() });
+    } else emit({ data: png.toString('base64'), format: 'png' });
   }
 }
 else if (mode === 'current-fails' && flag('--worktree') === 'current') fail('worktree_not_found');

@@ -1,5 +1,6 @@
 // Fault injection only in a separately launched test process, never in the CLI.
 import fs from 'node:fs/promises';
+import cp from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 
 const mode = process.env.SKILL_TEST_CRASH;
@@ -43,7 +44,23 @@ fs.rename = async (from, to, ...args) => {
 const link = fs.link;
 fs.link = async (from, to, ...args) => {
   const result = await link(from, to, ...args);
+  if (mode === 'journal-published' && String(to).endsWith('/.designcanvas-journal')) kill();
   if (mode === 'stage-receipt-linked' && String(to).endsWith('/.designcanvas-stage-receipt')) kill();
   return result;
+};
+const spawn = cp.spawn;
+cp.spawn = function(command, ...args) {
+  const child = spawn.call(this, command, ...args);
+  if (mode === 'journal-published' && command === '/usr/bin/osascript' && child.stdin) {
+    let publishing = false;
+    const write = child.stdin.write.bind(child.stdin);
+    child.stdin.write = function(chunk, ...rest) {
+      const request = JSON.parse(Buffer.from(String(chunk).trim(), 'base64').toString());
+      publishing = request.op === 'renameExclusive' && request.destination === '.designcanvas-journal';
+      return write(chunk, ...rest);
+    };
+    child.stdout.on('data', () => { if (publishing) kill(); });
+  }
+  return child;
 };
 syncBuiltinESMExports();

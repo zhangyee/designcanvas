@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { link, lstat, mkdir, open, readdir, readlink, realpath, rename, rmdir, symlink, unlink } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readdir, readlink, realpath, rmdir, symlink, unlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
@@ -12,6 +12,7 @@ import type { Command } from './index.js';
 import { materializeLocalSkill } from '../bootstrap.js';
 import { bundleDigest, canonicalJSON, sha256, safePath, templatePaths, validateManifest, type DistributionManifestV1 } from '../distribution/manifest.js';
 import { verifySkill } from '../distribution/skill-bundle.js';
+import { openOwnedEntryMover } from '../export/secure-publisher.js';
 import { regularRead } from '../distribution/runtime-cache.js';
 
 const files = ['SKILL.md', 'references/brief-template.md', 'references/cli-contract.md', 'scripts/workflow.mjs'];
@@ -69,10 +70,10 @@ function sameReceipt(left: Receipt, right: Receipt) { return canonicalJSON(base(
 /** All paths and present bytes are validated before replacement or cleanup. */
 async function owned(path: string, partial = false, expected?: Receipt): Promise<Receipt> {
   const stat = await lstat(path); if (!stat.isDirectory() || stat.isSymbolicLink()) throw unsafe();
-  let receipt: Receipt;
+  let receipt: Receipt; let hasReceipt = false;
   try {
     const external = await exists(receiptPath(path));
-    const internal = await exists(join(path, marker));
+    const internal = await exists(join(path, marker)); hasReceipt = Boolean(external || internal);
     if (external) receipt = validateReceipt(receiptSchema.parse(JSON.parse(await safeRead(receiptPath(path)))));
     else if (internal) receipt = validateReceipt(receiptSchema.parse(JSON.parse(await safeRead(join(path, marker)))));
     else if (expected) receipt = validateReceipt(expected);
@@ -101,15 +102,34 @@ async function owned(path: string, partial = false, expected?: Receipt): Promise
     }
   }
   await visit(path);
+  if (partial && !hasReceipt && found.size !== receipt.files.length) throw unsafe();
   if (!partial && found.size !== receipt.files.length) throw unsafe();
   if (!partial && manifest) {
     try { if (canonicalJSON(await verifySkill(path)) !== canonicalJSON(manifest)) throw unsafe(); } catch { throw unsafe(); }
   }
   return receipt;
 }
-async function publishReceipt(path: string, receipt: Receipt) {
-  const target = receiptPath(path); const temporary = target + '-' + randomUUID() + '.tmp';
-  await writeSynced(temporary, JSON.stringify(receipt)); await rename(temporary, target); await syncDirectory(dirname(path));
+type Mover = Awaited<ReturnType<typeof openOwnedEntryMover>>;
+const identity = (stat: { dev: number; ino: number }) => `${stat.dev}:${stat.ino}`;
+async function moveTree(mover: Mover, from: string, to: string, expected?: Receipt) {
+  const stat = await lstat(from); await owned(from, false, expected);
+  try { await mover.move(basename(from), basename(to), identity(stat), true); } catch { throw unsafe(); }
+}
+async function moveReceipt(mover: Mover, from: string, to: string, expected: Receipt) {
+  const stat = await lstat(from);
+  if (!stat.isFile() || stat.isSymbolicLink() || !sameReceipt(validateReceipt(receiptSchema.parse(JSON.parse(await safeRead(from)))), expected)) throw unsafe();
+  try { await mover.move(basename(from), basename(to), identity(stat), false); } catch { throw unsafe(); }
+}
+async function publishReceipt(mover: Mover, path: string, receipt: Receipt) {
+  const target = receiptPath(path);
+  // A valid present receipt needs no rewrite. Unknown bytes are never replaced.
+  if (await exists(target)) {
+    try { if (sameReceipt(validateReceipt(receiptSchema.parse(JSON.parse(await safeRead(target)))), receipt)) return; } catch { /* Preserve malformed receipts. */ }
+    throw unsafe();
+  }
+  const temporary = target + '-' + randomUUID() + '.tmp';
+  await writeSynced(temporary, JSON.stringify(receipt));
+  await moveReceipt(mover, temporary, target, receipt);
 }
 /** Receipt last; remove only proven, unchanged finite entries and empty directories. */
 async function removeManaged(path: string, expected?: Receipt) {
@@ -126,7 +146,7 @@ async function removeManaged(path: string, expected?: Receipt) {
   await syncDirectory(dirname(path));
 }
 
-async function recover(parent: string) {
+async function recover(parent: string, mover: Mover) {
   const destination = join(parent, 'designcanvas'); const stage = join(parent, '.designcanvas-stage');
   const backup = join(parent, '.designcanvas-backup'); const journalPath = join(parent, '.designcanvas-journal');
   let journal: z.infer<typeof journalSchema> | undefined;
@@ -134,22 +154,35 @@ async function recover(parent: string) {
     try { journal = journalSchema.parse(JSON.parse(await safeRead(journalPath))); validateReceipt(journal); } catch { throw unsafe(); }
   }
   if (!(await exists(destination)) && await exists(receiptPath(destination)) && !journal && !(await exists(backup))) throw unsafe();
+  if (journal && await exists(destination)) {
+    try { await owned(destination, false, journal); }
+    catch { if (!journal.previous) throw unsafe(); await owned(destination, false, journal.previous); }
+  }
+  // A crash/refusal may occur after the old directory moved but before its
+  // separate receipt. The retained receipt proves the complete restored tree.
+  if (!(await exists(backup)) && await exists(receiptPath(backup)) && await exists(destination) && !(await exists(receiptPath(destination)))) {
+    let restored: Receipt;
+    try { restored = validateReceipt(receiptSchema.parse(JSON.parse(await safeRead(receiptPath(backup))))); } catch { throw unsafe(); }
+    await owned(destination, false, restored);
+    await moveReceipt(mover, receiptPath(backup), receiptPath(destination), restored);
+  }
   if (await exists(backup)) {
     if (journal && !journal.previous) throw unsafe();
     if (!(await exists(destination))) {
       const old = await owned(backup, false, journal?.previous ?? undefined);
-      await rename(backup, destination);
-      if (await exists(receiptPath(backup))) await rename(receiptPath(backup), receiptPath(destination));
-      else if (fullManifest(old)) await publishReceipt(destination, old);
+      await moveTree(mover, backup, destination, old);
+      if (await exists(receiptPath(backup))) await moveReceipt(mover, receiptPath(backup), receiptPath(destination), old);
+      else if (fullManifest(old)) await publishReceipt(mover, destination, old);
       await syncDirectory(parent);
     } else {
       await owned(destination, false, journal);
+      if (journal && !(await exists(join(destination, marker)))) await publishReceipt(mover, destination, journal);
       await removeManaged(backup, journal?.previous ?? undefined);
     }
   }
   if (await exists(destination) && journal && !(await exists(stage))) {
     // New tree may be published before the separate receipt rename.
-    try { await owned(destination, false, journal); if (!(await exists(join(destination, marker)))) await publishReceipt(destination, journal); }
+    try { await owned(destination, false, journal); if (!(await exists(join(destination, marker)))) await publishReceipt(mover, destination, journal); }
     catch { if (!journal.previous) throw unsafe(); await owned(destination, false, journal.previous); }
   }
   if (await exists(stage)) {
@@ -231,59 +264,59 @@ export async function manageSkill(project: ProjectContext, action: SkillAction, 
     const destination = join(parent, 'designcanvas');
     const stage = join(parent, '.designcanvas-stage'); const backup = join(parent, '.designcanvas-backup');
     const journalPath = join(parent, '.designcanvas-journal');
-    await recover(parent);
-    const previous = await exists(destination);
-    let previousReceipt: Receipt | undefined;
-    if (previous) {
-      previousReceipt = await owned(destination);
-      if (action === 'install' && fullManifest(previousReceipt)) return { destination, mode: previousReceipt.mode, changed: false };
-    }
-    let source: string; let selectedFiles: string[]; let manifest: DistributionManifestV1 | undefined;
-    if (action === 'link') { source = options.source ?? await workspaceSource(); selectedFiles = templatePaths; }
-    else { const materialized = options.source ? { root: options.source, manifest: await verifySkill(options.source) } : await materializeLocalSkill(); source = materialized.root; manifest = materialized.manifest; selectedFiles = ['bundle.json', ...manifest.files.map(file => file.path)]; }
-    const sourceStat = await lstat(source); if (!sourceStat.isDirectory() || sourceStat.isSymbolicLink()) throw unsafe();
-    const contents = new Map<string, Buffer>();
-    for (const file of selectedFiles) contents.set(file, await regularRead(source, file));
-    const receipt: Receipt = { schemaVersion: 1, managedBy: 'designcanvas-cli', mode: action === 'link' ? 'linked' : 'installed', source: action === 'link' ? await realpath(source) : '', files: selectedFiles, ...(manifest ? { manifest, bundleSha256: sha256(contents.get('bundle.json')!) } : {}), previous: previousReceipt ? base(previousReceipt) : null };
-    validateReceipt(receipt);
-    // A crash while writing this uniquely named file cannot corrupt or wedge
-    // the fixed journal. Interrupted temp files are preserved, never guessed at.
-    const journalTemporary = join(parent, `.designcanvas-journal-${randomUUID()}.tmp`);
+    const mover = await openOwnedEntryMover(parent);
     try {
-      await writeSynced(journalTemporary, JSON.stringify(receipt));
-      await rename(journalTemporary, journalPath); await syncDirectory(parent);
-    } finally {
-      if (await exists(journalTemporary)) await unlink(journalTemporary);
-    }
-    let staged = false; let moved = false; let published = false; let receiptCommitted = false;
-    try {
-      await mkdir(stage, { mode: 0o700 }); staged = true;
-      await syncDirectory(parent);
-      // Atomic hard-link publication means a crash cannot leave a torn receipt.
-      await link(journalPath, receiptPath(stage)); await syncDirectory(parent);
-      for (const [file, contentsOfFile] of contents) {
-        const path = join(stage, file); await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-        if (action === 'link') await symlink(join(receipt.source, file), path);
-        else await writeSynced(path, contentsOfFile);
+      await recover(parent, mover);
+      const previous = await exists(destination);
+      let previousReceipt: Receipt | undefined;
+      if (previous) {
+        previousReceipt = await owned(destination);
+        if (action === 'install' && fullManifest(previousReceipt)) return { destination, mode: previousReceipt.mode, changed: false };
       }
-      const folders = new Set(['', ...selectedFiles.flatMap(file => { const result: string[] = []; let folder = dirname(file); while (folder !== '.') { result.push(folder); folder = dirname(folder); } return result; })]);
-      for (const folder of [...folders].sort((a, b) => b.length - a.length)) await syncDirectory(join(stage, folder));
-      await owned(stage, false, receipt);
-      if (previous) { await rename(destination, backup); moved = true; if (await exists(receiptPath(destination))) await rename(receiptPath(destination), receiptPath(backup)); await syncDirectory(parent); }
-      await options.beforeCommit?.();
-      await rename(stage, destination); staged = false; published = true;
-      await rename(receiptPath(stage), receiptPath(destination));
-      await syncDirectory(parent); receiptCommitted = true;
-      if (moved) { await removeManaged(backup, previousReceipt); moved = false; }
-      await syncDirectory(parent);
-      return { destination, mode: receipt.mode, changed: true };
-    } catch (error) {
-      if (moved && !(await exists(destination))) { await owned(backup, false, previousReceipt); await rename(backup, destination); if (await exists(receiptPath(backup))) await rename(receiptPath(backup), receiptPath(destination)); await syncDirectory(parent); }
-      throw error;
-    } finally {
-      if (staged) await removeManaged(stage, receipt);
-      if ((!published || receiptCommitted) && !(await exists(stage)) && !(await exists(backup))) { await unlink(journalPath); await syncDirectory(parent); }
-    }
+      let source: string; let selectedFiles: string[]; let manifest: DistributionManifestV1 | undefined;
+      if (action === 'link') { source = options.source ?? await workspaceSource(); selectedFiles = templatePaths; }
+      else { const materialized = options.source ? { root: options.source, manifest: await verifySkill(options.source) } : await materializeLocalSkill(); source = materialized.root; manifest = materialized.manifest; selectedFiles = ['bundle.json', ...manifest.files.map(file => file.path)]; }
+      const sourceStat = await lstat(source); if (!sourceStat.isDirectory() || sourceStat.isSymbolicLink()) throw unsafe();
+      const contents = new Map<string, Buffer>();
+      for (const file of selectedFiles) contents.set(file, await regularRead(source, file));
+      const receipt: Receipt = { schemaVersion: 1, managedBy: 'designcanvas-cli', mode: action === 'link' ? 'linked' : 'installed', source: action === 'link' ? await realpath(source) : '', files: selectedFiles, ...(manifest ? { manifest, bundleSha256: sha256(contents.get('bundle.json')!) } : {}), previous: previousReceipt ? base(previousReceipt) : null };
+      validateReceipt(receipt);
+      // A crash while writing this uniquely named file cannot corrupt or wedge
+      // the fixed journal. Interrupted temp files are preserved, never guessed at.
+      const journalTemporary = join(parent, `.designcanvas-journal-${randomUUID()}.tmp`);
+      await writeSynced(journalTemporary, JSON.stringify(receipt));
+      await moveReceipt(mover, journalTemporary, journalPath, receipt); await syncDirectory(parent);
+      let staged = false; let moved = false; let published = false; let receiptCommitted = false; let preserve = false;
+      try {
+        await mkdir(stage, { mode: 0o700 }); staged = true;
+        await syncDirectory(parent);
+        // Atomic hard-link publication means a crash cannot leave a torn receipt.
+        await link(journalPath, receiptPath(stage)); await syncDirectory(parent);
+        for (const [file, contentsOfFile] of contents) {
+          const path = join(stage, file); await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+          if (action === 'link') await symlink(join(receipt.source, file), path);
+          else await writeSynced(path, contentsOfFile);
+        }
+        const folders = new Set(['', ...selectedFiles.flatMap(file => { const result: string[] = []; let folder = dirname(file); while (folder !== '.') { result.push(folder); folder = dirname(folder); } return result; })]);
+        for (const folder of [...folders].sort((a, b) => b.length - a.length)) await syncDirectory(join(stage, folder));
+        await owned(stage, false, receipt);
+        if (previous) { await moveTree(mover, destination, backup, previousReceipt); moved = true; if (await exists(receiptPath(destination))) await moveReceipt(mover, receiptPath(destination), receiptPath(backup), previousReceipt!); await syncDirectory(parent); }
+        await options.beforeCommit?.();
+        await moveTree(mover, stage, destination, receipt); staged = false; published = true;
+        await moveReceipt(mover, receiptPath(stage), receiptPath(destination), receipt);
+        await syncDirectory(parent); receiptCommitted = true;
+        if (moved) { await removeManaged(backup, previousReceipt); moved = false; }
+        await syncDirectory(parent);
+        return { destination, mode: receipt.mode, changed: true };
+      } catch (error) {
+        preserve = error instanceof DesignCanvasError && error.code === 'UNSAFE_SKILL_PATH';
+        if (!preserve && moved && !(await exists(destination))) { await owned(backup, false, previousReceipt); await moveTree(mover, backup, destination, previousReceipt); if (await exists(receiptPath(backup))) await moveReceipt(mover, receiptPath(backup), receiptPath(destination), previousReceipt!); await syncDirectory(parent); }
+        throw error;
+      } finally {
+        if (staged && !preserve) await removeManaged(stage, receipt);
+        if (!preserve && (!published || receiptCommitted) && !(await exists(stage)) && !(await exists(backup))) { await unlink(journalPath); await syncDirectory(parent); }
+      }
+    } finally { await mover.close(); }
   });
 }
 

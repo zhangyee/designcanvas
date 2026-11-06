@@ -91,7 +91,20 @@ function execute(request) {
     }
     case 'sync': { let result; do { result = $.fsync(fd(handle)); } while (result !== 0 && $.__error()[0] === 4); checked(result); return null; }
     // Darwin sys/stdio.h: RENAME_EXCL = 0x00000004, available since macOS 10.12.
-    case 'renameExclusive': checked($.renameatx_np(fd(handle), name(request.name), fd(request.destinationFd), name(request.destination), 0x4)); return null;
+    case 'renameExclusive': {
+      if (request.parentPath !== undefined) {
+        checked($.fchdir(fd(handle))); const path = $.NSMutableData.dataWithLength(4096);
+        if (String($.getcwd(path.mutableBytes, 4096)) !== request.parentPath) failure(0);
+      }
+      if (request.sourceFd !== undefined) {
+        const held = $.NSMutableData.dataWithLength(144), named = $.NSMutableData.dataWithLength(144);
+        checked($.fstat(fd(request.sourceFd), held.mutableBytes)); checked($.fstatat(fd(handle), name(request.name), named.mutableBytes, 0x20));
+        // Darwin stat dev (4 bytes) and inode (8 bytes); compare in the syscall
+        // owner after receiving the request, not only in the Node preflight.
+        if (!held.subdataWithRange($.NSMakeRange(0, 4)).isEqualToData(named.subdataWithRange($.NSMakeRange(0, 4))) || !held.subdataWithRange($.NSMakeRange(8, 8)).isEqualToData(named.subdataWithRange($.NSMakeRange(8, 8)))) failure(0);
+      }
+      checked($.renameatx_np(fd(handle), name(request.name), fd(request.destinationFd), name(request.destination), 0x4)); return null;
+    }
     case 'link': checked($.linkat(fd(handle), name(request.name), fd(request.destinationFd), name(request.destination), 0)); return null;
     case 'unlink': checked($.unlinkat(fd(handle), name(request.name), request.directory === true ? 0x80 : 0)); return null;
     case 'release': checked($.close(fd(handle))); delete handles[handle]; return null;

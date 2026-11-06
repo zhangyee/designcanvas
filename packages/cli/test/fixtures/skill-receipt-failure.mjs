@@ -1,5 +1,6 @@
 // Fault injection in an isolated test process only, never a shipped environment hook.
 import fs from 'node:fs/promises';
+import cp from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 const fault = process.env.SKILL_TEST_RECEIPT_FAULT;
@@ -24,5 +25,20 @@ fs.link = async (from, to, ...args) => {
     throw failure();
   }
   return result;
+};
+const spawn = cp.spawn;
+cp.spawn = function(command, ...args) {
+  const child = spawn.call(this, command, ...args);
+  if (command === '/usr/bin/osascript' && child.stdin) {
+    const write = child.stdin.write.bind(child.stdin);
+    child.stdin.write = function(chunk, ...rest) {
+      const request = JSON.parse(Buffer.from(String(chunk).trim(), 'base64').toString());
+      if (!failed && fault === 'publication' && request.op === 'renameExclusive' && request.name === '.designcanvas-stage-receipt' && request.destination === '.designcanvas-receipt') {
+        failed = true; request.op = 'synthetic-receipt-io-failure'; chunk = Buffer.from(JSON.stringify(request)).toString('base64') + '\n';
+      }
+      return write(chunk, ...rest);
+    };
+  }
+  return child;
 };
 syncBuiltinESMExports();
