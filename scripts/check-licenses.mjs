@@ -75,7 +75,7 @@ export function auditRuntime(root = projectRoot, { bundleLocations = [] } = {}) 
   return { schemaVersion: 1, ok: true, projectLicense: manifest.license, packages: [...records.values()].sort((a, b) => a.name.localeCompare(b.name, 'en') || a.version.localeCompare(b.version, 'en') || a.location.localeCompare(b.location, 'en')) };
 }
 
-export function runtimeInventoryPlugin(root = projectRoot) {
+export function runtimeInventoryPlugin(root = projectRoot, fileName = 'runtime-modules.json') {
   root = realpathSync(root);
   return { name: 'runtime-license-inventory', generateBundle(_options, bundle) {
     const locations = new Set();
@@ -90,7 +90,7 @@ export function runtimeInventoryPlugin(root = projectRoot) {
       locations.add(relative(root, realpathSync(directory)).split(sep).join('/'));
     }
     auditRuntime(root, { bundleLocations: [...locations] });
-    this.emitFile({ type: 'asset', fileName: 'runtime-modules.json', source: JSON.stringify({ schemaVersion: 1, packageLocations: [...locations].sort() }) + '\n' });
+    this.emitFile({ type: 'asset', fileName, source: JSON.stringify({ schemaVersion: 1, packageLocations: [...locations].sort() }) + '\n' });
   } };
 }
 

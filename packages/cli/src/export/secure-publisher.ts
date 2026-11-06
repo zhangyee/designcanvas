@@ -260,3 +260,20 @@ export async function removeOwnedExportDirectory(root: string, identity: string,
   } catch { return false; }
   finally { await bridge.close(); }
 }
+
+/** Publish a complete owned directory through retained parent descriptors. The
+ * Darwin exclusive rename refuses even empty replacement directories. */
+export async function publishOwnedDirectory(parent: string, source: string, destination: string, identity: string): Promise<void> {
+  childName(source); childName(destination);
+  const bridge = filesystemBridge(); const fs = new DescriptorFilesystem(bridge);
+  try {
+    const records = await fs.walk(parent, false); const directory = records.at(-1)!;
+    await fs.private(directory.fd, true);
+    const stage = await fs.open(directory.fd, source, true);
+    if ((await fs.private(stage, true)).identity !== identity || !await fs.matches(directory.fd, source, identity)) throw changed();
+    await fs.check(records);
+    await bridge.request({ op: 'renameExclusive', fd: directory.fd, name: source, destinationFd: directory.fd, destination });
+    if (!await fs.matches(directory.fd, destination, identity)) throw changed();
+    await bridge.request({ op: 'sync', fd: directory.fd }); await fs.check(records);
+  } finally { await bridge.close(); }
+}

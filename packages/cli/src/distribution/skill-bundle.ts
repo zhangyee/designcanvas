@@ -19,6 +19,8 @@ function json(bytes: Buffer | undefined): unknown { check(bytes, 'MISSING_FILE')
 function manifestJSON(bytes: Buffer | undefined): unknown { const value = json(bytes); check(bytes!.toString('utf8') === canonicalJSON(value) + '\n', 'MANIFEST_ENCODING'); return value; }
 function same(a: unknown, b: unknown, code: string): void { check(canonicalJSON(a) === canonicalJSON(b), code); }
 function validateRuntimeFiles(files: Files): void {
+  check(files.has('dist/bootstrap.mjs') === files.has('dist/bootstrap-runtime-modules.json'), 'BOOTSTRAP_INVENTORY');
+  check(files.has('dist/bootstrap.mjs'), 'BOOTSTRAP_REQUIRED');
   check([...files.keys()].every(runtimePath) && requiredRuntime.every(path => files.has(path)), 'RUNTIME_LAYOUT');
   const metadata = json(files.get('package.json')) as Record<string, unknown>;
   check(metadata.name === 'designcanvas-cli' && metadata.version === '0.2.0' && metadata.type === 'module' && metadata.license === 'GPL-3.0-only' && !metadata.private && Object.keys({ ...(metadata.dependencies as object), ...(metadata.optionalDependencies as object), ...(metadata.peerDependencies as object) }).length === 0, 'PACKAGE');

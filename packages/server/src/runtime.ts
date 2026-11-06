@@ -7,9 +7,10 @@ import { DesignCanvasError, isFsError, readProcessIdentities, withTaskLock } fro
 import type { ProcessIdentity } from '@designcanvas/core';
 import type { ProjectContext } from '@designcanvas/core';
 import { secret } from './auth.js';
+import { executionIdentity, assertExecutionIdentity, type ExecutionIdentity } from '../../cli/src/distribution/runtime-identity.js';
 import { createApp } from './app.js';
-export interface RuntimeDescriptor { schemaVersion: 1; host: '127.0.0.1'; port: number; pid: number; startedAt: string; projectHash: string; instanceId: string; processIdentity?: ProcessIdentity }
-export interface ServerOptions { idleMs?: number; browserTokenMs?: number; sessionMs?: number; logMaxBytes?: number }
+export interface RuntimeDescriptor extends Partial<ExecutionIdentity> { schemaVersion: 1; host: '127.0.0.1'; port: number; pid: number; startedAt: string; projectHash: string; instanceId: string; processIdentity?: ProcessIdentity }
+export interface ServerOptions { executionIdentity?: ExecutionIdentity; idleMs?: number; browserTokenMs?: number; sessionMs?: number; logMaxBytes?: number }
 // Lock identity is reserved for runtime lifecycle, never a canonical task.
 const runtimeLock = '00000000-0000-4000-8000-000000000000';
 const services = new Map<string, { close: () => Promise<void> }>();
@@ -31,11 +32,20 @@ async function removeDescriptor(project: ProjectContext): Promise<void> {
 export async function runtimeToken(project: ProjectContext): Promise<string> { return privateRead(join(runtimeDirectory(project), 'cli-token')); }
 async function inspect(project: ProjectContext): Promise<RuntimeDescriptor | null> {
   try {
-    const value = JSON.parse(await privateRead(join(runtimeDirectory(project), 'server.json'))) as RuntimeDescriptor;
-    if (value.schemaVersion !== 1 || value.host !== '127.0.0.1' || !Number.isInteger(value.port) || value.port <= 0 || value.port > 65535 || value.projectHash !== project.projectHash || typeof value.instanceId !== 'string') throw new Error('Invalid runtime');
+    let value: RuntimeDescriptor;
+    const bytes = await privateRead(join(runtimeDirectory(project), 'server.json'));
+    try { value = JSON.parse(bytes) as RuntimeDescriptor; } catch { throw new DesignCanvasError('RUNTIME_DESCRIPTOR_INVALID', 'Runtime descriptor is malformed; run doctor before explicitly repairing the service'); }
+    if (!value || typeof value !== 'object' || value.schemaVersion !== 1 || value.host !== '127.0.0.1' || !Number.isInteger(value.port) || value.port <= 0 || value.port > 65535 || value.projectHash !== project.projectHash || typeof value.instanceId !== 'string') throw new DesignCanvasError('RUNTIME_DESCRIPTOR_INVALID', 'Runtime descriptor is malformed; run doctor before explicitly repairing the service');
     const response = await fetch(`http://127.0.0.1:${value.port}/health`, { headers: { authorization: `Bearer ${await runtimeToken(project)}` }, signal: AbortSignal.timeout(750), redirect: 'error' });
-    const health = await response.json() as { projectHash?: string; pid?: number; instanceId?: string; startedAt?: string };
-    if (!response.ok || health.projectHash !== project.projectHash || health.pid !== value.pid || health.instanceId !== value.instanceId || health.startedAt !== value.startedAt) throw new Error('Unhealthy');
+    let health: { projectHash?: string; pid?: number; instanceId?: string; startedAt?: string; processIdentity?: ProcessIdentity } & Partial<ExecutionIdentity>;
+    try { health = await response.json() as typeof health; } catch { throw new DesignCanvasError('RUNTIME_IDENTITY_MISMATCH', 'Existing service returned malformed health identity'); }
+    if (!response.ok) throw new DesignCanvasError('RUNTIME_AUTHENTICATION_FAILED', 'Cannot authenticate the existing service; inspect it with doctor');
+    if (!health || health.projectHash !== project.projectHash || health.pid !== value.pid || health.instanceId !== value.instanceId || health.startedAt !== value.startedAt) throw new DesignCanvasError('RUNTIME_IDENTITY_MISMATCH', 'Authenticated service identity does not match its descriptor');
+    if (value.processIdentity) {
+      const identity = (await readProcessIdentities([value.pid])).get(value.pid);
+      if (!identity || identity.bootId !== value.processIdentity.bootId || identity.startedAt !== value.processIdentity.startedAt || health.processIdentity?.bootId !== identity.bootId || health.processIdentity.startedAt !== identity.startedAt) throw new DesignCanvasError('RUNTIME_IDENTITY_MISMATCH', 'Authenticated service process identity does not match its descriptor');
+    }
+    for (const key of ['runtimeDigest', 'commandProtocolVersion', 'releaseVersion', 'sourceRevision', 'buildKind'] as const) if (value[key] !== health[key]) throw new DesignCanvasError('RUNTIME_IDENTITY_MISMATCH', 'Authenticated service execution identity does not match its descriptor');
     return value;
   } catch (error) {
     if (error instanceof DesignCanvasError) throw error;
@@ -46,8 +56,9 @@ export async function getRuntime(project: ProjectContext): Promise<RuntimeDescri
   return withTaskLock(project, runtimeLock, () => inspect(project));
 }
 export async function startServer(project: ProjectContext, options: ServerOptions = {}): Promise<RuntimeDescriptor> {
+  const execution = options.executionIdentity ?? await executionIdentity();
   return withTaskLock(project, runtimeLock, async () => {
-    const existing = await inspect(project); if (existing) return existing;
+    const existing = await inspect(project); if (existing) { assertExecutionIdentity(existing, execution); return existing; }
     const directory = runtimeDirectory(project); const logs = join(directory, 'logs');
     await mkdir(logs, { mode: 0o700, recursive: true });
     const logStat = await lstat(logs); if (!logStat.isDirectory() || logStat.isSymbolicLink() || logStat.uid !== process.getuid?.()) throw new DesignCanvasError('UNSAFE_RUNTIME', 'Log directory must be private');
@@ -69,12 +80,12 @@ export async function startServer(project: ProjectContext, options: ServerOption
     };
     const instanceId = secret(); const startedAt = new Date().toISOString(); const processIdentity = (await readProcessIdentities([process.pid])).get(process.pid);
     if (!processIdentity) throw new DesignCanvasError('RUNTIME_IDENTITY_UNAVAILABLE', 'Cannot establish the local server process identity');
-    const { app, dispose } = createApp(project, { ...options, token, origin: () => origin, stop: () => { void close(); }, activity: () => { active = Date.now(); }, busy: delta => { requests += delta; }, log, healthIdentity: () => ({ pid: process.pid, instanceId, startedAt, processIdentity }) });
+    const { app, dispose } = createApp(project, { ...options, token, origin: () => origin, stop: () => { void close(); }, activity: () => { active = Date.now(); }, busy: delta => { requests += delta; }, log, healthIdentity: () => ({ pid: process.pid, instanceId, startedAt, processIdentity, ...execution }) });
     const server = createAdaptorServer({ fetch: app.fetch }) as Server;
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
     const address = server.address(); if (!address || typeof address === 'string') throw new Error('Invalid server address');
     origin = `http://127.0.0.1:${address.port}`;
-    const descriptor: RuntimeDescriptor = { schemaVersion: 1, host: '127.0.0.1', port: address.port, pid: process.pid, startedAt, projectHash: project.projectHash, instanceId, processIdentity };
+    const descriptor: RuntimeDescriptor = { schemaVersion: 1, host: '127.0.0.1', port: address.port, pid: process.pid, startedAt, projectHash: project.projectHash, instanceId, processIdentity, ...execution };
     const idleMs = options.idleMs ?? 30 * 60_000;
     const timer = setInterval(() => { if (requests === 0 && Date.now() - active >= idleMs) void close(); }, Math.min(idleMs, 30_000)); timer.unref();
     const close = (): Promise<void> => closing ??= (async () => {

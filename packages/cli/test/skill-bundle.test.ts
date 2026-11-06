@@ -19,6 +19,8 @@ async function fixture() {
   const runtimeRoot = join(root, 'runtime'); const templateRoot = join(runtimeRoot, 'dist/managed');
   const files: Record<string, string> = {
     'package.json': JSON.stringify({ name: 'designcanvas-cli', version: '0.2.0', type: 'module', license: 'GPL-3.0-only' }),
+    'dist/bootstrap.mjs': 'export const fixture = true;',
+    'dist/bootstrap-runtime-modules.json': '{"schemaVersion":1,"packageLocations":[]}',
     'LICENSE': 'GPL fixture', 'README.md': 'fixture readme', 'dist/bin.js': 'console.log("fixture")',
     'dist/runtime-modules.json': '{"schemaVersion":1,"packageLocations":[]}',
     'dist/studio/index.html': '<script src="/studio-assets/assets/index.js"></script>',
@@ -134,7 +136,7 @@ it('rejects missing Studio assets even when no old manifest is available', async
   await expect(sealRuntime(args)).rejects.toMatchObject({ code: 'DISTRIBUTION_STUDIO_ASSETS' });
 });
 it('requires independent contributor evidence for the optional bootstrap and audits its actual closure', async () => {
-  const { sealRuntime } = await api(); const args = await fixture(); await writeFile(join(args.runtimeRoot, 'dist/bootstrap.mjs'), 'export {};');
+  const { sealRuntime } = await api(); const args = await fixture(); await writeFile(join(args.runtimeRoot, 'dist/bootstrap.mjs'), 'export {};'); await rm(join(args.runtimeRoot, 'dist/bootstrap-runtime-modules.json'));
   await expect(sealRuntime(args)).rejects.toMatchObject({ code: 'DISTRIBUTION_BOOTSTRAP_INVENTORY' });
   await writeFile(join(args.runtimeRoot, 'dist/bootstrap-runtime-modules.json'), '{"schemaVersion":1,"packageLocations":["node_modules/unlicensed"]}');
   await expect(sealRuntime(args)).rejects.toMatchObject({ code: 'DISTRIBUTION_LICENSE_INVENTORY' });

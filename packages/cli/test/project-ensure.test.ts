@@ -32,13 +32,15 @@ it('validates project ensure input before creating metadata', async () => {
   }
 });
 
-it('keeps project ensure offline even when a local service is running', async () => {
+it('checks the live identity then prepares the project locally without submitting a command', async () => {
   const s = await service();
+  vi.stubEnv('DESIGNCANVAS_RUNTIME_ROOT', s.project.runtimeRoot);
   const requests = vi.spyOn(globalThis, 'fetch'); // Real requests remain enabled.
   try {
     expect(await execute('project ensure', { schemaVersion: 1 }, s.project.root)).toMatchObject({ root: s.project.root, projectHash: s.project.projectHash });
-    expect(requests).not.toHaveBeenCalled();
-  } finally { requests.mockRestore(); }
+    expect(requests.mock.calls.some(([url]) => String(url).endsWith('/health'))).toBe(true);
+    expect(requests.mock.calls.some(([url]) => String(url).includes('/internal/command'))).toBe(false);
+  } finally { requests.mockRestore(); vi.unstubAllEnvs(); }
 });
 
 it.each(['writing', 'published'])('recovers project preparation killed while metadata is %s', async phase => {

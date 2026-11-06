@@ -21,12 +21,12 @@ export function canonicalJSON(value: unknown): string {
   if (value !== null && typeof value === 'object') return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonicalJSON((value as Record<string, unknown>)[key])).join(',') + '}';
   return JSON.stringify(value);
 }
-const templates = ['SKILL.md', 'references/brief-template.md', 'references/cli-contract.md', 'references/first-use.md', 'scripts/workflow.mjs', 'scripts/designcanvas.mjs'];
-export const requiredTemplates = templates.filter(path => !['references/first-use.md', 'scripts/designcanvas.mjs'].includes(path));
-export const requiredRuntime = ['package.json', 'LICENSE', 'README.md', 'dist/bin.js', 'dist/runtime-modules.json', 'dist/studio/index.html', 'dist/studio/runtime-modules.json', 'dist/licenses/runtime.json', 'dist/licenses/THIRD_PARTY_NOTICES', ...requiredTemplates.map(path => 'dist/managed/' + path)];
+export const templatePaths = ['SKILL.md', 'references/brief-template.md', 'references/cli-contract.md', 'references/first-use.md', 'scripts/workflow.mjs', 'scripts/designcanvas.mjs'];
+export const requiredTemplates = templatePaths.filter(path => !['references/first-use.md', 'scripts/designcanvas.mjs'].includes(path));
+export const requiredRuntime = ['dist/bootstrap.mjs', 'dist/bootstrap-runtime-modules.json', 'package.json', 'LICENSE', 'README.md', 'dist/bin.js', 'dist/runtime-modules.json', 'dist/studio/index.html', 'dist/studio/runtime-modules.json', 'dist/licenses/runtime.json', 'dist/licenses/THIRD_PARTY_NOTICES', ...requiredTemplates.map(path => 'dist/managed/' + path)];
 export const runtimeIdentityPath = 'dist/runtime-identity.json';
 export const safePath = (path: string): boolean => typeof path === 'string' && path.length > 0 && !path.startsWith('/') && !/[\\\x00-\x1f\x7f]/.test(path) && path.split('/').every(part => part !== '' && part !== '.' && part !== '..');
-export const templatePath = (path: string): boolean => templates.includes(path);
+export const templatePath = (path: string): boolean => templatePaths.includes(path);
 export function runtimePath(path: string): boolean {
   return requiredRuntime.includes(path) || path === runtimeIdentityPath || path === 'dist/bootstrap.mjs' || path === 'dist/bootstrap-runtime-modules.json'
     || path.startsWith('dist/managed/') && templatePath(path.slice(13))

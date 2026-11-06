@@ -4,6 +4,7 @@ import { DesignCanvasError, encodeJsonStream, openProject } from '@designcanvas/
 import type { ProjectContext } from '@designcanvas/core';
 import { getRuntime, runtimeToken } from '../../server/src/index.js';
 import type { RuntimeDescriptor } from '../../server/src/index.js';
+import { assertExecutionIdentity, executionIdentity } from './distribution/runtime-identity.js';
 import { executeOffline } from './offline-client.js';
 import type { ErrorEnvelope, SuccessEnvelope } from './envelope.js';
 export async function internalRequest(project: ProjectContext, path: string, body: unknown, runtime?: RuntimeDescriptor): Promise<Response> {
@@ -15,21 +16,26 @@ export async function internalRequest(project: ProjectContext, path: string, bod
   } catch { throw new DesignCanvasError('SERVER_CONNECTION_LOST', 'Local service disconnected; inspect current state before retrying', { retryable: false }); }
 }
 export async function executeOnline(project: ProjectContext, command: string, input: unknown, runtime?: RuntimeDescriptor): Promise<unknown> {
-  const response = await internalRequest(project, '/internal/command', { command, input }, runtime);
+  const descriptor = runtime ?? await getRuntime(project);
+  if (descriptor) assertExecutionIdentity(descriptor, await executionIdentity());
+  const response = await internalRequest(project, '/internal/command', { command, input }, descriptor ?? undefined);
   const envelope = await response.json() as SuccessEnvelope<unknown> | ErrorEnvelope;
   if (envelope.schemaVersion !== 1 || typeof envelope.ok !== 'boolean') throw new DesignCanvasError('INVALID_SERVER_RESPONSE', 'Local service returned an invalid envelope');
   if (!envelope.ok) throw new DesignCanvasError(envelope.error.code, envelope.error.message, { retryable: envelope.error.retryable, ...(envelope.error.details === undefined ? {} : { details: envelope.error.details }) });
   return envelope.data;
 }
 export async function execute(command: string, input: unknown, root: string): Promise<unknown> {
-  if (['init', 'project ensure', 'open', 'status', 'stop', 'doctor'].includes(command) || command.startsWith('skill ')) return executeOffline(command, input, root);
+  if (['status', 'stop', 'doctor'].includes(command) || command.startsWith('skill ')) return executeOffline(command, input, root);
   let project: ProjectContext;
   try { project = openProject(root); } catch { return executeOffline(command, input, root); }
   const runtime = await getRuntime(project);
+  if (runtime) assertExecutionIdentity(runtime, await executionIdentity());
+  if (['init', 'project ensure', 'open'].includes(command)) return executeOffline(command, input, root);
   return runtime ? executeOnline(project, command, input, runtime) : executeOffline(command, input, root);
 }
 export async function ensureServer(project: ProjectContext): Promise<RuntimeDescriptor> {
-  const existing = await getRuntime(project); if (existing) return existing;
+  const expected = await executionIdentity();
+  const existing = await getRuntime(project); if (existing) { assertExecutionIdentity(existing, expected); return existing; }
   const child = spawn(process.execPath, [process.argv[1]!, '__serve', project.root], { shell: false, detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: project.runtimeRoot } });
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => { child.disconnect(); reject(new DesignCanvasError('SERVER_START_TIMEOUT', 'Local service did not start in time')); }, 10_000);
@@ -37,5 +43,5 @@ export async function ensureServer(project: ProjectContext): Promise<RuntimeDesc
     child.once('exit', code => { clearTimeout(timer); reject(new DesignCanvasError('SERVER_START_FAILED', `Local service exited during startup (${code})`)); });
     child.once('message', () => { clearTimeout(timer); child.disconnect(); child.unref(); resolve(); });
   });
-  const runtime = await getRuntime(project); if (!runtime) throw new DesignCanvasError('SERVER_START_FAILED', 'Local service did not become healthy'); return runtime;
+  const runtime = await getRuntime(project); if (!runtime) throw new DesignCanvasError('SERVER_START_FAILED', 'Local service did not become healthy'); assertExecutionIdentity(runtime, expected); return runtime;
 }

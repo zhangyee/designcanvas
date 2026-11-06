@@ -15,6 +15,7 @@ const signatures = {
   fchdir: ['int', ['int']], getcwd: ['char *', ['void *', 'unsigned long']],
   mkstemp: ['int', ['void *']], write: ['long', ['int', 'void *', 'unsigned long']],
   pread: ['long', ['int', 'void *', 'unsigned long', 'long long']], fsync: ['int', ['int']],
+  renameatx_np: ['int', ['int', 'char *', 'int', 'char *', 'unsigned int']],
   linkat: ['int', ['int', 'char *', 'int', 'char *', 'int']], unlinkat: ['int', ['int', 'char *', 'int']],
   __error: ['int *', []], close: ['int', ['int']],
   acl_get_fd_np: ['void *', ['int', 'int']], acl_valid: ['int', ['void *']],
@@ -89,6 +90,8 @@ function execute(request) {
       checked(result); return encoded(buffer.subdataWithRange($.NSMakeRange(0, result)));
     }
     case 'sync': { let result; do { result = $.fsync(fd(handle)); } while (result !== 0 && $.__error()[0] === 4); checked(result); return null; }
+    // Darwin sys/stdio.h: RENAME_EXCL = 0x00000004, available since macOS 10.12.
+    case 'renameExclusive': checked($.renameatx_np(fd(handle), name(request.name), fd(request.destinationFd), name(request.destination), 0x4)); return null;
     case 'link': checked($.linkat(fd(handle), name(request.name), fd(request.destinationFd), name(request.destination), 0)); return null;
     case 'unlink': checked($.unlinkat(fd(handle), name(request.name), request.directory === true ? 0x80 : 0)); return null;
     case 'release': checked($.close(fd(handle))); delete handles[handle]; return null;

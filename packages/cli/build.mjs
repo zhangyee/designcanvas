@@ -19,6 +19,17 @@ await build({
   },
 });
 await chmod(`${root}dist/bin.js`, 0o755);
+// Build independently and inline dynamic imports: helper must never overwrite CLI
+// inventory or share execution chunks with the CLI build.
+await build({
+  configFile: false, root, logLevel: 'warn', plugins: [runtimeInventoryPlugin(undefined, 'bootstrap-runtime-modules.json')],
+  build: {
+    target: 'node22', outDir: 'dist', emptyOutDir: false, minify: false,
+    lib: { entry: `${root}src/bootstrap.ts`, formats: ['es'], fileName: () => 'bootstrap.mjs' },
+    rollupOptions: { external: name => builtins.has(name) || name.startsWith('node:'), output: { codeSplitting: false } },
+  },
+});
+
 await cp(`${root}../skill/managed`, `${root}dist/managed`, { recursive: true, errorOnExist: true });
 await cp(`${root}../studio/dist`, `${root}dist/studio`, { recursive: true, errorOnExist: true });
 await cp(`${root}../../LICENSE`, `${root}LICENSE`);
