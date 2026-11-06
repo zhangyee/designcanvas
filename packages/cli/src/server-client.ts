@@ -22,7 +22,7 @@ export async function executeOnline(project: ProjectContext, command: string, in
   return envelope.data;
 }
 export async function execute(command: string, input: unknown, root: string): Promise<unknown> {
-  if (['init', 'open', 'status', 'stop', 'doctor'].includes(command) || command.startsWith('skill ')) return executeOffline(command, input, root);
+  if (['init', 'project ensure', 'open', 'status', 'stop', 'doctor'].includes(command) || command.startsWith('skill ')) return executeOffline(command, input, root);
   let project: ProjectContext;
   try { project = openProject(root); } catch { return executeOffline(command, input, root); }
   const runtime = await getRuntime(project);
