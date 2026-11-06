@@ -271,3 +271,17 @@ test('incoming SSE explicitly discards a dirty canvas-property preview without r
   await expect(page.getByRole('alert')).toContainText(/property draft discarded.*canonical design changed/i); await expect(font).toHaveValue('20'); await expect(page.locator('[data-canvas-item]')).toHaveCSS('font-size', '20px');
   await font.press('Enter'); expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(3); await expect(page.getByRole('button', { name: 'Text tool' })).toBeEnabled();
 });
+
+test('window blur restores the pre-Space tool without keyup and stale keyup preserves a later explicit choice', async ({ page, design }) => {
+  await design.open({ properties: false }); await page.mouse.click(700, 900); await page.keyboard.press('n');
+  await page.keyboard.down('Space'); await expect(page.getByRole('button', { name: 'Hand', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.evaluate(() => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); });
+  // No keyup has reached Studio: focus loss must restore and retire the temporary tool itself.
+  await expect(page.getByRole('button', { name: 'Note tool' })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Text tool', exact: true }).click();
+  await page.keyboard.up('Space'); await expect(page.getByRole('button', { name: 'Text tool' })).toHaveAttribute('aria-pressed', 'true');
+  await page.mouse.click(950, 850); await expect(page.getByRole('textbox', { name: 'Canvas item text' })).toBeFocused();
+  await page.getByRole('textbox', { name: 'Canvas item text' }).fill('Restored after blur'); await page.getByRole('textbox', { name: 'Canvas item text' }).press('Control+Enter');
+  await expect.poll(async () => (await core.readTask(design.project, design.taskId)).canvasItems?.[0]?.type).toBe('text');
+  expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(2);
+});

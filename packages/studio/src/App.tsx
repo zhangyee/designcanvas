@@ -98,9 +98,13 @@ export function App({ client = defaultClient, annotationAdapter }: { client?: St
       if (next) { event.preventDefault(); changeTool(next); }
       if (event.code === 'Space' && !event.repeat && !(event.target instanceof Element && event.target.closest('button,a,summary,[role=button],[role=tab]'))) { event.preventDefault(); temporaryTool.current = tool; setTool('hand'); }
     };
-    const release = (event: KeyboardEvent) => { if (event.code === 'Space' && temporaryTool.current) { setTool(temporaryTool.current); temporaryTool.current = undefined; } };
-    window.addEventListener('keydown', key); window.addEventListener('keyup', release);
-    return () => { window.removeEventListener('keydown', key); window.removeEventListener('keyup', release); };
+    const restoreTemporaryTool = () => {
+      const previous = temporaryTool.current; temporaryTool.current = undefined;
+      if (previous) setTool(previous);
+    };
+    const release = (event: KeyboardEvent) => { if (event.code === 'Space') restoreTemporaryTool(); };
+    window.addEventListener('keydown', key); window.addEventListener('keyup', release); window.addEventListener('blur', restoreTemporaryTool);
+    return () => { window.removeEventListener('keydown', key); window.removeEventListener('keyup', release); window.removeEventListener('blur', restoreTemporaryTool); };
   }, [tool, preview, focusId, reviewBrief, commentMode, store]);
   const commentContext = useMemo(() => shell.current ? { shell: shell.current, state: store.snapshot, onAnchor, onHover } : undefined, [store, onAnchor, onHover, state.manifest?.taskId]);
   return <CommentTargets.Provider value={commentMode && !preview && !focusId ? commentContext : undefined}><main ref={shell} inert={!!focusId} className={`studio-shell${dockOpen && !state.manifest?.readOnly ? ' studio-dock-open' : ''}`}>
