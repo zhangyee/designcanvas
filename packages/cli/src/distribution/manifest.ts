@@ -22,7 +22,7 @@ export function canonicalJSON(value: unknown): string {
   return JSON.stringify(value);
 }
 export const templatePaths = ['SKILL.md', 'references/brief-template.md', 'references/cli-contract.md', 'references/first-use.md', 'scripts/workflow.mjs', 'scripts/designcanvas.mjs'];
-export const requiredTemplates = templatePaths.filter(path => path !== 'references/first-use.md');
+export const requiredTemplates = templatePaths;
 export const requiredRuntime = ['dist/bootstrap.mjs', 'dist/bootstrap-runtime-modules.json', 'package.json', 'LICENSE', 'README.md', 'dist/bin.js', 'dist/runtime-modules.json', 'dist/studio/index.html', 'dist/studio/runtime-modules.json', 'dist/licenses/runtime.json', 'dist/licenses/THIRD_PARTY_NOTICES', ...requiredTemplates.map(path => 'dist/managed/' + path)];
 export const runtimeIdentityPath = 'dist/runtime-identity.json';
 export const safePath = (path: string): boolean => typeof path === 'string' && path.length > 0 && !path.startsWith('/') && !/[\\\x00-\x1f\x7f]/.test(path) && path.split('/').every(part => part !== '' && part !== '.' && part !== '..');

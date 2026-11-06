@@ -4,7 +4,7 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect, it } from 'vitest';
-import { humanReceipt, releaseRevision, releaseTarballSha } from './fixtures/release-receipt.js';
+import { humanReceipt, releaseRevision, releaseTarballSha, releaseSkillZipSha, releaseBundleDigest, releaseRuntimeDigest, coldStartEvidence } from './fixtures/release-receipt.js';
 
 const ids = ['brief-confirmation', 'orca-studio-host', 'comment-element', 'comment-region', 'comment-artboard', 'comment-private-sidecar', 'revision-checked-cli-mutation', 'sse-refresh', 'png-and-mixed-pdf', 'restart-reopen', 'application-source-unchanged', 'physical-intel', 'minimum-macos', 'claude-design-skill'];
 it.each(['UNRUN', 'BLOCKED', 'FAIL', 'PASS-without-evidence'])('blocks publication with incomplete real-human evidence: %s', async status => {
@@ -29,7 +29,7 @@ async function verifyReceipt(source: string, options: { pin?: string; revision?:
   const directory = await mkdtemp(join(tmpdir(), 'designcanvas-human-gate-'));
   try {
     const receipt = join(directory, 'receipt.json'); await writeFile(receipt, source);
-    const args = ['--receipt', receipt, '--receipt-sha256', options.pin ?? createHash('sha256').update(source).digest('hex'), '--version', options.version ?? '0.2.0', '--source-revision', options.revision ?? releaseRevision, '--tarball-sha256', options.sha ?? releaseTarballSha, ...(options.extraArgs ?? [])];
+    const args = ['--receipt', receipt, '--receipt-sha256', options.pin ?? createHash('sha256').update(source).digest('hex'), '--version', options.version ?? '0.2.0', '--source-revision', options.revision ?? releaseRevision, '--tarball-sha256', options.sha ?? releaseTarballSha, '--skill-zip-sha256', releaseSkillZipSha, '--bundle-digest', releaseBundleDigest, '--runtime-digest', releaseRuntimeDigest, ...(options.extraArgs ?? [])];
     return spawnSync(process.execPath, [resolve('scripts/check-release-gates.mjs'), ...args], { encoding: 'utf8', env: { ...process.env, GITHUB_SHA: releaseRevision, RELEASE_SOURCE_REVISION: releaseRevision, RELEASE_VERSION: '0.2.0', RELEASE_SHA256: releaseTarballSha } });
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
@@ -91,4 +91,16 @@ it.each(['UNAVAILABLE', 'UNRUN', '', '2.1.14' + 'x'.repeat(128)])('rejects place
 it.each(['minimum-macos', 'claude-design-skill'])('blocks an UNRUN %s gate even in a correctly pinned fixture receipt', async id => {
   const receipt = humanReceipt(); receipt.cases.find(item => item.id === id)!.status = 'UNRUN';
   const result = await verifyReceipt(JSON.stringify(receipt)); expect(result.status, result.stdout).toBe(1);
+});
+
+it.each(['skillZipSha256', 'bundleDigest', 'runtimeDigest', 'buildKind'] as const)('requires exact release Skill identity: %s', async field => {
+  const receipt: Record<string, unknown> = humanReceipt(); delete receipt[field];
+  expect((await verifyReceipt(JSON.stringify(receipt))).status).toBe(1);
+  receipt[field] = field === 'buildKind' ? 'development' : '0'.repeat(64);
+  expect((await verifyReceipt(JSON.stringify(receipt))).status).toBe(1);
+});
+it.each(Object.entries(coldStartEvidence).flatMap(([id, fields]) => fields.map(field => [id, field])))('requires standalone observation %s/%s within the original 14 cases', async (id, field) => {
+  const receipt = humanReceipt(); const item = receipt.cases.find(item => item.id === id)!;
+  delete item.observations![field!]; expect((await verifyReceipt(JSON.stringify(receipt))).status).toBe(1);
+  item.observations![field!] = 'UNRUN'; expect((await verifyReceipt(JSON.stringify(receipt))).status).toBe(1);
 });

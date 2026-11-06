@@ -16,9 +16,9 @@ async function fixture() {
   await assembleSkill({ runtimeRoot: runtime, templateRoot: join(runtime, 'dist/managed'), destination: skill, identity: { sourceRevision: identity.sourceRevision, buildKind: identity.buildKind } });
   return { root, project, skill };
 }
-function run(script: string, project: string, root: string, args: string[], input?: string) {
+function run(script: string, project: string, root: string, args: string[], input?: string, extraEnv: NodeJS.ProcessEnv = {}) {
   return new Promise<{ code: number | null; stdout: string; stderr: string }>((done, reject) => {
-    const child = spawn(process.execPath, [script, ...args, '--project', project, '--json'], { cwd: project, env: { ...process.env, HOME: join(root, 'home'), DESIGNCANVAS_RUNTIME_ROOT: join(root, 'state'), ORCA_CLI_COMMAND: join(root, 'missing-orca') }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [script, ...args, '--project', project, '--json'], { cwd: project, env: { ...process.env, HOME: join(root, 'home'), DESIGNCANVAS_RUNTIME_ROOT: join(root, 'state'), ORCA_CLI_COMMAND: join(root, 'missing-orca'), ...extraEnv }, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = ''; let stderr = ''; child.stdout.on('data', b => stdout += b); child.stderr.on('data', b => stderr += b); child.on('error', reject);
     child.stdin.on('error', e => { if ((e as NodeJS.ErrnoException).code !== 'EPIPE') reject(e); });
     child.on('close', code => done({ code, stdout, stderr })); child.stdin.end(input);
@@ -27,7 +27,7 @@ function run(script: string, project: string, root: string, args: string[], inpu
 it.each(['source', 'copied'])('cold starts %s loaded Skill without a project package, link or manual init', async mode => {
   const f = await fixture(); const script = mode === 'source' ? resolve('packages/skill/managed/scripts/designcanvas.mjs') : join(f.skill, 'scripts/designcanvas.mjs');
   const prepared = await run(script, f.project, f.root, ['prepare']);
-  expect(prepared.code, prepared.stderr).toBe(0); expect(JSON.parse(prepared.stdout)).toMatchObject({ ok: true, data: { prepared: true } }); expect(prepared.stderr).toBe('');
+  expect(prepared.code, prepared.stderr).toBe(0); expect(JSON.parse(prepared.stdout)).toMatchObject({ ok: true, data: { prepared: true, mode: mode === 'source' ? 'source' : 'installed', buildKind: mode === 'source' ? 'development' : JSON.parse(await readFile(join(f.skill, 'bundle.json'), 'utf8')).buildKind, sourceRevision: expect.stringMatching(/^[a-f0-9]{40}$/) } }); expect(prepared.stderr).toBe('');
   const created = await run(script, f.project, f.root, ['--input', '-', 'task', 'create'], '{"schemaVersion":1,"name":"Synthetic entry test"}');
   expect(created.code, created.stderr).toBe(0); expect(JSON.parse(created.stdout).data.taskId).toMatch(/^[a-f0-9-]{36}$/); expect(created.stdout.trim().split('\n')).toHaveLength(1);
   expect((await readdir(f.project)).sort()).toEqual(['.designcanvas']);
@@ -120,4 +120,20 @@ it('identifies a packaged CLI by its own location even under a private parent na
   const result = await run(join(installed, 'dist/bin.js'), f.project, f.root, ['init']); expect(result.code, result.stderr).toBe(0);
   await writeFile(join(parent, 'package.json'), 'unrelated invalid application metadata'); const second = join(f.root, 'other target'); await mkdir(second);
   const independent = await run(join(installed, 'dist/bin.js'), second, f.root, ['init']); expect(independent.code, independent.stderr).toBe(0);
+});
+
+it('runs a complete moved copy with npm npx global CLI git and original runtime unavailable and preserves protected project bytes', async () => {
+  const f = await fixture(); const moved = join(f.root, 'moved complete Skill 中文'); await cp(f.skill, moved, { recursive: true }); await rm(f.skill, { recursive: true }); await rm(join(f.root, 'package'), { recursive: true });
+  const bin = join(f.root, 'blocked commands'); await mkdir(bin); const calls = join(f.root, 'forbidden-calls');
+  for(const name of ['npm', 'npx', 'designcanvas-cli']) await writeFile(join(bin, name), '#!/bin/sh\necho forbidden >> "' + calls + '"\nexit 91\n', {mode: 0o700});
+  const protectedFiles = ['package.json', 'package-lock.json', 'AGENTS.md', 'design.md', 'tokens.css', 'application.ts'];
+  for(const path of protectedFiles) await writeFile(join(f.project, path), 'synthetic protected bytes ' + path);
+  const result = await run(join(moved,'scripts/designcanvas.mjs'), f.project, f.root, ['prepare'], undefined, { PATH: bin, DESIGNCANVAS_DEV_ASSETS: '' });
+  expect(result.code, result.stderr).toBe(0); expect(JSON.parse(result.stdout).data).toMatchObject({mode:'installed', prepared:true});
+  for(const path of protectedFiles) expect(await readFile(join(f.project,path),'utf8')).toBe('synthetic protected bytes ' + path);
+  expect(await readFile(calls,'utf8').catch(() => null)).toBeNull();
+  expect((await readdir(f.project)).sort()).toEqual(['.designcanvas',...protectedFiles].sort());
+  await rm(join(moved,'runtime/cli/dist/managed/references/first-use.md'));
+  const missing = await run(join(moved,'scripts/designcanvas.mjs'), f.project, f.root, ['prepare'], undefined, { PATH: bin });
+  expect(missing.code).toBe(1); expect(JSON.parse(missing.stdout).error.code).toMatch(/^DISTRIBUTION_/); expect(await readFile(calls,'utf8').catch(() => null)).toBeNull();
 });

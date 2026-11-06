@@ -29,6 +29,7 @@ async function fixture() {
     'dist/licenses/runtime.json': '{"schemaVersion":1,"ok":true,"packages":[]}',
     'dist/licenses/THIRD_PARTY_NOTICES': 'notice',
     'dist/managed/SKILL.md': '---\nname: design\n---\nFixture instruction',
+    'dist/managed/references/first-use.md': 'first use',
     'dist/managed/references/brief-template.md': 'brief', 'dist/managed/references/cli-contract.md': 'contract',
     'dist/managed/scripts/designcanvas.mjs': 'console.log("synthetic wrapper")',
     'dist/managed/scripts/workflow.mjs': 'export const fixture = true;',
@@ -150,5 +151,9 @@ it('rejects coercible digest values at the exported strict manifest boundary', a
 it('requires the portable entry in every sealed complete runtime', async () => {
   const { sealRuntime } = await api(); const args = await fixture();
   await rm(join(args.templateRoot, 'scripts/designcanvas.mjs'));
+  await expect(sealRuntime(args)).rejects.toMatchObject({ code: 'DISTRIBUTION_RUNTIME_LAYOUT' });
+});
+it('requires the standalone first-use instructions in a complete runtime payload', async () => {
+  const { sealRuntime } = await api(); const args = await fixture(); await rm(join(args.templateRoot, 'references/first-use.md'));
   await expect(sealRuntime(args)).rejects.toMatchObject({ code: 'DISTRIBUTION_RUNTIME_LAYOUT' });
 });

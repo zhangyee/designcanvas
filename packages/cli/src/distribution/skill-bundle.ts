@@ -99,3 +99,6 @@ export async function verifySkill(root: string): Promise<DistributionManifestV1>
     check(bundleDigest({ sourceRevision: manifest.sourceRevision, buildKind: manifest.buildKind }, manifest.runtimeDigest, manifest.files) === manifest.bundleDigest, 'BUNDLE_DIGEST'); return manifest;
   });
 }
+
+// Build tooling shares the same descriptor-pinned, no-clobber Darwin primitive.
+export { publishOwnedDirectory } from '../export/secure-publisher.js';

@@ -63,7 +63,7 @@ try {
   const { prepareRuntime } = await import(pathToFileURL(join(skillRoot, packageRelative, helper)).href);
   const prepared = await prepareRuntime({ skillRoot, projectRoot: parsed.projectRoot, mode, command: parsed.command });
   if (parsed.command === 'prepare') {
-    process.stdout.write(JSON.stringify({ schemaVersion: 1, ok: true, data: { prepared: true, releaseVersion: prepared.manifest.releaseVersion, bundleDigest: prepared.manifest.bundleDigest, runtimeDigest: prepared.manifest.runtimeDigest } }) + '\n');
+    process.stdout.write(JSON.stringify({ schemaVersion: 1, ok: true, data: { prepared: true, mode, buildKind: prepared.manifest.buildKind, sourceRevision: prepared.manifest.sourceRevision, releaseVersion: prepared.manifest.releaseVersion, bundleDigest: prepared.manifest.bundleDigest, runtimeDigest: prepared.manifest.runtimeDigest } }) + '\n');
   } else {
     // Inherit all three streams. Large JSON is parsed only by the actual CLI.
     const child = spawn(process.execPath, [prepared.bin, ...args], { stdio: 'inherit' });

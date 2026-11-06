@@ -61,20 +61,29 @@ function exactInput(values, pattern) {
 
 try {
   const args = process.argv.slice(2); const options = new Map();
-  const allowed = ['--receipt', '--receipt-sha256', '--version', '--source-revision', '--tarball-sha256', '--checklist'];
+  const allowed = ['--receipt', '--receipt-sha256', '--version', '--source-revision', '--tarball-sha256', '--skill-zip-sha256', '--bundle-digest', '--runtime-digest', '--checklist'];
   for (let index = 0; index < args.length; index += 2) { if (!allowed.includes(args[index]) || options.has(args[index]) || !args[index + 1] || args[index + 1].startsWith('--')) throw new Error('Invalid human gate option'); options.set(args[index], args[index + 1]); }
   // The checked-in UNRUN checklist is a template, never a publish credential.
   if (!options.has('--receipt') || options.has('--checklist')) throw new Error('Independent receipt required');
   const version = exactInput([options.get('--version'), process.env.RELEASE_VERSION, JSON.parse(readFileSync(resolve(root, 'packages/cli/package.json'), 'utf8')).version], /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/);
   const revision = exactInput([options.get('--source-revision'), process.env.RELEASE_SOURCE_REVISION, process.env.GITHUB_SHA], /^[a-f0-9]{40}$/);
   const tarball = exactInput([options.get('--tarball-sha256'), process.env.RELEASE_SHA256], /^[a-f0-9]{64}$/);
+  const skillZipSha256 = exactInput([options.get('--skill-zip-sha256'), process.env.RELEASE_SKILL_ZIP_SHA256], /^[a-f0-9]{64}$/);
+  const bundleDigest = exactInput([options.get('--bundle-digest'), process.env.RELEASE_BUNDLE_DIGEST], /^[a-f0-9]{64}$/);
+  const runtimeDigest = exactInput([options.get('--runtime-digest'), process.env.RELEASE_RUNTIME_DIGEST], /^[a-f0-9]{64}$/);
   const pin = exactInput([options.get('--receipt-sha256'), process.env.DESIGNCANVAS_ALPHA_RECEIPT_SHA256], /^[a-f0-9]{64}$/);
   const bytes = readReceipt(resolve(options.get('--receipt'))); const receiptSha256 = createHash('sha256').update(bytes).digest('hex');
   if (receiptSha256 !== pin) throw new Error('Receipt content pin');
   const receipt = strictJson(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   validate(receipt, JSON.parse(readFileSync(resolve(root, 'docs/release/human-receipt.schema.json'), 'utf8')));
+  const observations = { 'brief-confirmation': ['piSourceDiscovery', 'automaticPreparation', 'designReferences', 'exactBriefGate'], 'orca-studio-host': ['completeCopyColdStart', 'relocatedSkill', 'noNpmGlobalCliOrSource', 'bundledRuntime'], 'revision-checked-cli-mutation': ['canvasTextArtboardNote', 'undoRedo'], 'restart-reopen': ['cacheAndServiceIdentity'], 'application-source-unchanged': ['protectedFilesByteComparison'], 'claude-design-skill': ['authenticatedCompleteCopy'] };
+  for (const item of receipt.cases) {
+    const required = observations[item.id] ?? [];
+    if (Object.keys(item.observations ?? {}).sort().join(',') !== [...required].sort().join(',')) throw new Error('Missing or misplaced cold-start evidence');
+  }
+  if (receipt.skillZipSha256 !== skillZipSha256 || receipt.bundleDigest !== bundleDigest || receipt.runtimeDigest !== runtimeDigest) throw new Error('Skill evidence mismatch');
   if (receipt.releaseVersion !== version || receipt.sourceRevision !== revision || receipt.tarballSha256 !== tarball || new Date(receipt.recordedAt).toISOString() !== receipt.recordedAt || new Set(receipt.cases.map(item => item.id)).size !== ids.length || ids.some(id => !receipt.cases.some(item => item.id === id))) throw new Error('Release evidence mismatch');
-  process.stdout.write(JSON.stringify({ schemaVersion: 1, ok: true, releaseVersion: version, sourceRevision: revision, tarballSha256: tarball, receiptSha256, cases: ids }) + '\n');
+  process.stdout.write(JSON.stringify({ schemaVersion: 1, ok: true, releaseVersion: version, sourceRevision: revision, tarballSha256: tarball, skillZipSha256, bundleDigest, runtimeDigest, buildKind: 'release', receiptFormatVersion: 3, receiptSha256, cases: ids }) + '\n');
 } catch {
   process.stdout.write(JSON.stringify({ schemaVersion: 1, ok: false, error: { code: 'HUMAN_RELEASE_GATE_BLOCKED', message: 'Pinned human evidence must match this audited release; do not publish' } }) + '\n'); process.exitCode = 1;
 }

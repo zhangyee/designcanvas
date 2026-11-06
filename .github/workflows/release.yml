@@ -13,12 +13,16 @@ jobs:
     timeout-minutes: 30
     env:
       DESIGNCANVAS_TEST_PREBUILT: '1'
+      DESIGNCANVAS_BUILD_KIND: release
       RELEASE_TAG: ${{ github.ref_name }}
       RELEASE_SOURCE_REVISION: ${{ github.sha }}
     outputs:
       version: ${{ steps.pack.outputs.version }}
       filename: ${{ steps.pack.outputs.filename }}
       sha256: ${{ steps.audit.outputs.sha256 }}
+      skill-zip-sha256: ${{ steps.audit.outputs.skill-zip-sha256 }}
+      bundle-digest: ${{ steps.audit.outputs.bundle-digest }}
+      runtime-digest: ${{ steps.audit.outputs.runtime-digest }}
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       source-revision: ${{ github.sha }}
     steps:
@@ -59,7 +63,9 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/verify-pack.mjs --tarball "$DESIGNCANVAS_PACK_TARBALL" > "$ALPHA_ARTIFACT_DIR/audit.json"
-          node --input-type=module -e 'import{readFileSync,writeFileSync}from"node:fs";import{join}from"node:path";const f=join(process.env.ALPHA_ARTIFACT_DIR,"audit.json");const p=JSON.parse(readFileSync(f));if(p.ok!==true||process.env.RELEASE_TAG!=="v"+p.releaseVersion||!/^[a-f0-9]{40}$/.test(process.env.RELEASE_SOURCE_REVISION))process.exit(1);writeFileSync(f,JSON.stringify({...p,sourceRevision:process.env.RELEASE_SOURCE_REVISION})+"\n")'
+          node scripts/pack-skill.mjs --tarball "$DESIGNCANVAS_PACK_TARBALL" --destination "$ALPHA_ARTIFACT_DIR/skill" > "$ALPHA_ARTIFACT_DIR/skill-pack.json"
+          node scripts/verify-skill.mjs --directory "$ALPHA_ARTIFACT_DIR/skill/designcanvas" --zip "$ALPHA_ARTIFACT_DIR/skill/designcanvas-0.2.0.zip" > "$ALPHA_ARTIFACT_DIR/skill-audit.json"
+          node --input-type=module -e 'import{readFileSync,appendFileSync}from"node:fs";import{join}from"node:path";const d=process.env.ALPHA_ARTIFACT_DIR;const p=JSON.parse(readFileSync(join(d,"audit.json")));const s=JSON.parse(readFileSync(join(d,"skill/distribution.json")));const v=JSON.parse(readFileSync(join(d,"skill-audit.json")));if(p.ok!==true||s.ok!==true||v.ok!==true||p.buildKind!=="release"||s.buildKind!=="release"||process.env.RELEASE_TAG!=="v"+p.releaseVersion||p.sourceRevision!==process.env.RELEASE_SOURCE_REVISION||s.sourceRevision!==p.sourceRevision||s.releaseVersion!==p.releaseVersion||s.tarballSha256!==p.tarballSha256||s.runtimeDigest!==p.runtimeDigest||v.bundleDigest!==s.bundleDigest||v.runtimeDigest!==s.runtimeDigest||v.zipSha256!==s.zipSha256)process.exit(1);appendFileSync(process.env.GITHUB_OUTPUT,`skill-zip-sha256=${s.zipSha256}\nbundle-digest=${s.bundleDigest}\nruntime-digest=${s.runtimeDigest}\n`)'
           sha256="$(node -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1])); if(!p.ok)process.exit(1); process.stdout.write(p.tarballSha256)' "$ALPHA_ARTIFACT_DIR/audit.json")"
           printf 'sha256=%s\n' "$sha256" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
@@ -69,6 +75,9 @@ jobs:
           path: |
             ${{ env.DESIGNCANVAS_PACK_TARBALL }}
             ${{ env.ALPHA_ARTIFACT_DIR }}/audit.json
+            ${{ env.ALPHA_ARTIFACT_DIR }}/skill/distribution.json
+            ${{ env.ALPHA_ARTIFACT_DIR }}/skill/designcanvas-0.2.0.zip
+            ${{ env.ALPHA_ARTIFACT_DIR }}/skill-audit.json
           if-no-files-found: error
           retention-days: 30
   publish:
@@ -76,7 +85,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 10
     # Required human reviewers + v* tag-only rules MUST be configured. Reviewer
-    # downloads the audited tarball, compares its SHA and confirms real Orca and
+    # downloads the audited tarball and Skill ZIP, compares their SHAs and confirms real Orca and
     # physical Intel evidence, then supplies a separately pinned receipt through
     # this protected environment. The repository checklist remains UNRUN.
     environment: alpha-release
@@ -87,6 +96,9 @@ jobs:
       RELEASE_VERSION: ${{ needs.build-audit.outputs.version }}
       RELEASE_FILENAME: ${{ needs.build-audit.outputs.filename }}
       RELEASE_SHA256: ${{ needs.build-audit.outputs.sha256 }}
+      RELEASE_SKILL_ZIP_SHA256: ${{ needs.build-audit.outputs.skill-zip-sha256 }}
+      RELEASE_BUNDLE_DIGEST: ${{ needs.build-audit.outputs.bundle-digest }}
+      RELEASE_RUNTIME_DIGEST: ${{ needs.build-audit.outputs.runtime-digest }}
       RELEASE_SOURCE_REVISION: ${{ needs.build-audit.outputs.source-revision }}
     steps:
       - uses: actions/checkout@v6
@@ -109,8 +121,8 @@ jobs:
           DESIGNCANVAS_ALPHA_RECEIPT_SHA256: ${{ vars.DESIGNCANVAS_ALPHA_RECEIPT_SHA256 }}
         run: |
           set -euo pipefail
-          node --input-type=module -e 'import{readFileSync,writeFileSync,chmodSync}from"node:fs";import{createHash}from"node:crypto";import{join}from"node:path";const dir=join(process.env.RUNNER_TEMP,"designcanvas-publish");const p=JSON.parse(readFileSync(join(dir,"audit.json")));const b=readFileSync(join(dir,process.env.RELEASE_FILENAME));const h=createHash("sha256").update(b).digest("hex");if(p.ok!==true||process.env.RELEASE_SOURCE_REVISION!==process.env.GITHUB_SHA||p.sourceRevision!==process.env.RELEASE_SOURCE_REVISION||p.releaseVersion!==process.env.RELEASE_VERSION||h!==process.env.RELEASE_SHA256||h!==p.tarballSha256)process.exit(1);const receipt=process.env.DESIGNCANVAS_ALPHA_RECEIPT_JSON;if(!receipt||Buffer.byteLength(receipt)>65536)process.exit(1);const f=join(dir,"human-receipt.json");writeFileSync(f,receipt,{mode:0o600,flag:"wx"});chmodSync(f,0o400)'
-          node scripts/check-release-gates.mjs --receipt "$RUNNER_TEMP/designcanvas-publish/human-receipt.json" --receipt-sha256 "$DESIGNCANVAS_ALPHA_RECEIPT_SHA256" --version "$RELEASE_VERSION" --source-revision "$RELEASE_SOURCE_REVISION" --tarball-sha256 "$RELEASE_SHA256" > "$RUNNER_TEMP/designcanvas-publish/human-binding.json"
+          node scripts/check-release-artifacts.mjs
+          node scripts/check-release-gates.mjs --receipt "$RUNNER_TEMP/designcanvas-publish/human-receipt.json" --receipt-sha256 "$DESIGNCANVAS_ALPHA_RECEIPT_SHA256" --version "$RELEASE_VERSION" --source-revision "$RELEASE_SOURCE_REVISION" --tarball-sha256 "$RELEASE_SHA256" --skill-zip-sha256 "$RELEASE_SKILL_ZIP_SHA256" --bundle-digest "$RELEASE_BUNDLE_DIGEST" --runtime-digest "$RELEASE_RUNTIME_DIGEST" > "$RUNNER_TEMP/designcanvas-publish/human-binding.json"
       - name: Preserve the validated human receipt as immutable release evidence
         uses: actions/upload-artifact@v7
         with:
