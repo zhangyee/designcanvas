@@ -13,7 +13,7 @@ Resolve `SKILL_ROOT` from the absolute path of the loaded SKILL.md. Use `node "$
 | `artboard create` | `taskId`, `baseTaskRevision`, `variantId`, `artboards` array |
 | `artboard replace` | `taskId`, `baseTaskRevision`, `artboard` with existing `id` |
 | `artboard export-html` | `taskId`, `artboardId` (read-only projection) |
-| `context` | `taskId`, optional `artboardId`, `nodeId`, `taskRevision`, `artboardRevision` |
+| `context` | `taskId`, either `artboardId` with optional `nodeId`/`artboardRevision`, or `canvasItemId` alone; optional `taskRevision` for both |
 | `snapshot create` | `taskId`, `baseTaskRevision`, `name` |
 | `snapshot restore` | `taskId`, `baseTaskRevision`, `snapshotId` |
 | `transaction apply` | `taskId`, `baseTaskRevision`, `operations` |
@@ -27,6 +27,12 @@ An HTML artboard contains `name`, `semanticSlot`, `width`, `height`, `html`, and
 
 Read the published versioned schema before constructing other operations. On `REVISION_CONFLICT` or `STALE_TARGET`, read current minimal context and resolve the conflict; never silently force or retarget a write. On `PARTIAL_FAILURE`, inspect `error.details.results`; successes persist, retry only failures using the current revision. `doctor` is read-only for canonical/design data and returns redacted checks. It may reclaim proven-owned stale export staging and close its matching owned export tab; `skip` is not `pass`.
 
+`context` requires one real target. For an artboard/node use `artboardId`; `nodeId` and `artboardRevision` require that board. For a free canvas text/note use `canvasItemId` without artboard/node fields; it returns `{taskId,taskRevision,canvasItem}`. Item context accepts an optional exact `taskRevision` and reports `STALE_TARGET` if it changed. A task-only/no-selection `context` request is `INVALID_INPUT`; use `task show` for task-level data, including an unconfirmed task with no boards. Do not invent board/node IDs to satisfy context input.
+
+Free canvas text and notes are optional canonical `canvasItems` in schemaVersion 1. Each item is `{id,type:"text"|"note",x,y,width,text,style}`: a stable UUID; finite x/y; positive finite width; verbatim plain text; and strict style `{fontSize,fontWeight:"normal"|"bold",color,lineHeight,backgroundColor?,rotation?,paddingX?,paddingY?}`. Font size and line height are positive finite numbers, colors are six-digit `#rrggbb`, rotation is finite, and padding is finite/nonnegative. Text is never HTML and has no comment-body quota. Absent `canvasItems` reads as an empty collection without adding the field on unrelated writes. This optional extension requires the updated strict writable client; an older strict 0.2.0 client rejects its unknown fields rather than stripping and writing them back.
+
+Use `transaction apply` with `{type:"canvas.item.create",item,index?}`, `{type:"canvas.item.patch",itemId,path,value}`, or `{type:"canvas.item.delete",itemId}`. Create appends by default; its optional insertion `index` is a safe integer from zero through the current collection length, allowing exact stacking restoration during Undo. Patch paths are exactly `["x"]`, `["y"]`, `["width"]`, `["text"]` or `["style",KEY]` for the listed safe style scalars. Identity/type and whole-style replacements are not patches. Create/delete require the current `baseTaskRevision`. Item property patches may safely replay only when bounded revision proof shows their paths untouched; deletion/recreation or snapshot restore invalidates that proof. Capture the base at edit/gesture start. On conflict, re-read that `canvasItemId`; do not silently retry against a newer base. Canvas items are design content, separate from comments and DOM nodes; artboard PNG/PDF output does not include them.
+
 `open` opens Studio automatically in the Orca per-worktree browser and prints no URL. Its result identifies the task, port, browser page, and reuse state. Never print or persist one-time URLs or browser tokens. `status` lists open task sessions; it does not select a current task. Exports support PNG 1×/2×/3× and PDF, using the current task/artboard revisions. Each artboard first uses a passive same-size/same-scale Orca capture calibration. `CAPTURE_FIDELITY_UNVERIFIED` fails that artboard explicitly without publishing its image; current oversized host captures may fail until Orca is repaired separately. Calibration does not certify arbitrary artboard rendering correctness.
 
 The task-scoped feedback contract uses an explicit `--task <taskId>` on every `comments` and `view` command; there is no implicit current task:
@@ -36,9 +42,9 @@ The task-scoped feedback contract uses an explicit `--task <taskId>` on every `c
 | `comments list --task <taskId> --json` | none; returns comments and their independent sidecar revision |
 | `comments resolve --task <taskId> --json --input -` | `baseRevision` plus `commentIds` or `all: true` |
 | `comments clear --task <taskId> --json --input -` | `baseRevision`; clears only resolved comments |
-| `view --task <taskId> --json` | none; returns live active artboard, selected node IDs, visible artboards, and dirty state |
+| `view --task <taskId> --json` | none; returns live active artboard, separate `selectedNodeIds`/`selectedCanvasItemIds`, visible artboards, and dirty state |
 
-These feedback commands are available in DesignCanvas CLI 0.2.0. If an older installed CLI reports an unavailable command, report that limitation rather than fabricating live state or editing a sidecar. `context` remains the existing node-context command. Read view and comments before applying feedback, then resolve only addressed comments with the current comments revision. Stale comment anchors and revision conflicts require fresh context, never guessed targets.
+These feedback commands are available in DesignCanvas CLI 0.2.0. If an older installed CLI reports an unavailable command, report that limitation rather than fabricating live state or editing a sidecar. Read view and comments before applying feedback, then read `context` for each real node/artboard or selected canvas item. Resolve only addressed comments with the current comments revision. Stale comment anchors and revision conflicts require fresh context, never guessed targets.
 
 Comment bodies are plain text, at most 4096 characters. Studio owns canvas comments in `.designcanvas/tasks/<taskId>/comments.json`; the core sidecar API owns private atomic revisioned writes. Comments never enter canonical task manifests, snapshots, or exports. Bodies may appear only on `comments list --json` stdout, never in logs, diagnostics, runtime descriptors, or telemetry. Orca owns real application-page annotations and their lifecycle; use Orca to read them. Element-level Studio comments apply only inside the Studio canvas.
 

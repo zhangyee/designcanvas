@@ -42,8 +42,18 @@ function locate(value: JsonValue | undefined, nodeId: string, parent?: Component
 export const contextCommands: Record<string, Command> = {
   context: { async execute(project, input) {
     const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
-    const value = parseInput(TaskInput.extend({ artboardId: UuidSchema, nodeId: UuidSchema.optional(), taskRevision: revision.optional(), artboardRevision: revision.optional() }), input);
+    const value = parseInput(TaskInput.extend({ artboardId: UuidSchema.optional(), nodeId: UuidSchema.optional(), canvasItemId: UuidSchema.optional(), taskRevision: revision.optional(), artboardRevision: revision.optional() })
+      .refine(value => value.canvasItemId !== undefined
+        ? value.artboardId === undefined && value.nodeId === undefined && value.artboardRevision === undefined
+        : value.artboardId !== undefined, 'Context requires either canvasItemId alone or artboardId with optional nodeId; use task show for task-only context'), input);
     const manifest = await readTask(project, value.taskId);
+    if (value.canvasItemId !== undefined) {
+      const canvasItem = manifest.canvasItems?.find(item => item.id === value.canvasItemId);
+      if (!canvasItem) throw new DesignCanvasError('CANVAS_ITEM_NOT_FOUND', 'Canvas item does not exist in the current manifest');
+      const identity = { taskId: value.taskId, taskRevision: manifest.taskRevision, canvasItemId: canvasItem.id };
+      if (value.taskRevision !== undefined && value.taskRevision !== manifest.taskRevision) throw new DesignCanvasError('STALE_TARGET', 'Canvas item revision is stale; re-read its current context', { retryable: true, details: identity });
+      return { taskId: value.taskId, taskRevision: manifest.taskRevision, canvasItem };
+    }
     const variant = manifest.variants.find(candidate => candidate.artboards.some(artboard => artboard.id === value.artboardId));
     const ref = variant?.artboards.find(artboard => artboard.id === value.artboardId);
     if (!ref || !variant) throw new DesignCanvasError('ARTBOARD_NOT_FOUND', 'Artboard does not exist in the current manifest');

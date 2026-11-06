@@ -103,6 +103,24 @@ export const VariantV1Schema = z.object({
 }).strict();
 export const AssetMediaTypeV1Schema = z.enum(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'font/woff', 'font/woff2']);
 export const AssetReferenceV1Schema = z.object({ object: Sha256Schema, mediaType: AssetMediaTypeV1Schema, byteLength: z.number().int().positive().max(500_000_000) }).strict();
+/** Passive display values only. Never accept CSS declarations, URLs, HTML or DOM identities here. */
+export const CanvasItemStyleV1Schema = z.object({
+  fontSize: size,
+  fontWeight: z.enum(['normal', 'bold']),
+  color: z.string().regex(/^#[a-fA-F0-9]{6}$/),
+  lineHeight: size,
+  backgroundColor: z.string().regex(/^#[a-fA-F0-9]{6}$/).optional(),
+  rotation: z.number().finite().optional(),
+  paddingX: z.number().finite().nonnegative().optional(),
+  paddingY: z.number().finite().nonnegative().optional(),
+}).strict();
+export const CanvasItemV1Schema = z.object({
+  id: UuidSchema, type: z.enum(['text', 'note']),
+  x: z.number().finite(), y: z.number().finite(), width: size,
+  // Stored verbatim, including whitespace and markup-looking text; render as text, never HTML.
+  text: z.string(), style: CanvasItemStyleV1Schema,
+}).strict();
+export type CanvasItemV1 = z.infer<typeof CanvasItemV1Schema>;
 export const TaskManifestV1Schema = z.object({
   schemaVersion: version,
   taskId: UuidSchema,
@@ -111,6 +129,8 @@ export const TaskManifestV1Schema = z.object({
   briefObject: Sha256Schema.nullable(),
   historyObject: Sha256Schema.optional(),
   assets: z.array(AssetReferenceV1Schema).optional(),
+  // Optional V1 extension. Old strict clients must reject these manifests, never strip/write them.
+  canvasItems: z.array(CanvasItemV1Schema).optional(),
   nextVariantNumber: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   artboardNumbers: z.record(UuidSchema, z.number().int().positive().max(Number.MAX_SAFE_INTEGER)).optional(),
   variants: z.array(VariantV1Schema),
@@ -132,6 +152,7 @@ export const TaskManifestV1Schema = z.object({
   }
   unique(manifest.snapshots.map(snapshot => snapshot.id), ['snapshots']);
   unique((manifest.assets ?? []).map(asset => asset.object), ['assets']);
+  unique((manifest.canvasItems ?? []).map(item => item.id), ['canvasItems']);
   if (manifest.variants.some(variant => variant.number >= manifest.nextVariantNumber)) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['nextVariantNumber'], message: 'Next variant number must exceed existing numbers' });
   }
@@ -167,6 +188,9 @@ export const TransactionOperationV1Schema = z.union([z.object({
   path: z.array(text).min(1),
   value: JsonValueSchema,
 }).strict(),
+  z.object({ type: z.literal('canvas.item.create'), item: CanvasItemV1Schema, index: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional() }).strict(),
+  z.object({ type: z.literal('canvas.item.patch'), itemId: UuidSchema, path: z.array(text).min(1), value: JsonValueSchema }).strict(),
+  z.object({ type: z.literal('canvas.item.delete'), itemId: UuidSchema }).strict(),
   z.object({ type: z.literal('asset.import'), encoding: z.literal('base64'), mediaType: AssetMediaTypeV1Schema, data: z.union([z.custom<PreparedAsset>(isPreparedAsset), z.string().min(1).max(MAX_BASE64_CHUNK_BYTES), z.array(z.string().min(1).max(MAX_BASE64_CHUNK_BYTES)).min(1).max(500_000_000)]) }).strict(),
   z.object({ type: z.literal('asset.release'), object: Sha256Schema }).strict(),
   z.object({ type: z.literal('task.rename'), name: text }).strict(),

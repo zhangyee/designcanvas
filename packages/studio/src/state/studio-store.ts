@@ -4,7 +4,7 @@ import type { Operation } from '../editor/commands.js';
 import { TransactionQueue } from '../sync/transaction-queue.js';
 import type { RevisionEvent, SaveStatus } from '../sync/transaction-queue.js';
 export interface StudioState {
-  manifest?: TaskReadView; active?: ArtboardDocumentV1 | undefined; selected: string[]; status: SaveStatus;
+  manifest?: TaskReadView; active?: ArtboardDocumentV1 | undefined; selected: string[]; selectedCanvasItemIds: string[]; status: SaveStatus;
   /** Canonical refresh outcome; transport status and diagnostic text are independent. */
   refreshFailed?: boolean;
   textDraftDirty: boolean;
@@ -17,7 +17,7 @@ export interface StudioState {
 }
 interface HistoryEntry { undo: Operation[]; redo: Operation[] }
 export class StudioStore {
-  state: StudioState = { textDraftDirty: false, selected: [], status: 'saved', pending: false, projectionVersions: {}, canUndo: false, canRedo: false, artboards: {}, briefConfirmed: false };
+  state: StudioState = { textDraftDirty: false, selected: [], selectedCanvasItemIds: [], status: 'saved', pending: false, projectionVersions: {}, canUndo: false, canRedo: false, artboards: {}, briefConfirmed: false };
   private listeners = new Set<() => void>(); private queue?: TransactionQueue;
   private updates = Promise.resolve(); private history: HistoryEntry[] = []; private future: HistoryEntry[] = [];
   private ownRevision?: number; private before: StudioState | undefined; private request = 0;
@@ -59,18 +59,23 @@ export class StudioStore {
       if (request !== this.request || this.state.manifest?.readOnly || !this.state.manifest?.variants.some(variant => variant.artboards.some(board => board.id === id))) return;
     }
     // Unmount the old editor before fetching another canonical document.
-    this.update({ active: undefined, selected: [] });
+    this.update({ active: undefined, selected: [], selectedCanvasItemIds: [] });
     try { const active = await this.client.artboard(id); if (request === this.request) this.update({ active, activeVariantId: this.state.manifest?.variants.find(variant => variant.artboards.some(board => board.id === id))?.id, artboards: { ...this.state.artboards, [id]: active }, error: undefined }); }
     catch (error) { this.fail(error); }
   }
   async activateVariant(id: string) {
     if (this.state.pending) return;
     const variant = this.state.manifest?.variants.find(item => item.id === id); if (!variant) return;
-    ++this.request; this.update({ active: undefined, activeVariantId: id, selected: [] });
+    ++this.request; this.update({ active: undefined, activeVariantId: id, selected: [], selectedCanvasItemIds: [] });
     if (variant.artboards[0]) await this.activate(variant.artboards[0].id);
   }
   setTextDraftDirty(dirty: boolean) { if (this.state.textDraftDirty !== dirty) this.update({ textDraftDirty: dirty }); }
-  select(ids: string[]) { if (!this.state.pending) this.update({ selected: ids }); }
+  select(ids: string[]) { if (!this.state.pending) this.update({ selected: ids, selectedCanvasItemIds: [] }); }
+  selectCanvasItems(ids: string[]) {
+    if (this.state.pending) return;
+    const available = new Set(this.state.manifest?.canvasItems?.map(item => item.id));
+    this.update({ selected: [], selectedCanvasItemIds: [...new Set(ids.filter(id => available.has(id)))] });
+  }
   begin() {
     if (this.state.manifest?.readOnly) throw new Error('SCHEMA_TOO_NEW: Upgrade DesignCanvas before editing this task');
     if (this.state.pending || this.refreshes || this.state.manifest?.taskRevision !== this.queue?.revision) throw new Error('CONTEXT_REFRESHING');
@@ -85,9 +90,12 @@ export class StudioStore {
       await this.queue.end(operations); await this.updates;
       if (operations.some(operation => ['snapshot.restore', 'variant.create', 'variant.delete'].includes(operation.type))) { this.history = []; this.future = []; }
       if (remember && !this.concurrent && this.ownRevision === this.gestureBase + 1 && operations.length && this.before) {
-        const undo: Operation[] = []; const restored = new Set<string>();
+        const undo: Operation[] = []; const restored = new Set<string>(); const restoredItems = new Set<string>();
         for (const operation of [...operations].reverse()) {
-          if (operation.type === 'node.patch' || operation.type === 'artboard.replace') {
+          if (operation.type === 'canvas.item.create' || operation.type === 'canvas.item.patch' || operation.type === 'canvas.item.delete') {
+            const id = operation.type === 'canvas.item.create' ? operation.item.id : operation.itemId;
+            restoredItems.add(id);
+          } else if (operation.type === 'node.patch' || operation.type === 'artboard.replace') {
             const id = operation.type === 'node.patch' ? operation.artboardId : operation.artboard.id;
             const document = this.before.artboards[id];
             if (document && !restored.has(id)) { undo.push({ type: 'artboard.replace', artboard: document }); restored.add(id); }
@@ -100,6 +108,11 @@ export class StudioStore {
             const variant = this.before.manifest?.variants.find(variant => variant.id === operation.variantId); if (variant) undo.push({ type: 'artboard.reorder', variantId: variant.id, artboardIds: variant.artboards.map(board => board.id) });
           }
         }
+        // Restore exact pre-gesture values and stacking positions in one atomic transaction.
+        // Remove every touched survivor first, then insert in original order; this also
+        // preserves absent optional style fields and handles multi-item deletion.
+        for (const id of restoredItems) if (this.state.manifest?.canvasItems?.some(item => item.id === id)) undo.push({ type: 'canvas.item.delete', itemId: id });
+        for (const [index, item] of (this.before.manifest?.canvasItems ?? []).entries()) if (restoredItems.has(item.id)) undo.push({ type: 'canvas.item.create', item: structuredClone(item), index });
         if (undo.length) this.history.push({ undo, redo: structuredClone(operations) }); this.future = [];
       }
       this.update({ status: 'saved', error: undefined });
@@ -154,7 +167,8 @@ export class StudioStore {
     const variant = manifest.variants.find(item => item.id === this.state.activeVariantId) ?? manifest.variants[0];
     if (!active) { const first = variant?.artboards[0]; if (first) active = await this.client.artboard(first.id); }
     const available = new Set(active?.nodes.map(node => node.id));
-    this.update({ manifest, refreshFailed: false, active, activeVariantId: variant?.id, brief, briefConfirmed, artboards: documents, projectionVersions: versions, status: this.state.status === 'offline' ? 'saved' : this.state.status, selected: this.state.selected.filter(id => available.has(id)), canUndo: !!this.history.length, canRedo: !!this.future.length });
+    const canvasIds = new Set(manifest.canvasItems?.map(item => item.id));
+    this.update({ manifest, refreshFailed: false, active, activeVariantId: variant?.id, brief, briefConfirmed, artboards: documents, projectionVersions: versions, status: this.state.status === 'offline' ? 'saved' : this.state.status, selected: this.state.selected.filter(id => available.has(id)), selectedCanvasItemIds: this.state.selectedCanvasItemIds.filter(id => canvasIds.has(id)), canUndo: !!this.history.length, canRedo: !!this.future.length });
   }
   async undo() {
     const entry = this.history.at(-1); if (!entry || this.state.pending) return;
@@ -191,6 +205,7 @@ export async function publishView(store: StudioStore, changed: { visibleArtboard
   const current = publication; current.stopped = false;
   current.pending = { schemaVersion: 1, taskId: state.manifest.taskId,
     ...(state.active ? { activeArtboardId: state.active.id } : {}), selectedNodeIds: state.active ? [...state.selected] : [],
+    selectedCanvasItemIds: [...state.selectedCanvasItemIds],
     visibleArtboardIds: [...changed.visibleArtboardIds], dirty: state.pending || state.textDraftDirty,
   };
   if (!current.running) current.running = (async () => {

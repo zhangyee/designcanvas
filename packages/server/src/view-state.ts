@@ -1,6 +1,7 @@
 export interface ViewState {
   activeArtboardId?: string | undefined;
   selectedNodeIds: string[];
+  selectedCanvasItemIds?: string[];
   visibleArtboardIds: string[];
   dirty: boolean;
 }

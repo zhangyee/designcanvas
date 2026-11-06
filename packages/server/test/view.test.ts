@@ -24,7 +24,7 @@ it('uses authenticated task-scoped commands for live state and returns full priv
   const created = await call('comments create', { ...input, baseRevision: 0, anchor: { artboardId: s.artboard.id, baseTaskRevision: 1, baseArtboardRevision: 1 }, body: secret });
   expect(created.body.data.comment.body).toBe(secret);
   expect((await call('comments list', input)).body.data.comments[0].body).toBe(secret);
-  expect((await call('view get', input)).body.data).toEqual({ taskId: s.taskId, taskName: 'Test', taskRevision: 1, ...state, openCommentCount: 1 });
+  expect((await call('view get', input)).body.data).toEqual({ taskId: s.taskId, taskName: 'Test', taskRevision: 1, ...state, selectedCanvasItemIds: [], openCommentCount: 1 });
   await writeOpenSession(s.project, { taskId: s.taskId, browserPageId: 'test-page', port: s.runtime.port, openedAt: new Date().toISOString() });
   expect(await executeOffline('status', { schemaVersion: 1 }, s.project.root, { runtimeRoot: s.project.runtimeRoot })).toMatchObject({ tasks: [{ commentsOpen: 1 }] });
   await resolveComments(s.project, s.taskId, { baseRevision: 1, all: true });

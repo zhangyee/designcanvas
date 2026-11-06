@@ -11,7 +11,7 @@ import { checkArtboardQuota, checkAssetQuota } from './quotas.js';
 import { reachableAssetBytes, validateAssetFile } from './assets.js';
 import { assetSinkFactory, disposePreparedAssets, isPreparedAsset, preparedAssetInfo } from './asset-input.js';
 import { ASSET_QUOTA_BYTES, MAX_BASE64_CHUNK_BYTES } from './input-limits.js';
-import { ArtboardDocumentV1Schema, RevisionHistoryV1Schema, TransactionV1Schema, parseWritableManifest } from './schema.js';
+import { ArtboardDocumentV1Schema, CanvasItemV1Schema, RevisionHistoryV1Schema, TransactionV1Schema, parseWritableManifest } from './schema.js';
 import type { ArtboardDocumentV1, JsonValue, SnapshotV1, TaskManifestV1, TransactionV1 } from './schema.js';
 import { readTask } from './tasks.js';
 import { projectArtboard } from './projection.js';
@@ -43,14 +43,18 @@ const pathOf = (operation: Operation): string => {
   if (operation.type === 'node.patch') return ['artboards', operation.artboardId, 'nodes', operation.nodeId, ...operation.path].map(escapePath).join('/');
   if (operation.type === 'artboard.replace' || operation.type === 'artboard.create') return `artboards/${operation.artboard.id}`;
   if (operation.type === 'artboard.delete') return `artboards/${operation.artboardId}`;
-  if (operation.type === 'snapshot.restore') return 'artboards';
+  if (operation.type === 'canvas.item.create') return `canvasItems/${operation.item.id}`;
+  if (operation.type === 'canvas.item.delete') return `canvasItems/${operation.itemId}`;
+  if (operation.type === 'canvas.item.patch') return ['canvasItems', operation.itemId, ...operation.path].map(escapePath).join('/');
+  // A restore replaces all design state, including canvas items. Empty root intersects every path.
+  if (operation.type === 'snapshot.restore') return '';
   return operation.type;
 };
-const intersects = (one: string, two: string) => one === two || one.startsWith(`${two}/`) || two.startsWith(`${one}/`);
+const intersects = (one: string, two: string) => one === '' || two === '' || one === two || one.startsWith(`${two}/`) || two.startsWith(`${one}/`);
 function conflict(current: TaskManifestV1, operations: Operation[]): never {
   throw new DesignCanvasError('REVISION_CONFLICT', 'Re-read the changed context before retrying', {
     retryable: true,
-    details: { currentRevision: current.taskRevision, paths: [...new Set(operations.map(pathOf))], context: { taskId: current.taskId, artboardIds: [...new Set(operations.flatMap(operation => 'artboardId' in operation ? [operation.artboardId] : 'artboard' in operation ? [operation.artboard.id] : []))] } },
+    details: { currentRevision: current.taskRevision, paths: [...new Set(operations.map(pathOf))], context: { taskId: current.taskId, artboardIds: [...new Set(operations.flatMap(operation => 'artboardId' in operation ? [operation.artboardId] : 'artboard' in operation ? [operation.artboard.id] : []))], ...(operations.some(operation => operation.type.startsWith('canvas.item.')) ? { canvasItemIds: [...new Set(operations.flatMap(operation => operation.type === 'canvas.item.create' ? [operation.item.id] : 'itemId' in operation ? [operation.itemId] : []))] } : {}) } },
   });
 }
 async function loadHistory(task: TaskContext, current: TaskManifestV1): Promise<History> {
@@ -59,7 +63,7 @@ async function loadHistory(task: TaskContext, current: TaskManifestV1): Promise<
 }
 function validateBase(current: TaskManifestV1, transaction: TransactionV1, history: History): void {
   if (current.taskRevision === transaction.baseTaskRevision) return;
-  if (transaction.baseTaskRevision > current.taskRevision || transaction.operations.some(operation => operation.type !== 'node.patch')) conflict(current, transaction.operations);
+  if (transaction.baseTaskRevision > current.taskRevision || transaction.operations.some(operation => operation.type !== 'node.patch' && operation.type !== 'canvas.item.patch')) conflict(current, transaction.operations);
   const since = history.filter(entry => entry.revision > transaction.baseTaskRevision);
   if (since.length !== current.taskRevision - transaction.baseTaskRevision || since.some((entry, index) => entry.revision !== transaction.baseTaskRevision + index + 1)) conflict(current, transaction.operations);
   const changed = transaction.operations.filter(operation => since.some(entry => entry.paths.some(path => intersects(path, pathOf(operation)))));
@@ -218,6 +222,31 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
     if (transaction.operations.some(operation => operation.type === 'snapshot.restore') && transaction.operations.length !== 1) throw new DesignCanvasError('INVALID_TRANSACTION', 'Snapshot restore must be a standalone transaction');
     for (const operation of transaction.operations) {
       switch (operation.type) {
+        case 'canvas.item.create': {
+          if (next.canvasItems?.some(item => item.id === operation.item.id)) throw new DesignCanvasError('DUPLICATE_CANVAS_ITEM', 'Canvas item already exists');
+          const index = operation.index ?? next.canvasItems?.length ?? 0;
+          if (index > (next.canvasItems?.length ?? 0)) throw new DesignCanvasError('INVALID_CANVAS_ITEM_INDEX', 'Canvas item insertion index exceeds the collection length');
+          next.canvasItems ??= [];
+          next.canvasItems.splice(index, 0, structuredClone(operation.item));
+          break;
+        }
+        case 'canvas.item.patch': {
+          const item = next.canvasItems?.find(item => item.id === operation.itemId);
+          if (!item) throw new DesignCanvasError('CANVAS_ITEM_NOT_FOUND', 'Canvas item does not exist');
+          const [field, property] = operation.path;
+          const scalar = operation.path.length === 1 && ['x', 'y', 'width', 'text'].includes(field!);
+          const style = operation.path.length === 2 && field === 'style' && ['fontSize', 'fontWeight', 'color', 'lineHeight', 'backgroundColor', 'rotation', 'paddingX', 'paddingY'].includes(property!);
+          if (!scalar && !style) throw new DesignCanvasError('INVALID_PATCH_PATH', 'Only canvas geometry, text and safe scalar display properties can be patched');
+          const target = (style ? item.style : item) as unknown as Record<string, JsonValue>;
+          target[(style ? property : field)!] = structuredClone(operation.value);
+          CanvasItemV1Schema.parse(item);
+          break;
+        }
+        case 'canvas.item.delete': {
+          if (!next.canvasItems?.some(item => item.id === operation.itemId)) throw new DesignCanvasError('CANVAS_ITEM_NOT_FOUND', 'Canvas item does not exist');
+          next.canvasItems = next.canvasItems.filter(item => item.id !== operation.itemId);
+          break;
+        }
         case 'asset.import': {
           if (!isPreparedAsset(operation.data)) {
             factory ??= await assetSinkFactory(project); const sink = factory();

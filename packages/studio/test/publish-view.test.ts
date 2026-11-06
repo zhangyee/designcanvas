@@ -6,7 +6,7 @@ it('publishes observed selection, explicit visibility and transient draft dirtin
   const sent: unknown[] = []; const client = createStudioClient(async (url, init) => { if (url === '/session') return new Response(JSON.stringify({ taskId: 'task', csrf: 'c' })); sent.push(JSON.parse(String(init?.body))); return new Response(JSON.stringify({ ok: true, data: { ok: true } })); }); await client.bootstrap();
   const store = new StudioStore(client); const active = board(); store.state = { ...store.state, active, manifest: { taskId: 'task' } as never, selected: [active.nodes[0]!.id], textDraftDirty: true };
   await publishView(store, { visibleArtboardIds: [active.id] });
-  expect(sent).toEqual([{ command: 'view set', input: { schemaVersion: 1, taskId: 'task', activeArtboardId: active.id, selectedNodeIds: [active.nodes[0]!.id], visibleArtboardIds: [active.id], dirty: true } }]);
+  expect(sent).toEqual([{ command: 'view set', input: { schemaVersion: 1, taskId: 'task', activeArtboardId: active.id, selectedNodeIds: [active.nodes[0]!.id], selectedCanvasItemIds: [], visibleArtboardIds: [active.id], dirty: true } }]);
 });
 it('serializes publications so a slow old view cannot overwrite the latest selection', async () => {
   let release!: () => void; let entered!: () => void; const gate = new Promise<void>(resolve => { release = resolve; }); const first = new Promise<void>(resolve => { entered = resolve; });
