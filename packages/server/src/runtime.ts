@@ -36,7 +36,13 @@ async function inspect(project: ProjectContext): Promise<RuntimeDescriptor | nul
     const bytes = await privateRead(join(runtimeDirectory(project), 'server.json'));
     try { value = JSON.parse(bytes) as RuntimeDescriptor; } catch { throw new DesignCanvasError('RUNTIME_DESCRIPTOR_INVALID', 'Runtime descriptor is malformed; run doctor before explicitly repairing the service'); }
     if (!value || typeof value !== 'object' || value.schemaVersion !== 1 || value.host !== '127.0.0.1' || !Number.isInteger(value.port) || value.port <= 0 || value.port > 65535 || value.projectHash !== project.projectHash || typeof value.instanceId !== 'string') throw new DesignCanvasError('RUNTIME_DESCRIPTOR_INVALID', 'Runtime descriptor is malformed; run doctor before explicitly repairing the service');
-    const response = await fetch(`http://127.0.0.1:${value.port}/health`, { headers: { authorization: `Bearer ${await runtimeToken(project)}` }, signal: AbortSignal.timeout(750), redirect: 'error' });
+    let token: string;
+    try { token = await runtimeToken(project); }
+    catch (error) {
+      if (error instanceof DesignCanvasError) throw error;
+      throw new DesignCanvasError('RUNTIME_AUTHENTICATION_UNAVAILABLE', 'Existing service credentials are unavailable; inspect the runtime with doctor before explicitly repairing it');
+    }
+    const response = await fetch(`http://127.0.0.1:${value.port}/health`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(750), redirect: 'error' });
     let health: { projectHash?: string; pid?: number; instanceId?: string; startedAt?: string; processIdentity?: ProcessIdentity } & Partial<ExecutionIdentity>;
     try { health = await response.json() as typeof health; } catch { throw new DesignCanvasError('RUNTIME_IDENTITY_MISMATCH', 'Existing service returned malformed health identity'); }
     if (!response.ok) throw new DesignCanvasError('RUNTIME_AUTHENTICATION_FAILED', 'Cannot authenticate the existing service; inspect it with doctor');

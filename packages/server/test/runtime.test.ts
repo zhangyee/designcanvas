@@ -28,12 +28,17 @@ it('does not follow runtime token symlinks', async () => {
   const s = await service(); const path = join(s.project.runtimeRoot, s.project.projectHash, 'cli-token');
   const original = await readFile(path); const target = join(s.project.root, 'outside-token'); await writeFile(target, original, { mode: 0o600 });
   await unlink(path); await symlink(target, path);
-  expect(await getRuntime(s.project)).toBeNull(); expect(await readFile(target)).toEqual(original);
+  await expect(getRuntime(s.project)).rejects.toMatchObject({ code: 'RUNTIME_AUTHENTICATION_UNAVAILABLE' });
+  expect(await readFile(target)).toEqual(original);
+  expect(JSON.parse(await readFile(join(s.project.runtimeRoot, s.project.projectHash, 'server.json'), 'utf8')).instanceId).toBe(s.runtime.instanceId);
+  expect((await s.cli('/health')).status).toBe(200);
 });
 it('cleans stale descriptors without signalling their PID and exits after idle timeout', async () => {
   const s = await service(); await stopServer(s.project);
   const path = join(s.project.runtimeRoot, s.project.projectHash, 'server.json');
   await writeFile(path, JSON.stringify({ ...s.runtime, port: 1, pid: process.pid }), { mode: 0o600 });
+  // A readable credential isolates stale-socket recovery from missing-auth failure.
+  await writeFile(join(s.project.runtimeRoot, s.project.projectHash, 'cli-token'), s.token, { mode: 0o600 });
   expect(await getRuntime(s.project)).toBeNull(); expect(process.kill(process.pid, 0)).toBe(true);
   await startServer(s.project, { idleMs: 50 }); await new Promise(resolve => setTimeout(resolve, 150));
   expect(await getRuntime(s.project)).toBeNull();

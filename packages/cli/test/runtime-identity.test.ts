@@ -70,3 +70,18 @@ it('preserves an authenticated malformed health response rather than allowing of
     expect(await stat(path)).toBeTruthy();
   } finally { await writeFile(path, original, { mode: 0o600 }); await new Promise<void>(resolve => malformed.close(() => resolve())); }
 });
+it.each(['matching', 'incompatible'])('preserves a %s live service when its authentication file is missing before built-CLI project ensure', async kind => {
+  const s = await service(kind === 'incompatible' ? { executionIdentity: incompatible } : {});
+  const directory = join(s.project.runtimeRoot, s.project.projectHash); const descriptor = join(directory, 'server.json');
+  const original = await readFile(descriptor); const metadata = join(s.project.dataRoot, 'project.json'); const token = join(directory, 'cli-token');
+  await rm(token); await rm(metadata);
+  const { spawn } = await import('node:child_process'); const { resolve } = await import('node:path');
+  const result = await new Promise<{ exitCode: number | null; stdout: string; stderr: string }>((done, reject) => {
+    const child = spawn(process.execPath, [resolve('packages/cli/dist/bin.js'), 'project', 'ensure', '--json'], { cwd: s.project.root, env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: s.project.runtimeRoot }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = ''; let stderr = ''; child.stdout.on('data', bytes => { stdout += bytes; }); child.stderr.on('data', bytes => { stderr += bytes; });
+    child.once('error', reject); child.once('close', exitCode => done({ exitCode, stdout, stderr }));
+  });
+  const current = await readFile(descriptor).catch(() => null);
+  expect({ exitCode: result.exitCode, code: JSON.parse(result.stdout).error?.code, descriptorPreserved: current?.equals(original) ?? false, metadataExists: Boolean(await stat(metadata).catch(() => null)), tokenExists: Boolean(await stat(token).catch(() => null)), health: (await s.cli('/health')).status }).toEqual({ exitCode: 1, code: 'RUNTIME_AUTHENTICATION_UNAVAILABLE', descriptorPreserved: true, metadataExists: false, tokenExists: false, health: 200 });
+  expect(result.stdout + result.stderr).not.toContain(s.token);
+});
