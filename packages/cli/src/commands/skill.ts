@@ -207,8 +207,8 @@ async function workspaceSource(): Promise<string> {
     const workspace = resolve(candidate, '../..');
     try {
       const pkg = JSON.parse(await safeRead(join(workspace, 'package.json')));
-      const owner = JSON.parse(await safeRead(join(workspace, 'packages/skill/package.json')));
-      if (pkg.name === 'designcanvas' && pkg.private === true && Array.isArray(pkg.workspaces) && owner.name === '@designcanvas/skill') return await realpath(candidate);
+      const owner = JSON.parse(await safeRead(join(workspace, 'packages/cli/package.json')));
+      if (pkg.name === 'designcanvas' && pkg.private === true && Array.isArray(pkg.workspaces) && owner.name === 'designcanvas-cli') return await realpath(candidate);
     } catch { /* Try the source-tree location. */ }
   }
   throw new DesignCanvasError('SKILL_WORKSPACE_REQUIRED', 'skill link requires the DesignCanvas development workspace');

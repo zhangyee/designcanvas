@@ -27,8 +27,9 @@ function validLicense(expression) {
 }
 
 /** Installed runtime graph + lockfile identity + actual bundle contributors.
+ * Explicit locations replace generated inventories; omission reads all three.
  * This is entirely local; it never queries npm or evaluates dependency code. */
-export function auditRuntime(root = projectRoot, { bundleLocations = [] } = {}) {
+export function auditRuntime(root = projectRoot, { bundleLocations } = {}) {
   root = realpathSync(root); const manifest = read(join(root, 'package.json')); const lock = read(join(root, 'package-lock.json'));
   if (lock.lockfileVersion !== 3 || !lock.packages) fail('A v3 npm lockfile is required');
   if (!validLicense(manifest.license) || !existsSync(join(root, 'LICENSE'))) fail('Project license metadata is missing or incompatible');
@@ -52,16 +53,16 @@ export function auditRuntime(root = projectRoot, { bundleLocations = [] } = {}) 
   };
   if (!Array.isArray(manifest.workspaces) || manifest.workspaces.some(pattern => pattern !== 'packages/*')) fail('Unsupported workspace topology');
   for (const name of readdirSync(join(root, 'packages')).sort()) { const directory = join(root, 'packages', name); if (existsSync(join(directory, 'package.json'))) visit(directory); }
-  for (const bundle of ['packages/cli/dist/runtime-modules.json', 'packages/cli/dist/bootstrap-runtime-modules.json', 'packages/studio/dist/runtime-modules.json']) {
+  const locations = new Set(bundleLocations);
+  if (bundleLocations === undefined) for (const bundle of ['packages/cli/dist/runtime-modules.json', 'packages/cli/dist/bootstrap-runtime-modules.json', 'packages/studio/dist/runtime-modules.json']) {
     if (!existsSync(join(root, bundle))) continue; const value = read(join(root, bundle));
-    if (value.schemaVersion !== 1 || !Array.isArray(value.packageLocations)) fail('Invalid bundle dependency inventory'); bundleLocations.push(...value.packageLocations);
+    if (value.schemaVersion !== 1 || !Array.isArray(value.packageLocations)) fail('Invalid bundle dependency inventory');
+    for (const key of value.packageLocations) locations.add(key);
   }
-  for (const key of [...new Set(bundleLocations)].sort()) { if (typeof key !== 'string' || !key || key.includes('..') || isAbsolute(key)) fail('Unsafe bundle dependency inventory'); visit(join(root, key)); }
-  const bundled = new Set(bundleLocations); let pins;
+  for (const key of [...locations].sort()) { if (typeof key !== 'string' || !key || key.includes('..') || isAbsolute(key)) fail('Unsafe bundle dependency inventory'); visit(join(root, key)); }
+  let pins;
   for (const record of records.values()) {
-    // These own GPL workspaces are copied/compiled assets, not JavaScript
-    // module contributors, but they are still redistributed in every package.
-    record.redistributed = bundled.has(record.location) || record.location === 'packages/skill';
+    record.redistributed = locations.has(record.location);
     if (!record.redistributed || !record.location.startsWith('node_modules/') || record.notices.length) continue;
     if (!pins) {
       const path = join(root, 'scripts/license-notice-evidence.json'); if (!existsSync(path)) fail('Bundled dependency has no distributable license notice: ' + record.name);
@@ -78,16 +79,23 @@ export function auditRuntime(root = projectRoot, { bundleLocations = [] } = {}) 
 export function runtimeInventoryPlugin(root = projectRoot, fileName = 'runtime-modules.json') {
   root = realpathSync(root);
   return { name: 'runtime-license-inventory', generateBundle(_options, bundle) {
-    const locations = new Set();
-    for (const chunk of Object.values(bundle)) if (chunk.type === 'chunk') for (const id of Object.keys(chunk.modules)) {
-      if (id.startsWith('\0')) continue;
-      let directory = realpathSync(dirname(id.split('?')[0]));
-      if (!isAbsolute(directory) || !inside(root, directory)) fail('Unowned bundled module');
+    const locations = new Set(); const owners = new Map();
+    const ownerOf = directory => {
+      const searched = [];
       while (inside(root, directory) && directory !== root) {
+        if (owners.has(directory)) { directory = owners.get(directory); break; }
+        searched.push(directory);
         const path = join(directory, 'package.json'); if (existsSync(path)) { const owner = read(path); if (owner.name && owner.version) break; } directory = dirname(directory);
       }
       if (directory === root) fail('Bundled module has no runtime package owner');
-      locations.add(relative(root, realpathSync(directory)).split(sep).join('/'));
+      for (const path of searched) owners.set(path, directory);
+      return directory;
+    };
+    for (const chunk of Object.values(bundle)) if (chunk.type === 'chunk') for (const id of Object.keys(chunk.modules)) {
+      if (id.startsWith('\0')) continue;
+      const directory = realpathSync(dirname(id.split('?')[0]));
+      if (!isAbsolute(directory) || !inside(root, directory)) fail('Unowned bundled module');
+      locations.add(relative(root, realpathSync(ownerOf(directory))).split(sep).join('/'));
     }
     auditRuntime(root, { bundleLocations: [...locations] });
     this.emitFile({ type: 'asset', fileName, source: JSON.stringify({ schemaVersion: 1, packageLocations: [...locations].sort() }) + '\n' });

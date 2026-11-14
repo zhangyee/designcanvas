@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { expect, it } from 'vitest';
-import { artboard, brief, fixture } from '../../cli/test/cli-fixture.js';
+import { artboard, brief, fixture } from './cli-fixture.js';
 
 // Evidence is extracted from the current conversation, never inferred by this helper.
 // The installed helper is the same executable prescribed by SKILL.md.

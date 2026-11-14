@@ -55,6 +55,32 @@ it('links only to an explicit external test project and unlink restores copied f
   expect((await readdir(join(project, '.agents/skills'))).sort()).toEqual(completeEntries);
 });
 
+it('links the canonical Skill from a private source checkout without an obsolete skill workspace', async () => {
+  const { root, project, runtime } = await fixture();
+  const source = join(root, 'source');
+  await mkdir(source, { mode: 0o700 });
+  await mkdir(join(source, 'packages/cli/dist'), { recursive: true });
+  await mkdir(join(source, 'skills'));
+  await cp(resolve('package.json'), join(source, 'package.json'));
+  await cp(resolve('packages/cli/package.json'), join(source, 'packages/cli/package.json'));
+  await cp(resolve('packages/cli/dist/bin.js'), join(source, 'packages/cli/dist/bin.js'));
+  await cp(resolve('skills/design'), join(source, 'skills/design'), { recursive: true });
+  const link = (targetProject: string) => spawnSync(process.execPath, [join(source, 'packages/cli/dist/bin.js'), 'skill', 'link', '--json', '--input', '-'], {
+    cwd: project, env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: runtime },
+    input: JSON.stringify({ schemaVersion: 1, targetProject }), encoding: 'utf8',
+  });
+  const linked = link(project);
+  expect(linked.status, linked.stdout + linked.stderr).toBe(0);
+  const skill = join(destination(project), 'SKILL.md');
+  expect((await lstat(skill)).isSymbolicLink()).toBe(true);
+  expect(await realpath(skill)).toBe(await realpath(join(source, 'skills/design/SKILL.md')));
+  expect(await readFile(skill)).toEqual(await readFile(join(source, 'skills/design/SKILL.md')));
+  const rejected = link(source);
+  expect(rejected.status).toBe(1);
+  expect(JSON.parse(rejected.stdout)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  await expect(lstat(join(source, '.agents'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
 it('rejects unmanaged directories, unknown files, and symlink escapes without changing either target', async () => {
   for (const attack of ['unmanaged', 'extra', 'parent-link', 'destination-link', 'file-link']) {
     const { project, root, cli } = await fixture();

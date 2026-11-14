@@ -29,12 +29,60 @@ it.each([null, 'UNKNOWN', 'GPL-2.0-only', 'MIT OR LicenseRef-proprietary', 'MIT 
 it('rejects installed dependency drift from the exact lockfile', async () => {
   const root = await licenseFixture('MIT', '2.0.0'); try { const result = scan(root); expect(result.status, result.stdout + result.stderr).toBe(1); expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: 'LICENSE_AUDIT_FAILED' } }); } finally { await rm(root, { recursive: true, force: true }); }
 });
+it.each(['packages/cli/dist/runtime-modules.json', 'packages/cli/dist/bootstrap-runtime-modules.json', 'packages/studio/dist/runtime-modules.json'])('uses explicit current contributors while the default audit still rejects stale %s', async inventory => {
+  const root = await licenseFixture(); try {
+    await mkdir(join(root, inventory, '..'), { recursive: true });
+    await writeFile(join(root, inventory), JSON.stringify({ schemaVersion: 1, packageLocations: ['node_modules/removed'] }));
+    expect(auditRuntime(root, { bundleLocations: ['node_modules/example'] }).packages).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'example', redistributed: true })]));
+    expect(auditRuntime(root, { bundleLocations: [] }).packages).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'example', redistributed: false })]));
+    expect(() => auditRuntime(root)).toThrow(/ENOENT/);
+    const plugin = runtimeInventoryPlugin(root); const emissions: any[] = [];
+    plugin.generateBundle.call({ emitFile(value: unknown) { emissions.push(value); } }, {}, { chunk: { type: 'chunk', modules: { [join(root, 'node_modules/example/index.js')]: {} } } });
+    expect(JSON.parse(emissions[0].source).packageLocations).toEqual(['node_modules/example']);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+it('leaves explicit contributor arrays unchanged across deterministic repeated audits', async () => {
+  const root = await licenseFixture(); try {
+    await mkdir(join(root, 'packages/cli/dist'), { recursive: true });
+    await writeFile(join(root, 'packages/cli/dist/runtime-modules.json'), JSON.stringify({ schemaVersion: 1, packageLocations: ['packages/cli'] }));
+    const locations = ['node_modules/example', 'node_modules/example'];
+    const first = auditRuntime(root, { bundleLocations: locations });
+    expect(locations).toEqual(['node_modules/example', 'node_modules/example']);
+    expect(JSON.stringify(auditRuntime(root, { bundleLocations: locations }))).toBe(JSON.stringify(first));
+    expect(first.packages).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'designcanvas-cli', redistributed: false }), expect.objectContaining({ name: 'example', redistributed: true })]));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 it('attributes bundled modules through nameless ESM package-boundary metadata to the real locked package', async () => {
   const root = await licenseFixture(); try {
     await mkdir(join(root, 'node_modules/example/lib/esm'), { recursive: true }); await writeFile(join(root, 'node_modules/example/lib/esm/package.json'), '{"type":"module"}');
     const emissions: any[] = []; const plugin = runtimeInventoryPlugin(root);
     plugin.generateBundle.call({ emitFile(value: unknown) { emissions.push(value); } }, {}, { chunk: { type: 'chunk', modules: { [join(root, 'node_modules/example/lib/esm/index.js')]: {} } } });
     expect(JSON.parse(emissions[0].source).packageLocations).toEqual(['node_modules/example']);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+it('resolves shared module directories and newly named nested owners afresh for each bundle', async () => {
+  const root = await licenseFixture(); try {
+    const nested = join(root, 'node_modules/example/lib/esm');
+    await mkdir(nested, { recursive: true });
+    await writeFile(join(nested, 'package.json'), '{"type":"module"}');
+    const emissions: any[] = []; const plugin = runtimeInventoryPlugin(root);
+    const context = { emitFile(value: unknown) { emissions.push(value); } };
+    const bundle = {
+      first: { type: 'chunk', modules: { [join(nested, 'index.js')]: {}, [join(nested, 'shared.js') + '?commonjs']: {} } },
+      second: { type: 'chunk', modules: { [join(nested, 'shared.js')]: {}, [join(root, 'node_modules/example/index.js')]: {} } },
+    };
+    plugin.generateBundle.call(context, {}, bundle);
+    expect(JSON.parse(emissions[0].source).packageLocations).toEqual(['node_modules/example']);
+    await writeFile(join(nested, 'package.json'), JSON.stringify({ name: 'nested', version: '1.0.0', license: 'MIT' }));
+    await writeFile(join(nested, 'LICENSE'), 'Nested package MIT license');
+    const lock = JSON.parse(await readFile(join(root, 'package-lock.json'), 'utf8'));
+    lock.packages['node_modules/example/lib/esm'] = { version: '1.0.0', license: 'MIT' };
+    await writeFile(join(root, 'package-lock.json'), JSON.stringify(lock));
+    plugin.generateBundle.call(context, {}, bundle);
+    expect(JSON.parse(emissions[1].source).packageLocations).toEqual(['node_modules/example', 'node_modules/example/lib/esm']);
+    await rm(join(nested, 'LICENSE'));
+    expect(() => plugin.generateBundle.call(context, {}, bundle)).toThrow(/no distributable license notice/);
+    expect(emissions).toHaveLength(2);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 it('fails closed when actually bundled contents have SPDX metadata but no distributable license notice', async () => {
@@ -66,9 +114,11 @@ it.each(['source', 'notice', 'version'] as const)('rejects drift in pinned bundl
     expect(() => auditRuntime(root, { bundleLocations: ['node_modules/croact'] })).toThrow();
   } finally { await rm(root, { recursive: true, force: true }); }
 });
-it('accounts for the managed skill and bundled PDF composer without a native workspace', () => {
+it('accounts for the real runtime closure and project GPL evidence covering the managed Skill', async () => {
   const report = auditRuntime();
-  expect(report.packages).toEqual(expect.arrayContaining([expect.objectContaining({ name: '@designcanvas/skill', license: 'GPL-3.0-only', redistributed: true }), expect.objectContaining({ name: 'pdf-lib', version: '1.17.1', license: 'MIT', redistributed: true })]));
+  expect(report.projectLicense).toBe('GPL-3.0-only');
+  expect(await readFile(resolve('packages/cli/LICENSE'))).toEqual(await readFile(resolve('LICENSE')));
+  expect(report.packages).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'designcanvas-cli', license: 'GPL-3.0-only' }), expect.objectContaining({ name: 'pdf-lib', version: '1.17.1', license: 'MIT', redistributed: true })]));
   expect(report.packages.map(item => item.name)).not.toContain('@designcanvas/native-exporter');
 });
 it('accepts the pinned PDF compression dependency MIT and Zlib expression', async () => {
