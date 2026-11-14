@@ -44,10 +44,10 @@ try {
   let mode = 'installed'; let skillRoot = loadedRoot;
   // Source selection is explicit and restricted to this exact checkout layout.
   // An incomplete copied Skill can never search for source or a global CLI.
-  const candidate = resolve(loadedRoot, '../../..');
+  const candidate = resolve(loadedRoot, '../..');
   const present = path => lstat(path).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; });
   const installedLayout = await present(join(loadedRoot, 'bundle.json')) || await present(join(loadedRoot, 'runtime'));
-  if (!installedLayout && loadedRoot === join(candidate, 'packages/skill/managed')) {
+  if (!installedLayout && loadedRoot === join(candidate, 'skills/design')) {
     const pkg = JSON.parse(await readFile(join(candidate, 'package.json'), 'utf8'));
     if (pkg.name === 'designcanvas' && pkg.private === true && Array.isArray(pkg.workspaces)) { mode = 'source'; skillRoot = candidate; }
   }

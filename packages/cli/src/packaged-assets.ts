@@ -13,4 +13,4 @@ export async function packagedAsset(relative: string, development: string[], exe
   throw new DesignCanvasError('PACKAGED_ASSET_UNAVAILABLE', 'Required packaged asset is missing; rebuild or reinstall DesignCanvas');
 }
 export const studioAssets = () => packagedAsset('studio/index.html', ['../../studio/dist/index.html']);
-export const managedSkill = () => packagedAsset('managed', ['../../skill/managed']);
+export const managedSkill = () => packagedAsset('managed', ['../../../skills/design']);

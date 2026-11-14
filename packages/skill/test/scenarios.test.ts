@@ -7,7 +7,7 @@ import { artboard, brief, fixture } from '../../cli/test/cli-fixture.js';
 // The installed helper is the same executable prescribed by SKILL.md.
 const statement = (quote: string) => ({ messageId: 'user-4', quote });
 function gate(evidence: Record<string, unknown>) {
-  const run = spawnSync(process.execPath, [resolve('packages/skill/managed/scripts/workflow.mjs')], { input: JSON.stringify({ schemaVersion: 1, ...evidence }), encoding: 'utf8' });
+  const run = spawnSync(process.execPath, [resolve('skills/design/scripts/workflow.mjs')], { input: JSON.stringify({ schemaVersion: 1, ...evidence }), encoding: 'utf8' });
   expect(run.status, run.stderr).toBe(0);
   return JSON.parse(run.stdout);
 }

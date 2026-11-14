@@ -12,13 +12,28 @@ A running local Orca application and CLI are required to open Studio, read live 
 
 Installed tarballs bundle the CLI, Studio, managed skill and PDF composer with zero external runtime, optional or peer npm dependencies. There is no compiled exporter, Xcode/Swift, signing step or downloaded browser dependency. Secure publication and ACL checks use the built-in macOS `/usr/bin/osascript` fixed-API filesystem bridge; core process identity uses its existing system bridge.
 
-Load the complete Skill from its directory in your agent. In a source checkout, build once in the repository (`npm ci`, `npm run build`), then start Pi from the target project:
+For source development, run these commands in this checkout:
 
 ```sh
-pi --skill /Users/yee/src/designcanvas/.codex/worktree/designcanvas-mvp
+npm ci
+npm run build
+npm run link:skills
+cd packages/cli
+npm link
 ```
 
-The repository root is the source entry; recursive discovery finds exactly one `design` Skill. Invoke Pi `/skill:design`. `/design` names the design workflow convention; no native Pi alias is registered by the script. The agent resolves scripts relative to the loaded SKILL.md and automatically runs `node <loaded-skill>/scripts/designcanvas.mjs prepare --project <absolute-target> --json`, then forwards stable CLI commands through that same entry. The target needs no Node package, manual init, project Skill copy/link or global CLI.
+`npm run link:skills` links the whole canonical `skills/design` directory at `~/.agents/skills/design`. The helper resolves this checkout from its script location and preserves existing entries. A link to the same source is unchanged. Conflicting files, directories, foreign links and broken links cause an error. For an alternate directory, run `npm run link:skills -- --skills-dir /absolute/external/skills` from the repository root and pass that directory to Pi.
+
+Bare `npm link` in `packages/cli` registers this source CLI and its executable in npm's global prefix. From the repository root, `npm link --workspace designcanvas-cli` is equivalent. The named command `npm link designcanvas-cli` links a globally registered package into the current consumer's `node_modules`; the target application does not need that step. See [npm link's package and workspace behavior](https://docs.npmjs.com/cli/v11/commands/npm-link/).
+
+Start Pi from any target project:
+
+```sh
+cd /absolute/path/to/target-project
+pi --skill ~/.agents/skills/
+```
+
+Invoke `/skill:design`. Pi loads the explicitly selected skills directory and follows the `design` directory link. Direct `pi --skill /Users/yee/src/designcanvas/.codex/worktree/designcanvas-mvp` also remains supported through recursive repository-root discovery of exactly one `design` Skill. No native Pi alias is registered. The agent resolves scripts relative to the loaded SKILL.md and automatically runs `node <loaded-skill>/scripts/designcanvas.mjs prepare --project <absolute-target> --json`, then forwards stable CLI commands through that same entry. The target needs no Node package, manual init, project Skill copy/link or global CLI.
 
 A complete copied/installed Skill contains its own verified runtime and can move independently of this checkout. Copy the entire `designcanvas/` directory from an audited distribution or unzip `designcanvas-0.2.0.zip`, then start Pi from the target project with `pi --skill /absolute/path/to/designcanvas` and invoke `/skill:design`. Keep `runtime/`, `scripts/`, `references/`, `bundle.json` and licenses together. Node and Orca remain prerequisites; npm/npx, a global CLI, a source checkout and application npm dependencies are not needed to run that copy. Model-provider access is separate from offline runtime availability. Codex uses its `design` Skill entry; Claude uses `/design`. Real provider discovery/brief confirmation is a separate acceptance gate. Build and audit a frozen CLI tarball with the development commands below, then use `pack:skill` as shown below; the output contains the complete `designcanvas/` directory and versioned ZIP. Only `designcanvas-cli` is public; all `@designcanvas/*` workspaces are private and bundled.
 

@@ -48,7 +48,7 @@ it('links only to an explicit external test project and unlink restores copied f
   const linked = await cli(['skill', 'link'], { schemaVersion: 1, targetProject: project });
   expect(linked.exitCode).toBe(0);
   const skill = join(destination(project), 'SKILL.md');
-  expect(await realpath(skill)).toBe(await realpath('packages/skill/managed/SKILL.md'));
+  expect(await realpath(skill)).toBe(await realpath('skills/design/SKILL.md'));
   expect((await cli(['skill', 'unlink'])).exitCode).toBe(0);
   expect((await lstat(skill)).isSymbolicLink()).toBe(false);
   expect(await readFile(skill, 'utf8')).toContain('name: design');
@@ -134,7 +134,7 @@ it('recovers an interrupted complete-tree replacement on the next command', asyn
 
 it('link upgrade and unlink preserve every workspace source file', async () => {
   const { project, cli } = await fixture();
-  const source = resolve('packages/skill/managed/SKILL.md'); const original = await readFile(source, 'utf8');
+  const source = resolve('skills/design/SKILL.md'); const original = await readFile(source, 'utf8');
   for (const action of ['upgrade', 'unlink']) {
     expect((await cli(['skill', 'link'], { schemaVersion: 1, targetProject: project })).exitCode).toBe(0);
     expect((await cli(['skill', action])).exitCode).toBe(0);

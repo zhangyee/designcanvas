@@ -22,7 +22,8 @@
     "test:performance": "vitest run --project studio test/performance.test.ts --reporter=verbose",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p packages/core/tsconfig.json && tsc --noEmit -p packages/cli/tsconfig.json && tsc --noEmit -p packages/server/tsconfig.json && tsc --noEmit -p packages/studio/tsconfig.json",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "link:skills": "node scripts/link-skills.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.64.0",

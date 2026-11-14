@@ -118,7 +118,7 @@ it('runs the deployed helper and returned CLI using only the relocated installed
 it('shares sealed immutable bytes between independent explicit source checkouts without sharing project data', async () => {
   const f = await fixture(); const results = [];
   for (const name of ['source-a', 'source-b']) {
-    const source = join(f.root, name); await mkdir(join(source, 'packages'), { recursive: true }); await cp(f.runtimeRoot, join(source, 'packages/cli'), { recursive: true }); await cp(join(f.runtimeRoot, 'dist/managed'), join(source, 'packages/skill/managed'), { recursive: true });
+    const source = join(f.root, name); await mkdir(join(source, 'packages'), { recursive: true }); await cp(f.runtimeRoot, join(source, 'packages/cli'), { recursive: true }); await cp(join(f.runtimeRoot, 'dist/managed'), join(source, 'skills/design'), { recursive: true });
     await writeFile(join(source, 'package.json'), '{"name":"designcanvas","private":true,"workspaces":["packages/*"]}'); execFileSync('git', ['init', '-q', source]);
     const projectRoot = join(f.root, 'target-' + name); await mkdir(projectRoot);
     const result = await childPrepare({ ...f, skillRoot: source, projectRoot, mode: 'source' }, false, join(source, 'packages/cli/dist/bootstrap.mjs'));
@@ -127,7 +127,7 @@ it('shares sealed immutable bytes between independent explicit source checkouts 
   expect(results[0].bin).toBe(results[1].bin); expect(results[0].project.projectHash).not.toBe(results[1].project.projectHash);
 });
 it('refuses a counterfeit source marker even next to a valid frozen package', async () => {
-  const f = await fixture(); const source = join(f.root, 'counterfeit'); await mkdir(join(source, 'packages'), { recursive: true }); await cp(f.runtimeRoot, join(source, 'packages/cli'), { recursive: true }); await cp(join(f.runtimeRoot, 'dist/managed'), join(source, 'packages/skill/managed'), { recursive: true });
+  const f = await fixture(); const source = join(f.root, 'counterfeit'); await mkdir(join(source, 'packages'), { recursive: true }); await cp(f.runtimeRoot, join(source, 'packages/cli'), { recursive: true }); await cp(join(f.runtimeRoot, 'dist/managed'), join(source, 'skills/design'), { recursive: true });
   await writeFile(join(source, 'package.json'), '{"name":"designcanvas","private":true,"workspaces":["packages/*"]}'); await writeFile(join(source, '.git'), 'not a checkout');
   const result = await childPrepare({ ...f, skillRoot: source, mode: 'source' }, false, join(source, 'packages/cli/dist/bootstrap.mjs'));
   expect(result.code).toBe(1); expect(result.stderr).toContain('DISTRIBUTION_SOURCE_REQUIRED');
@@ -161,15 +161,15 @@ it('reuses a real live service across instruction-only bundles in the unchanged 
 
 it('refreshes only current source instructions and workflow without rebuilding or changing live execution identity', async () => {
   const f = await fixture(); const source = join(f.root, 'refresh-source'); await mkdir(join(source, 'packages'), { recursive: true });
-  await cp(f.runtimeRoot, join(source, 'packages/cli'), { recursive: true }); await cp(join(f.runtimeRoot, 'dist/managed'), join(source, 'packages/skill/managed'), { recursive: true });
+  await cp(f.runtimeRoot, join(source, 'packages/cli'), { recursive: true }); await cp(join(f.runtimeRoot, 'dist/managed'), join(source, 'skills/design'), { recursive: true });
   await writeFile(join(source, 'package.json'), '{"name":"designcanvas","private":true,"workspaces":["packages/*"]}'); execFileSync('git', ['init', '-q', source]);
   const args = { ...f, skillRoot: source, mode: 'source' }; const helper = join(source, 'packages/cli/dist/bootstrap.mjs');
   const firstResult = await childPrepare(args, false, helper); expect(firstResult.code, firstResult.stderr).toBe(0); const first = JSON.parse(firstResult.stdout);
   const { startServer, getRuntime, stopServer } = await import('../../server/src/runtime.js'); const live = await startServer(first.project);
   const frozenMetadata = await readFile(join(source, 'packages/cli/dist/runtime-identity.json'));
   try {
-    await writeFile(join(source, 'packages/skill/managed/SKILL.md'), 'Changed synthetic source instructions');
-    await writeFile(join(source, 'packages/skill/managed/scripts/workflow.mjs'), 'export const changedSyntheticWorkflow = true;');
+    await writeFile(join(source, 'skills/design/SKILL.md'), 'Changed synthetic source instructions');
+    await writeFile(join(source, 'skills/design/scripts/workflow.mjs'), 'export const changedSyntheticWorkflow = true;');
     const secondResult = await childPrepare(args, false, helper); expect(secondResult.code, secondResult.stderr).toBe(0); const second = JSON.parse(secondResult.stdout);
     expect(second.manifest.bundleDigest).not.toBe(first.manifest.bundleDigest); expect(second.manifest.runtimeDigest).toBe(first.manifest.runtimeDigest);
     expect(await readFile(resolve(second.bin, '../../../../SKILL.md'), 'utf8')).toBe('Changed synthetic source instructions');
@@ -183,7 +183,7 @@ it('refreshes only current source instructions and workflow without rebuilding o
 
 it('refuses linked source template ancestors instead of adopting bytes outside its checkout', async () => {
   const f = await fixture(); const source = join(f.root, 'linked-source'); await mkdir(join(source, 'packages'), { recursive: true }); await cp(f.runtimeRoot, join(source, 'packages/cli'), { recursive: true });
-  const external = join(f.root, 'external-skill'); await cp(join(f.runtimeRoot, 'dist/managed'), join(external, 'managed'), { recursive: true }); await symlink(external, join(source, 'packages/skill'));
+  const external = join(f.root, 'external-skill'); await cp(join(f.runtimeRoot, 'dist/managed'), join(external, 'design'), { recursive: true }); await symlink(external, join(source, 'skills'));
   await writeFile(join(source, 'package.json'), '{"name":"designcanvas","private":true,"workspaces":["packages/*"]}'); execFileSync('git', ['init', '-q', source]);
   const result = await childPrepare({ ...f, skillRoot: source, mode: 'source' }, false, join(source, 'packages/cli/dist/bootstrap.mjs'));
   expect(result.code).toBe(1); expect(result.stderr).toContain('DISTRIBUTION_SYMLINK'); expect(await stat(join(f.projectRoot, '.designcanvas')).catch(() => null)).toBeNull();

@@ -25,7 +25,7 @@ function run(script: string, project: string, root: string, args: string[], inpu
   });
 }
 it.each(['source', 'copied'])('cold starts %s loaded Skill without a project package, link or manual init', async mode => {
-  const f = await fixture(); const script = mode === 'source' ? resolve('packages/skill/managed/scripts/designcanvas.mjs') : join(f.skill, 'scripts/designcanvas.mjs');
+  const f = await fixture(); const script = mode === 'source' ? resolve('skills/design/scripts/designcanvas.mjs') : join(f.skill, 'scripts/designcanvas.mjs');
   const prepared = await run(script, f.project, f.root, ['prepare']);
   expect(prepared.code, prepared.stderr).toBe(0); expect(JSON.parse(prepared.stdout)).toMatchObject({ ok: true, data: { prepared: true, mode: mode === 'source' ? 'source' : 'installed', buildKind: mode === 'source' ? 'development' : JSON.parse(await readFile(join(f.skill, 'bundle.json'), 'utf8')).buildKind, sourceRevision: expect.stringMatching(/^[a-f0-9]{40}$/) } }); expect(prepared.stderr).toBe('');
   const created = await run(script, f.project, f.root, ['--input', '-', 'task', 'create'], '{"schemaVersion":1,"name":"Synthetic entry test"}');
@@ -45,13 +45,13 @@ it('passes a large stdin stream to the real bounded CLI parser', async () => {
 });
 it('refreshes source prose and workflow at the next actual entry call without rebuilding execution', async () => {
   const f = await fixture(); const source = join(f.root, 'source checkout'); await mkdir(join(source, 'packages'), { recursive: true });
-  await cp(join(f.root, 'package'), join(source, 'packages/cli'), { recursive: true }); await cp(join(f.root, 'package/dist/managed'), join(source, 'packages/skill/managed'), { recursive: true });
+  await cp(join(f.root, 'package'), join(source, 'packages/cli'), { recursive: true }); await cp(join(f.root, 'package/dist/managed'), join(source, 'skills/design'), { recursive: true });
   await writeFile(join(source, 'package.json'), '{"name":"designcanvas","private":true,"workspaces":["packages/*"]}');
   const { execFileSync } = await import('node:child_process'); execFileSync('git', ['init', '-q', source]);
-  const script = join(source, 'packages/skill/managed/scripts/designcanvas.mjs');
+  const script = join(source, 'skills/design/scripts/designcanvas.mjs');
   const first = await run(script, f.project, f.root, ['prepare']); expect(first.code, first.stderr).toBe(0);
-  await writeFile(join(source, 'packages/skill/managed/SKILL.md'), 'Synthetic source reload instructions');
-  await writeFile(join(source, 'packages/skill/managed/scripts/workflow.mjs'), 'export const syntheticReload = true;');
+  await writeFile(join(source, 'skills/design/SKILL.md'), 'Synthetic source reload instructions');
+  await writeFile(join(source, 'skills/design/scripts/workflow.mjs'), 'export const syntheticReload = true;');
   const second = await run(script, f.project, f.root, ['prepare']); expect(second.code, second.stderr).toBe(0);
   expect(JSON.parse(second.stdout).data.bundleDigest).not.toBe(JSON.parse(first.stdout).data.bundleDigest); expect(JSON.parse(second.stdout).data.runtimeDigest).toBe(JSON.parse(first.stdout).data.runtimeDigest);
   const copied = await run(join(f.skill, 'scripts/designcanvas.mjs'), f.project, f.root, ['prepare']); expect(copied.code, copied.stderr).toBe(0);
@@ -82,7 +82,7 @@ it.skipIf(!piModule)('discovers exactly one usable design Skill from the reposit
   const { loadSkillsFromDir } = await import(/* @vite-ignore */ piModule!);
   const loaded = loadSkillsFromDir({ dir: resolve('.'), source: 'path' });
   expect(loaded.diagnostics).toEqual([]); expect(loaded.skills).toHaveLength(1);
-  expect(loaded.skills[0]).toMatchObject({ name: 'design', filePath: resolve('packages/skill/managed/SKILL.md') });
+  expect(loaded.skills[0]).toMatchObject({ name: 'design', filePath: resolve('skills/design/SKILL.md') });
 });
 it('packaged compatibility init installs a complete root whose actual entry cold starts another project', async () => {
   const f = await fixture(); const init = await run(join(f.root, 'package/dist/bin.js'), f.project, f.root, ['init']); expect(init.code, init.stderr).toBe(0);
@@ -95,21 +95,21 @@ it('packaged compatibility init installs a complete root whose actual entry cold
 it('reports cache permission failure actionably and leaves the target untouched', async () => {
   const f = await fixture(); const home = join(f.root, 'home'); await mkdir(home); await chmod(home, 0o500);
   try {
-    const result = await run(resolve('packages/skill/managed/scripts/designcanvas.mjs'), f.project, f.root, ['prepare']);
+    const result = await run(resolve('skills/design/scripts/designcanvas.mjs'), f.project, f.root, ['prepare']);
     expect(result.code).toBe(1); expect(JSON.parse(result.stdout).error.message).toContain('permissions'); expect(await readdir(f.project)).toEqual([]);
   } finally { await chmod(home, 0o700); }
 });
 it('reports unsupported Node before importing a runtime or touching a target', async () => {
   const f = await fixture(); const shim = join(f.root, 'synthetic-old-node.mjs'); await writeFile(shim, 'Object.defineProperty(process.versions,"node",{value:"22.11.0"});');
   const { spawnSync } = await import('node:child_process');
-  const result = spawnSync(process.execPath, ['--import', shim, resolve('packages/skill/managed/scripts/designcanvas.mjs'), 'prepare', '--project', f.project, '--json'], { encoding: 'utf8' });
+  const result = spawnSync(process.execPath, ['--import', shim, resolve('skills/design/scripts/designcanvas.mjs'), 'prepare', '--project', f.project, '--json'], { encoding: 'utf8' });
   expect(result.status).toBe(1); expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: 'NODE_VERSION_UNSUPPORTED', message: expect.stringContaining('>=22.12') } }); expect(await readdir(f.project)).toEqual([]);
 });
 it('keeps a complete copied Skill in installed mode even at a source-shaped path', async () => {
-  const f = await fixture(); const lookalike = join(f.root, 'source shaped'); const installed = join(lookalike, 'packages/skill/managed');
-  await mkdir(join(lookalike, 'packages/skill'), { recursive: true }); await cp(f.skill, installed, { recursive: true });
+  const f = await fixture(); const lookalike = join(f.root, 'source shaped'); const installed = join(lookalike, 'skills/design');
+  await mkdir(join(lookalike, 'skills'), { recursive: true }); await cp(f.skill, installed, { recursive: true });
   await writeFile(join(lookalike, 'package.json'), '{"name":"designcanvas","private":true,"workspaces":["packages/*"]}');
-  const result = await run(join(installed, 'scripts/designcanvas.mjs'), f.project, f.root, ['prepare']); expect(result.code, result.stderr).toBe(0);
+  const result = await run(join(installed, 'scripts/designcanvas.mjs'), f.project, f.root, ['prepare']); expect(result.code, result.stderr).toBe(0); expect(JSON.parse(result.stdout).data.mode).toBe('installed');
   await rm(join(installed, 'bundle.json')); await rm(join(f.project, '.designcanvas'), { recursive: true });
   const incomplete = await run(join(installed, 'scripts/designcanvas.mjs'), f.project, f.root, ['prepare']); expect(incomplete.code).toBe(1); expect(await readdir(f.project)).toEqual([]);
 });

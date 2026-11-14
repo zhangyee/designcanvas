@@ -201,11 +201,14 @@ async function recover(parent: string, mover: Mover) {
 }
 
 async function workspaceSource(): Promise<string> {
-  // The bundled CLI's sibling workspace; deliberately unavailable in a normal npm install.
-  for (const candidate of [fileURLToPath(new URL('../../skill/managed', import.meta.url)), fileURLToPath(new URL('../../../skill/managed', import.meta.url))]) {
-    const pkg = join(candidate, '../package.json');
+  // Source and bundled development entries resolve the same canonical Skill.
+  // A normal npm installation does not contain this private workspace metadata.
+  for (const candidate of [fileURLToPath(new URL('../../../skills/design', import.meta.url)), fileURLToPath(new URL('../../../../skills/design', import.meta.url))]) {
+    const workspace = resolve(candidate, '../..');
     try {
-      if (JSON.parse(await safeRead(pkg)).name === '@designcanvas/skill') return await realpath(candidate);
+      const pkg = JSON.parse(await safeRead(join(workspace, 'package.json')));
+      const owner = JSON.parse(await safeRead(join(workspace, 'packages/skill/package.json')));
+      if (pkg.name === 'designcanvas' && pkg.private === true && Array.isArray(pkg.workspaces) && owner.name === '@designcanvas/skill') return await realpath(candidate);
     } catch { /* Try the source-tree location. */ }
   }
   throw new DesignCanvasError('SKILL_WORKSPACE_REQUIRED', 'skill link requires the DesignCanvas development workspace');
@@ -330,7 +333,7 @@ export const skillCommands: Record<string, Command> = {
   'skill link': { async execute(project, input) {
     const { targetProject } = parseInput(CommandInput.extend({ targetProject: z.string().min(1) }), input);
     if (!isAbsolute(targetProject) || targetProject.split(/[\\/]/).includes('..')) throw new DesignCanvasError('INVALID_INPUT', 'targetProject must be an explicit absolute external project without traversal');
-    const source = await workspaceSource(); const workspace = resolve(source, '../../..');
+    const source = await workspaceSource(); const workspace = resolve(source, '../..');
     let target: ProjectContext;
     try { target = openProject(targetProject, { runtimeRoot: project.runtimeRoot }); } catch { throw new DesignCanvasError('INVALID_PROJECT', 'External test project must exist'); }
     const inside = relative(workspace, target.root);

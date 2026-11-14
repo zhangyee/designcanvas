@@ -36,7 +36,7 @@ async function sourceSnapshot(skillRoot: string, staging: string): Promise<strin
   // Execution bytes and their identity never come from current unbuilt source.
   const templates = new Map<string, Buffer>();
   for (const path of templatePaths) {
-    try { templates.set(path, await regularRead(ownRoot, 'packages/skill/managed/' + path)); }
+    try { templates.set(path, await regularRead(ownRoot, 'skills/design/' + path)); }
     catch (error) { if (!requiredTemplates.includes(path) && isFsError(error, 'ENOENT')) continue; throw error; }
   }
   await rm(join(frozen, 'dist/managed'), { recursive: true });
