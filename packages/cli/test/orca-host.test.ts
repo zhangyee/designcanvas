@@ -187,3 +187,61 @@ it('does not retry a token-bearing navigation after Orca reports a navigation er
   await expect(openInOrca({ url: 'http://127.0.0.1:5100/open?t=secret', worktree: f.project, port: 5100, timeoutMs: 100 })).rejects.toMatchObject({ code: 'OPEN_FAILED' });
   expect((await f.calls()).filter(call => call[0] === 'goto' && !call.includes('--help'))).toHaveLength(1);
 });
+
+
+it.each([
+  ['create', 'current'],
+  ['nested-project', 'current'],
+  ['wrong-current', 'path'],
+] as const)('opens, reuses and closes Studio from an empty non-Git folder workspace (%s)', async (mode, selection) => {
+  const f = await setup(mode); vi.stubEnv('FAKE_ORCA_CONTEXT_KIND', 'folder'); vi.stubEnv('FAKE_ORCA_REDEEM', '1');
+  expect(await readdir(f.project)).toEqual([]);
+  await f.cli(['init']);
+  const taskId = (await f.cli(['task', 'create'], { schemaVersion: 1, name: 'From scratch' })).envelope.data.taskId;
+  try {
+    const first = await f.cli(['open'], { schemaVersion: 1, taskId });
+    expect(first.exitCode, first.stdout + first.stderr).toBe(0);
+    expect(first.envelope.data).toEqual({ schemaVersion: 1, taskId, browserPageId: 'page-1', port: expect.any(Number), reused: false });
+    const second = await f.cli(['open'], { schemaVersion: 1, taskId });
+    expect(second.exitCode, second.stdout + second.stderr).toBe(0);
+    expect(second.envelope.data).toEqual({ ...first.envelope.data, reused: true });
+    expect((await f.cli(['status'])).envelope.data).toMatchObject({ running: true, tasks: [{ taskId, browserPageId: 'page-1', port: first.envelope.data.port }] });
+    expect(JSON.parse(await readFile(f.log + '.state', 'utf8')).redemption).toEqual({ status: 303, replayStatus: 401 });
+    const artifacts = [first.stdout, first.stderr, second.stdout, second.stderr, await readFile(f.log, 'utf8'), await readFile(join(f.runtime, f.context.projectHash, 'open-sessions.json'), 'utf8')].join('');
+    expect(artifacts).not.toMatch(/\/open\?t=(?!REDACTED)[^\s"']+/);
+  } finally { expect((await f.cli(['stop'])).exitCode).toBe(0); }
+  const selector = selection === 'path' ? `path:${f.project}` : 'current';
+  const calls = await f.calls();
+  expect(calls).toContainEqual(['tab', 'create', '--url', 'about:blank', '--worktree', selector, '--json']);
+  expect(calls).toContainEqual(['tab', 'close', '--page', 'page-1', '--worktree', selector, '--json']);
+  expect(calls.filter(call => call[0] === 'tab' && call[1] === 'create')).toHaveLength(1);
+  expect(calls.filter(call => call[0] === 'worktree').every(call => call[1] === 'show')).toBe(true);
+  expect(calls.some(call => call[0] === 'repo')).toBe(false);
+  await expect(stat(join(f.project, '.git'))).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(stat(join(f.project, 'package.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect((await f.cli(['status'])).envelope.data).toEqual({ schemaVersion: 1, running: false, port: null, tasks: [] });
+});
+
+it.each(['current-fails', 'list-current-fails'])('falls back to an explicit folder path when current is unusable (%s)', async mode => {
+  const f = await setup(mode); vi.stubEnv('FAKE_ORCA_CONTEXT_KIND', 'folder');
+  expect(await openInOrca({ url: 'http://127.0.0.1:5100/open?t=secret', worktree: f.project, port: 5100 })).toEqual({ browserPageId: 'page-1', reused: false });
+  expect(await f.calls()).toContainEqual(['goto', '--page', 'page-1', '--url', 'http://127.0.0.1:5100/open?t=REDACTED', '--worktree', `path:${f.project}`, '--json']);
+  expect(await readdir(f.project)).toEqual([]);
+});
+
+it.each(['remote', 'unrelated-project'])('rejects a %s folder workspace before passing a real one-time credential to navigation', async mode => {
+  const f = await setup(mode); vi.stubEnv('FAKE_ORCA_CONTEXT_KIND', 'folder'); await f.cli(['init']);
+  const taskId = (await f.cli(['task', 'create'], { schemaVersion: 1, name: 'Local only' })).envelope.data.taskId;
+  const runtime = await startServer(f.context);
+  try {
+    const response = await internalRequest(f.context, '/internal/open', { taskId });
+    const { url } = await response.json() as { url: string }; const token = new URL(url).searchParams.get('t')!;
+    const error = await openInOrca({ url, worktree: f.project, port: runtime.port }).catch(error => error);
+    expect(error).toMatchObject({ code: 'OPEN_FAILED' });
+    expect((await f.calls()).flat()).not.toContain('--url');
+    const artifacts = JSON.stringify(error) + String(error) + await readFile(f.log, 'utf8');
+    expect(artifacts.includes(token) || artifacts.includes(url)).toBe(false);
+    // A rejected host must leave the credential unredeemed.
+    expect((await fetch(url, { redirect: 'manual' })).status).toBe(303);
+  } finally { await stopServer(f.context); }
+});

@@ -219,3 +219,18 @@ it('reports unsupported filesystem bridge platforms honestly without claiming ex
   expect(result.status, result.stdout + result.stderr).toBe(1);
   expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: 'DOCTOR_FAILED', details: { checks: expect.arrayContaining([expect.objectContaining({ id: 'platform', status: 'fail', code: 'UNSUPPORTED_PLATFORM' }), expect.objectContaining({ id: 'orca-export-capability', status: 'skip', code: 'UNSUPPORTED_PLATFORM' })]) } } });
 });
+
+
+it('recognizes a local folder workspace without requiring Git or a Node package', async () => {
+  const f = await fixture(); await f.cli(['init']);
+  vi.stubEnv('FAKE_ORCA_CONTEXT_KIND', 'folder'); vi.stubEnv('FAKE_ORCA_PROJECT', f.project);
+  const result = await f.cli(['doctor']);
+  expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+  expect(result.envelope).toMatchObject({ ok: true, data: { checks: expect.arrayContaining([
+    expect.objectContaining({ id: 'orca-cli', status: 'pass' }),
+    expect.objectContaining({ id: 'orca-runtime', status: 'pass' }),
+    expect.objectContaining({ id: 'orca-export-capability', status: 'pass' }),
+  ]) } });
+  for (const name of ['.git', 'package.json']) await expect(stat(join(f.project, name))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(result.stdout + result.stderr).not.toContain(f.project);
+});

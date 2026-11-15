@@ -47,7 +47,7 @@ export async function diagnose(project: ProjectContext) {
   if (!orcaCli) add('orca-runtime', 'skip', 'ORCA_CLI_UNAVAILABLE', 'Resolve the Orca CLI check first');
   else {
     try { await selectLocalWorktree(project.root); add('orca-runtime', 'pass', 'ORCA_RUNTIME_AVAILABLE', 'No action needed'); }
-    catch { add('orca-runtime', 'fail', 'ORCA_RUNTIME_UNAVAILABLE', 'Start Orca and open this project in a local worktree'); }
+    catch { add('orca-runtime', 'fail', 'ORCA_RUNTIME_UNAVAILABLE', 'Start Orca and open this project in a local workspace (folder or Git)'); }
   }
   if (!platformSupported) add('orca-export-capability', 'skip', 'UNSUPPORTED_PLATFORM', 'Resolve the platform check first');
   else if (!orcaCli) add('orca-export-capability', 'skip', 'ORCA_CLI_UNAVAILABLE', 'Resolve the Orca CLI check first');

@@ -1,6 +1,6 @@
 # DesignCanvas — pre-release macOS Alpha
 
-DesignCanvas is a local-first DOM/CSS design workspace hosted in Orca. `design` is the agent Skill: inspect the application, agree on a structured brief, explicitly confirm that exact revision, then create or revise artboards in Studio inside the Orca per-worktree browser.
+DesignCanvas is a local-first DOM/CSS design workspace hosted in Orca. `design` is the agent Skill: agree on a structured brief in conversation, explicitly confirm that exact revision, then generate and verify artboards before opening Studio in the Orca workspace browser.
 
 The Alpha is not published by this repository's implementation work. Exact-artifact real Orca validation, macOS 14 minimum-version and physical Intel testing remain blocking, unrun human gates. Automated browser tests are not substitutes for those human observations.
 
@@ -9,6 +9,8 @@ The Alpha is not published by this repository's implementation work. Exact-artif
 Current supported target: macOS 14 or later on Apple Silicon or Intel; Node.js ≥22.12. Minimum-version and physical Intel release smoke remain UNRUN. Windows and Linux are unproven and unsupported by the current filesystem/process-identity bridges; the package retains `os: darwin` and `cpu: arm64/x64`. Release jobs use Node 24 and npm ≥11.5.1.
 
 A running local Orca application and CLI are required to open Studio, read live state and export. Orca 1.4.232 is the tested capability baseline; the CLI feature-detects `--page`, viewport `--scale`, and base64 `full-screenshot` output rather than trusting a version string. Missing capabilities return `ORCA_UNSUPPORTED_VERSION`. Set `ORCA_CLI_COMMAND` when the CLI is outside PATH. Codex and Claude remain agent choices; Orca is the browser host. Record Codex observations independently; authenticated Claude `/design` acceptance is a required human release gate.
+
+Blank and non-Git directories are supported. From-scratch design needs no source files, Git repository, or Node package. To open Studio, the target must be within an existing local Orca workspace (folder or Git). Open an unmanaged target directory as an Orca folder workspace first.
 
 Installed tarballs bundle the CLI, Studio, managed skill and PDF composer with zero external runtime, optional or peer npm dependencies. There is no compiled exporter, Xcode/Swift, signing step or downloaded browser dependency. Secure publication and ACL checks use the built-in macOS `/usr/bin/osascript` fixed-API filesystem bridge; core process identity uses its existing system bridge.
 
@@ -55,7 +57,7 @@ designcanvas-cli view --task UUID --json
 designcanvas-cli stop --json
 ```
 
-`open` uses `orca tab create`, `goto`, and `tab show` in a local worktree. It returns task/port/page/reuse metadata, never a one-time URL. Navigation output is discarded so credentials cannot leak. `stop` closes only recorded matching Studio tabs. Every task-scoped call should name `--task <taskId>`; there is no implicit current-task pointer, and `status` lists open sessions.
+`open` uses `orca tab create`, `goto`, and `tab show` in a local Orca workspace (folder or Git). It returns task/port/page/reuse metadata, never a one-time URL. Navigation output is discarded so credentials cannot leak. `stop` closes only recorded matching Studio tabs. Every task-scoped call should name `--task <taskId>`; there is no implicit current-task pointer, and `status` lists open sessions.
 
 Studio comments are plain text, at most 4096 characters, in the private, atomic, locked and independently revisioned `.designcanvas/tasks/<taskId>/comments.json` sidecar. They never enter canonical manifests, snapshots or exports. Bodies appear only on `comments list --json` stdout, never in diagnostics, logs, telemetry or runtime descriptors. Read `view`, comments and current node `context` before applying requested feedback; resolve addressed comments using the current sidecar revision. `context` remains the node-context command.
 

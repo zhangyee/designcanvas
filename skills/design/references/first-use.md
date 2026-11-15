@@ -9,7 +9,9 @@ node "$SKILL_ROOT/scripts/designcanvas.mjs" task create --project "$PROJECT_ROOT
 JSON
 ```
 
-Inspect the returned task ID/revision. Read the brief template, persist `brief set` with the returned ID/current revision, read `brief show`, and display that exact unconfirmed brief in conversation. Wait for the user's explicit confirmation before confirming or generating artboards. Missing key assets still require one explicit network-search, ImageGen, or labeled-placeholder choice. Application edits still require an explicit implementation/application request naming the design task or snapshot.
+Inspect the returned task ID/revision. Read the brief template, persist `brief set` with the returned ID/current revision, and read `brief show`. Display that exact unconfirmed brief and revision as readable Markdown in this conversation. Review and edit it here, then wait for explicit confirmation of that displayed revision. Do not open an empty Studio for brief review or create a separate Markdown file unless requested. Missing key assets still require one explicit network-search, ImageGen, or labeled-placeholder choice.
+
+After confirmation, persist `confirmed: true`, generate the confirmed artboards, and verify saved results with `artboard list`. Only then run `open --task <taskId> --json`. Studio opens automatically without another UI confirmation. If some artboards fail, open the verified saved successes and report the failures. If none saved, complete generation here. On `DESIGN_NOT_READY`, stay in conversation and complete review, confirmation, or generation; do not bypass through a direct/global CLI, browser navigation, or throwaway brief HTML. Existing artboards or canvas text/notes may reopen after brief edits; future-schema tasks may reopen read-only. Application edits still require an explicit implementation/application request naming the design task or snapshot.
 
 Use the same loaded-script prefix for every command in the CLI contract. Run the separate evidence helper as `node "$SKILL_ROOT/scripts/workflow.mjs"` with the actual conversation evidence on stdin. It does not prepare a project or perform CLI writes.
 

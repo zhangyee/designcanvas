@@ -43,6 +43,8 @@ function calibrationPng(width, height, fault = '', rgba = false, filter = 0, qua
 const args = process.argv.slice(2);
 const log = process.env.FAKE_ORCA_LOG;
 const mode = process.env.FAKE_ORCA_MODE ?? 'create';
+const folderWorkspace = process.env.FAKE_ORCA_CONTEXT_KIND === 'folder';
+const workspaceId = folderWorkspace ? 'folder-1' : 'worktree-1';
 // Navigation credentials belong only to the child process memory/pipe.
 const redactUrl = value => { const url = new URL(value); url.pathname = url.pathname.replace(/\/e\/[^/]+\//, '/e/REDACTED/'); if (!url.search && !url.hash && !url.username && !url.password) return url.href; url.username = ''; url.password = ''; url.search = '?t=REDACTED'; url.hash = ''; return url.href; };
 if (log) appendFileSync(log, JSON.stringify(args.map((arg, index) => args[index - 1] === '--url' ? redactUrl(arg) : arg)) + '\n', { mode: 0o600 });
@@ -83,10 +85,10 @@ else if ((mode.startsWith('export') || mode === 'create') && args[0] === 'full-s
 }
 else if (mode === 'current-fails' && flag('--worktree') === 'current') fail('worktree_not_found');
 else if (mode === 'list-current-fails' && args[0] === 'tab' && args[1] === 'list' && flag('--worktree') === 'current') fail('worktree_not_found');
-else if (args[0] === 'worktree') emit({ worktree: { id: 'worktree-1', hostId: mode === 'remote' ? 'ssh:remote' : 'local', identity: { key: 'wt2:local:instance', executionHostId: mode === 'remote' ? 'ssh:remote' : 'local', instanceId: 'instance' }, path: mode === 'nested-project' ? dirname(process.env.FAKE_ORCA_PROJECT) : mode === 'wrong-current' && flag('--worktree') === 'current' ? '/other/project' : (flag('--worktree').startsWith('path:') ? flag('--worktree').slice(5) : (process.env.FAKE_ORCA_PROJECT ?? process.cwd())) } });
+else if (args[0] === 'worktree') emit({ worktree: { id: workspaceId, hostId: mode === 'remote' ? 'ssh:remote' : 'local', ...(folderWorkspace ? {} : { identity: { key: 'wt2:local:instance', executionHostId: mode === 'remote' ? 'ssh:remote' : 'local', instanceId: 'instance' } }), path: mode === 'nested-project' ? dirname(process.env.FAKE_ORCA_PROJECT) : mode === 'unrelated-project' || mode === 'wrong-current' && flag('--worktree') === 'current' ? '/other/project' : (flag('--worktree').startsWith('path:') ? flag('--worktree').slice(5) : (process.env.FAKE_ORCA_PROJECT ?? process.cwd())) } });
 else if (args[0] === 'tab' && args[1] === 'list') emit({ tabs: [
-  { index: 0, browserPageId: 'unrelated-page', title: 'Unrelated', url: 'http://127.0.0.1:1/studio', active: false, worktreeId: 'worktree-1' },
-  ...(tabUrl() || mode === 'reuse' ? [{ index: 1, browserPageId: 'page-1', title: 'DesignCanvas', url: tabUrl() ?? 'http://127.0.0.1:5100/studio', active: true, worktreeId: 'worktree-1' }] : []),
+  { index: 0, browserPageId: 'unrelated-page', title: 'Unrelated', url: 'http://127.0.0.1:1/studio', active: false, worktreeId: workspaceId },
+  ...(tabUrl() || mode === 'reuse' ? [{ index: 1, browserPageId: 'page-1', title: 'DesignCanvas', url: tabUrl() ?? 'http://127.0.0.1:5100/studio', active: true, worktreeId: workspaceId }] : []),
 ] });
 else if (args[0] === 'tab' && args[1] === 'create') {
   if (mode === 'failed') fail('browser_navigation_failed');
@@ -126,6 +128,6 @@ else if (args[0] === 'goto') {
     emit(args[0] === 'goto' ? { url, title: 'DesignCanvas' } : { browserPageId: 'page-1' });
   }
 }
-else if (args[0] === 'tab' && args[1] === 'show') emit({ tab: { browserPageId: flag('--page'), title: 'DesignCanvas', url: process.env.FAKE_ORCA_TAB_URL ?? (flag('--page') === state.exportPageId ? state.exportUrl : tabUrl()), active: true, worktreeId: 'worktree-1' } });
+else if (args[0] === 'tab' && args[1] === 'show') emit({ tab: { browserPageId: flag('--page'), title: 'DesignCanvas', url: process.env.FAKE_ORCA_TAB_URL ?? (flag('--page') === state.exportPageId ? state.exportUrl : tabUrl()), active: true, worktreeId: workspaceId } });
 else if (args[0] === 'tab' && args[1] === 'close') { if (mode === 'close-fails') fail('browser_host_unavailable'); else { if (flag('--page') === state.exportPageId) { delete state.exportPageId; delete state.exportUrl; } else state = {}; writeState(); emit({ closed: true }); } }
 else fail('unknown_command');

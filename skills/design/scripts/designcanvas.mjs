@@ -66,7 +66,7 @@ try {
     process.stdout.write(JSON.stringify({ schemaVersion: 1, ok: true, data: { prepared: true, mode, buildKind: prepared.manifest.buildKind, sourceRevision: prepared.manifest.sourceRevision, releaseVersion: prepared.manifest.releaseVersion, bundleDigest: prepared.manifest.bundleDigest, runtimeDigest: prepared.manifest.runtimeDigest } }) + '\n');
   } else {
     // Inherit all three streams. Large JSON is parsed only by the actual CLI.
-    const child = spawn(process.execPath, [prepared.bin, ...args], { stdio: 'inherit' });
+    const child = spawn(process.execPath, [prepared.bin, ...args], { stdio: 'inherit', env: { ...process.env, DESIGNCANVAS_SKILL_ENTRY: '1' } });
     const forward = signal => { if (!child.killed) child.kill(signal); };
     const interrupt = () => forward('SIGINT'); const terminate = () => forward('SIGTERM');
     process.on('SIGINT', interrupt); process.on('SIGTERM', terminate);

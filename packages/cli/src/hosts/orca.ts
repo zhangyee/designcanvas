@@ -10,10 +10,10 @@ const messages: Record<OrcaErrorCode, string> = {
   ORCA_RUNTIME_UNAVAILABLE: 'Start the Orca application and retry',
   ORCA_UNSUPPORTED_VERSION: 'Update Orca to a version supporting stable browser page selection',
   OPEN_TIMEOUT: 'Studio did not finish opening before the timeout; the tab was kept',
-  OPEN_FAILED: 'Orca could not open Studio in a local project worktree',
+  OPEN_FAILED: 'Orca could not open Studio in a local workspace (folder or Git)',
 };
 export class OrcaHostError extends DesignCanvasError {
-  constructor(code: OrcaErrorCode, reason?: 'remote-worktree') { super(code, reason === 'remote-worktree' ? 'Remote Orca worktrees cannot access the local Studio server' : messages[code]); this.name = 'OrcaHostError'; }
+  constructor(code: OrcaErrorCode, reason?: 'remote-worktree') { super(code, reason === 'remote-worktree' ? 'Remote Orca workspaces cannot access the local Studio server' : messages[code]); this.name = 'OrcaHostError'; }
 }
 export function resolveOrcaCommand(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
   return env.ORCA_CLI_COMMAND || (platform === 'linux' ? 'orca-ide' : 'orca');

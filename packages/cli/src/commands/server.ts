@@ -1,5 +1,5 @@
 import { sweepExportStaging } from '../export/staging-area.js';
-import { DesignCanvasError, readComments } from '@designcanvas/core';
+import { DesignCanvasError, readComments, readTaskView } from '@designcanvas/core';
 import { getRuntime, stopServer } from '../../../server/src/index.js';
 import { ensureServer, internalRequest } from '../server-client.js';
 import { closeOrcaTabs, openInOrca } from '../hosts/orca.js';
@@ -13,6 +13,14 @@ export interface StatusResult { schemaVersion: 1; running: boolean; port: number
 export const serverCommands: Record<string, Command> = {
   open: { async execute(project, input): Promise<OpenResult> {
     const { taskId } = parseInput(TaskInput, input);
+    // The loaded Skill opens saved design content after conversation review.
+    // Future-schema read views may have content this client cannot interpret.
+    if (process.env.DESIGNCANVAS_SKILL_ENTRY === '1') {
+      const task = await readTaskView(project, taskId);
+      if (!task.readOnly && !task.variants.some(variant => variant.artboards.length > 0) && !task.canvasItems?.length) {
+        throw new DesignCanvasError('DESIGN_NOT_READY', 'Review the brief as Markdown in this conversation, obtain explicit confirmation of that exact revision, then generate and verify saved artboards before opening Studio. If already confirmed, complete generation in this conversation.');
+      }
+    }
     await sweepExportStaging();
     const runtime = await ensureServer(project);
     const response = await internalRequest(project, '/internal/open', { taskId }, runtime);

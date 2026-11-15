@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { assembleSkill } from '../src/distribution/skill-bundle.js';
+import { artboard, brief } from './cli-fixture.js';
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 async function fixture() {
@@ -24,6 +26,89 @@ function run(script: string, project: string, root: string, args: string[], inpu
     child.on('close', code => done({ code, stdout, stderr })); child.stdin.end(input);
   });
 }
+function loadedScript(mode: string, skill: string) { return mode === 'source' ? resolve('skills/design/scripts/designcanvas.mjs') : join(skill, 'scripts/designcanvas.mjs'); }
+function fakeOrca(f: { root: string; project: string }): NodeJS.ProcessEnv {
+  return { ORCA_CLI_COMMAND: resolve('packages/cli/test/fixtures/fake-orca.mjs'), FAKE_ORCA_PROJECT: f.project, FAKE_ORCA_LOG: join(f.root, 'orca.jsonl'), FAKE_ORCA_MODE: 'create', FAKE_ORCA_REDEEM: '1' };
+}
+it.each(['source', 'copied'].flatMap(mode => [false, true].map(confirmed => ({ mode, confirmed }))))('keeps an empty $mode Skill task in conversation (confirmed=$confirmed) without starting Studio', async ({ mode, confirmed }) => {
+  const f = await fixture(); const script = loadedScript(mode, f.skill); const env = fakeOrca(f);
+  const call = (args: string[], input?: unknown) => run(script, f.project, f.root, args, input === undefined ? undefined : JSON.stringify(input), env);
+  const created = await call(['task', 'create', '--input', '-'], { schemaVersion: 1, name: 'Synthetic brief review' });
+  expect(created.code, created.stderr).toBe(0); const taskId = JSON.parse(created.stdout).data.taskId;
+  try {
+    const saved = await call(['brief', 'set', '--input', '-'], { schemaVersion: 1, taskId, baseTaskRevision: 0, brief: { ...brief, confirmed } });
+    expect(saved.code, saved.stderr).toBe(0);
+    // Both task transports reach the real CLI parser through the loaded wrapper.
+    const opened = mode === 'source' ? await call(['open', '--task', taskId]) : await call(['--input', '-', 'open'], { schemaVersion: 1, taskId });
+    expect(opened.code, opened.stdout + opened.stderr).toBe(1);
+    expect(JSON.parse(opened.stdout)).toMatchObject({ schemaVersion: 1, ok: false, error: { code: 'DESIGN_NOT_READY', message: expect.stringMatching(/conversation/i) } });
+    expect(JSON.parse(opened.stdout).error.message).toMatch(/brief.*confirm|confirm.*brief/i);
+    expect(JSON.parse(opened.stdout).error.message).toMatch(/generat/i);
+    expect(opened.stdout.trim().split('\n')).toHaveLength(1);
+    expect(opened.stdout + opened.stderr).not.toMatch(/127\.0\.0\.1|https?:\/\/|cli-token|openToken/);
+    expect(await readFile(join(f.root, 'orca.jsonl'), 'utf8').catch(() => null)).toBeNull();
+    const status = await call(['status']);
+    expect(JSON.parse(status.stdout).data).toEqual({ schemaVersion: 1, running: false, port: null, tasks: [] });
+  } finally { await call(['stop']); }
+}, 15_000);
+it.each(['source', 'copied'])('opens saved partial successes through the %s Skill and reopens after an unconfirmed brief edit', async mode => {
+  const f = await fixture(); const script = loadedScript(mode, f.skill); const env = fakeOrca(f);
+  const call = (args: string[], input?: unknown) => run(script, f.project, f.root, args, input === undefined ? undefined : JSON.stringify(input), env);
+  const taskId = JSON.parse((await call(['task', 'create', '--input', '-'], { schemaVersion: 1, name: 'Synthetic generated design' })).stdout).data.taskId;
+  try {
+    expect((await call(['brief', 'set', '--input', '-'], { schemaVersion: 1, taskId, baseTaskRevision: 0, brief: { ...brief, confirmed: true } })).code).toBe(0);
+    const variant = await call(['variant', 'create', '--input', '-'], { schemaVersion: 1, taskId, baseTaskRevision: 1 });
+    expect(variant.code, variant.stderr).toBe(0); const variantId = JSON.parse(variant.stdout).data.id;
+    const generated = await call(['artboard', 'create', '--input', '-'], { schemaVersion: 1, taskId, baseTaskRevision: 2, variantId, artboards: [artboard(), { ...artboard('Invalid board'), width: 0 }] });
+    expect(generated.code).toBe(1); expect(JSON.parse(generated.stdout).error.code).toBe('PARTIAL_FAILURE');
+    const boards = await call(['artboard', 'list', '--task', taskId]); expect(JSON.parse(boards.stdout).data).toHaveLength(1);
+    const opened = await call(['open', '--task', taskId]);
+    expect(opened.code, opened.stdout + opened.stderr).toBe(0);
+    expect(JSON.parse(opened.stdout).data).toMatchObject({ taskId, browserPageId: 'page-1', reused: false });
+    expect((await call(['brief', 'set', '--input', '-'], { schemaVersion: 1, taskId, baseTaskRevision: 3, brief: { ...brief, goal: 'Updated design request' } })).code).toBe(0);
+    const reopened = await call(['--input', '-', 'open'], { schemaVersion: 1, taskId });
+    expect(reopened.code, reopened.stdout + reopened.stderr).toBe(0); expect(JSON.parse(reopened.stdout).data).toMatchObject({ taskId, reused: true });
+    expect(opened.stdout + opened.stderr + reopened.stdout + reopened.stderr).not.toMatch(/127\.0\.0\.1|https?:\/\/|cli-token|openToken/);
+    const browser = JSON.parse(await readFile(join(f.root, 'orca.jsonl.state'), 'utf8'));
+    expect(browser.redemption).toEqual({ status: 303, replayStatus: 401 });
+  } finally { await call(['stop']); }
+}, 15_000);
+it.each(['source', 'copied'].flatMap(mode => ['text', 'note'].map(type => ({ mode, type }))))('opens $type canvas content through the $mode Skill without artboards', async ({ mode, type }) => {
+  const f = await fixture(); const script = loadedScript(mode, f.skill); const env = fakeOrca(f);
+  const call = (args: string[], input?: unknown) => run(script, f.project, f.root, args, input === undefined ? undefined : JSON.stringify(input), env);
+  const taskId = JSON.parse((await call(['task', 'create', '--input', '-'], { schemaVersion: 1, name: 'Synthetic canvas content' })).stdout).data.taskId;
+  try {
+    const saved = await call(['transaction', 'apply', '--input', '-'], { schemaVersion: 1, taskId, baseTaskRevision: 0, operations: [{ type: 'canvas.item.create', item: { id: randomUUID(), type, x: 0, y: 0, width: 240, text: 'Existing design content', style: { fontSize: 16, fontWeight: 'normal', color: '#222222', lineHeight: 1.5 } } }] });
+    expect(saved.code, saved.stderr).toBe(0);
+    const opened = await call(['open', '--task', taskId]); expect(opened.code, opened.stdout + opened.stderr).toBe(0);
+    expect(JSON.parse(opened.stdout).data.taskId).toBe(taskId);
+  } finally { await call(['stop']); }
+}, 15_000);
+it.each(['source', 'copied'])('preserves future-schema read-only reopening through the %s Skill', async mode => {
+  const f = await fixture(); const script = loadedScript(mode, f.skill); const env = fakeOrca(f);
+  const created = await run(script, f.project, f.root, ['task', 'create', '--input', '-'], '{"schemaVersion":1,"name":"Synthetic future task"}', env);
+  expect(created.code, created.stderr).toBe(0); const taskId = JSON.parse(created.stdout).data.taskId;
+  const path = join(f.project, '.designcanvas/tasks', taskId, 'task.json');
+  const futureBytes = JSON.stringify({ ...JSON.parse(await readFile(path, 'utf8')), schemaVersion: 2, futureDesignContent: ['opaque content'] }, null, 3);
+  await writeFile(path, futureBytes);
+  try {
+    const opened = await run(script, f.project, f.root, ['open', '--task', taskId], undefined, env);
+    expect(opened.code, opened.stdout + opened.stderr).toBe(0);
+    const shown = await run(script, f.project, f.root, ['task', 'show', '--task', taskId], undefined, env);
+    expect(JSON.parse(shown.stdout).data).toMatchObject({ schemaVersion: 2, readOnly: true });
+    expect(await readFile(path, 'utf8')).toBe(futureBytes);
+  } finally { await run(script, f.project, f.root, ['stop'], undefined, env); }
+}, 15_000);
+it('leaves direct low-level CLI empty-canvas opening available', async () => {
+  const f = await fixture(); const script = join(f.root, 'package/dist/bin.js'); const env = { ...fakeOrca(f), DESIGNCANVAS_SKILL_ENTRY: undefined };
+  expect((await run(loadedScript('source', f.skill), f.project, f.root, ['prepare'])).code).toBe(0);
+  const created = await run(script, f.project, f.root, ['task', 'create', '--input', '-'], '{"schemaVersion":1,"name":"Synthetic low-level open"}', env);
+  expect(created.code, created.stderr).toBe(0); const taskId = JSON.parse(created.stdout).data.taskId;
+  try {
+    const opened = await run(script, f.project, f.root, ['open', '--task', taskId], undefined, env);
+    expect(opened.code, opened.stdout + opened.stderr).toBe(0); expect(JSON.parse(opened.stdout).data.taskId).toBe(taskId);
+  } finally { await run(script, f.project, f.root, ['stop'], undefined, env); }
+}, 15_000);
 it.each(['source', 'copied'])('cold starts %s loaded Skill without a project package, link or manual init', async mode => {
   const f = await fixture(); const script = mode === 'source' ? resolve('skills/design/scripts/designcanvas.mjs') : join(f.skill, 'scripts/designcanvas.mjs');
   const prepared = await run(script, f.project, f.root, ['prepare']);
@@ -73,9 +158,12 @@ it('reports missing Orca actionably only when opening and never prints a navigat
   const f = await fixture(); const script = join(f.skill, 'scripts/designcanvas.mjs');
   const created = await run(script, f.project, f.root, ['task', 'create', '--input', '-'], '{"schemaVersion":1,"name":"Synthetic missing host"}');
   expect(created.code, created.stderr).toBe(0); const id = JSON.parse(created.stdout).data.taskId;
-  const opened = await run(script, f.project, f.root, ['open', '--task', id]);
-  expect(opened.code).toBe(1); expect(JSON.parse(opened.stdout).error.code).toMatch(/^ORCA_/); expect(opened.stdout + opened.stderr).not.toMatch(/127\.0\.0\.1|https?:\/\/|cli-token|openToken/);
-  await run(script, f.project, f.root, ['stop']);
+  const saved = await run(script, f.project, f.root, ['transaction', 'apply', '--input', '-'], JSON.stringify({ schemaVersion: 1, taskId: id, baseTaskRevision: 0, operations: [{ type: 'canvas.item.create', item: { id: randomUUID(), type: 'note', x: 0, y: 0, width: 240, text: 'Ready content', style: { fontSize: 16, fontWeight: 'normal', color: '#222222', lineHeight: 1.5 } } }] }));
+  expect(saved.code, saved.stderr).toBe(0);
+  try {
+    const opened = await run(script, f.project, f.root, ['open', '--task', id]);
+    expect(opened.code).toBe(1); expect(JSON.parse(opened.stdout).error.code).toMatch(/^ORCA_/); expect(opened.stdout + opened.stderr).not.toMatch(/127\.0\.0\.1|https?:\/\/|cli-token|openToken/);
+  } finally { await run(script, f.project, f.root, ['stop']); }
 });
 const piModule = process.env.DESIGNCANVAS_PI_MODULE;
 it.skipIf(!piModule)('discovers exactly one usable design Skill from the repository root through the real Pi loader', async () => {
