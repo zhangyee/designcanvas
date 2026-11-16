@@ -32,3 +32,14 @@
 [role=treeitem]:focus{outline:none}[role=treeitem]:focus-visible>.hierarchy-row{outline:2px solid #4596ea;outline-offset:-2px}
 
 .property-text{flex-direction:column;align-items:stretch;gap:5px}.property-text small{font-size:10px;line-height:1.4;color:var(--shell-muted)}
+
+/* Export is an explicit action after choosing a destination. */
+.studio-shell .export-panel .export-destination{margin:14px 0;font-size:11px;color:var(--shell-label)}
+.studio-shell .export-panel .export-choose{display:block;width:100%;margin-top:7px;padding:7px;border:1px solid var(--shell-border);background:var(--shell-control);color:var(--shell-ink)}
+.studio-shell .export-panel .export-choose:hover:enabled{background:var(--shell-hover)}
+.studio-shell .export-panel [aria-label="Export destination"]{margin:7px 0;overflow-wrap:anywhere;user-select:text}
+.studio-shell .export-panel .export-primary{display:block;width:100%;min-height:36px;margin-top:14px;padding:9px 12px;border:1px solid var(--shell-ink);background:var(--shell-ink);color:var(--shell-surface);font-weight:650}
+.studio-shell .export-panel .export-primary:hover:enabled{background:color-mix(in srgb,var(--shell-ink) 85%,var(--shell-surface));border-color:var(--shell-ink)}
+.studio-shell .export-panel .export-primary:focus-visible{outline:2px solid #4596ea;outline-offset:3px}
+.studio-shell .export-panel .export-primary:disabled{opacity:1;background:var(--shell-selected);border-color:var(--shell-border);color:var(--shell-muted);cursor:default}
+.studio-shell .export-panel .export-recovery button{border:1px solid var(--shell-border)}

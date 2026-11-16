@@ -76,3 +76,15 @@ export const test = base.extend<{ design: { project: core.ProjectContext; taskId
     finally { try { await page.close(); await stopServer(project); await rm(root, { recursive: true, force: true }); } finally { restoreEnv(); } }
   },
 });
+
+/** Native UI is replaced only at the chooser endpoint; the real client still authenticates its task-scoped POST. */
+export async function chooseExportFolder(page: Page, directory: string | null) {
+  await page.route('**/tasks/*/export-directory', async route => {
+    const request = route.request(); const url = new URL(request.url());
+    expect(request.method()).toBe('POST'); expect(request.headers()['x-csrf-token']).toBeTruthy();
+    expect(request.headers().origin).toBe(url.origin); expect(request.headers().cookie).toContain('dc-session-'); expect(request.postData()).toBeNull();
+    await route.fulfill({ json: { directory } });
+  }, { times: 1 });
+  await page.getByRole('button', { name: 'Choose folder', exact: true }).click();
+  if (directory !== null) await expect(page.getByLabel('Export destination', { exact: true })).toHaveText(directory);
+}

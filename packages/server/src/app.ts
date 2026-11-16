@@ -17,7 +17,8 @@ import { studioAssets } from '../../cli/src/packaged-assets.js';
 import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createViewState } from './view-state.js';
-export interface AppOptions { token: string; origin: () => string; stop: () => void; activity: () => void; busy: (delta: number) => void; log: (event: { command: string; durationMs: number; code: string; revision?: number }) => Promise<void>; healthIdentity?: () => Record<string, unknown>; browserTokenMs?: number; sessionMs?: number }
+import { chooseExportDirectory } from '../../cli/src/export/directory-chooser.js';
+export interface AppOptions { chooseExportDirectory?: typeof chooseExportDirectory; token: string; origin: () => string; stop: () => void; activity: () => void; busy: (delta: number) => void; log: (event: { command: string; durationMs: number; code: string; revision?: number }) => Promise<void>; healthIdentity?: () => Record<string, unknown>; browserTokenMs?: number; sessionMs?: number }
 export function createApp(project: ProjectContext, options: AppOptions) {
   const auth = new Auth(options.browserTokenMs, options.sessionMs, `dc-session-${project.projectHash}`); const events = new Events(project);
   const context = { viewState: createViewState() };
@@ -85,6 +86,13 @@ export function createApp(project: ProjectContext, options: AppOptions) {
       return c.json(successEnvelope(await executeCommand(project, body, path === '/commands' ? c.get('session').taskId : undefined, context)));
     } catch (error) { const envelope = toEnvelope(error); code = envelope.error.code; return c.json(envelope, code === 'FORBIDDEN' ? 403 : 400); }
     finally { await disposePreparedAssets(body); await options.log({ command, durationMs: Date.now() - start, code }); }
+  });
+  app.post('/tasks/:taskId/export-directory', async c => {
+    const taskId = c.req.param('taskId');
+    if (taskId !== c.get('session').taskId) throw new DesignCanvasError('FORBIDDEN', 'Folder selection is outside this browser task');
+    const task = await readTaskView(project, taskId);
+    if (task.readOnly) throw new DesignCanvasError('SCHEMA_TOO_NEW', 'Upgrade DesignCanvas before exporting this newer task');
+    return c.json(await (options.chooseExportDirectory ?? chooseExportDirectory)(c.req.raw.signal));
   });
   app.get('/tasks/:taskId/manifest', async c => {
     if (c.req.param('taskId') !== c.get('session').taskId) return c.json({ error: 'Forbidden' }, 403);

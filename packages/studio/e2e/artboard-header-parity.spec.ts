@@ -1,4 +1,4 @@
-import { test, expect, core, ids } from './fixture.js';
+import { chooseExportFolder, test, expect, core, ids } from './fixture.js';
 import { board } from '../test/editing-fixture.js';
 
 const revision = async (design: { project: core.ProjectContext; taskId: string }) => (await core.readTask(design.project, design.taskId)).taskRevision;
@@ -44,12 +44,12 @@ for (const interactive of [false, true]) test(`direct passive ${interactive ? 'i
   const action = page.getByRole('button', { name: 'Export Second', exact: true }); await expect(action).toBeVisible(); await action.focus(); await page.keyboard.press('Enter');
   const dialog = page.getByRole('dialog', { name: 'Export design' }); await expect(dialog).toBeVisible();
   await expect(page.locator('.canvas-artboard:has(.gjs-editor)')).toHaveAttribute('data-dc-artboard', second); await expect(page.locator('.gjs-editor')).toHaveCount(1);
-  await expect(dialog.getByLabel('Export scope', { exact: true })).toHaveValue('current'); await dialog.getByLabel('Export destination', { exact: true }).fill('/tmp/header-parity-export'); await dialog.getByRole('button', { name: 'Export artboards', exact: true }).click();
+  await expect(dialog.getByLabel('Export scope', { exact: true })).toHaveValue('current'); await chooseExportFolder(page, '/tmp/header-parity-export'); await dialog.getByRole('button', { name: 'Export PNG', exact: true }).click();
   await expect.poll(() => requests.length).toBe(1); expect(requests[0]!.artboardIds).toEqual([second]);
   await dialog.getByLabel('Export scope', { exact: true }).selectOption('all'); await page.keyboard.press('Escape'); await expect(action).toBeFocused();
   const activeAction = page.getByRole('button', { name: 'Export Second', exact: true }); await activeAction.focus(); await page.keyboard.press('Enter');
   await expect(dialog.getByLabel('Export scope', { exact: true })).toHaveValue('current');
-  await dialog.getByRole('button', { name: 'Export artboards', exact: true }).click(); await expect.poll(() => requests.length).toBe(2); expect(requests[1]!.artboardIds).toEqual([second]);
+  await dialog.getByRole('button', { name: 'Export PNG', exact: true }).click(); await expect.poll(() => requests.length).toBe(2); expect(requests[1]!.artboardIds).toEqual([second]);
   await page.keyboard.press('Escape'); await expect(activeAction).toBeFocused(); expect(await revision(design)).toBe(interactive ? 2 : 1);
 });
 

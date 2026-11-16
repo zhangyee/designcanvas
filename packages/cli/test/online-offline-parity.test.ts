@@ -16,6 +16,9 @@ function normalize(value: unknown): unknown {
 it('preserves exact results and errors for every command family across transports', async () => {
   const s = await service();
   for (const [command, input] of [
+    ['variant rename', { schemaVersion: 1, taskId: s.taskId, variantId: s.variantId, baseTaskRevision: 0, name: 'Stale' }],
+    ['variant rename', { schemaVersion: 1, taskId: s.taskId, variantId: s.variantId, baseTaskRevision: 1, name: ' \t' }],
+    ['variant rename', { schemaVersion: 1, taskId: s.taskId, variantId: randomUUID(), baseTaskRevision: 1, name: 'Missing' }],
     ['task show', { schemaVersion: 1, taskId: s.taskId }], ['brief show', { schemaVersion: 1, taskId: s.taskId }], ['variant list', { schemaVersion: 1, taskId: s.taskId }], ['artboard list', { schemaVersion: 1, taskId: s.taskId }], ['context', { schemaVersion: 1, taskId: s.taskId, artboardId: s.artboard.id }], ['snapshot list', { schemaVersion: 1, taskId: s.taskId }],
     ['task rename', { schemaVersion: 1, taskId: s.taskId, baseTaskRevision: 0, name: 'Stale' }], ['brief set', { schemaVersion: 1, taskId: s.taskId, baseTaskRevision: 0, brief }], ['variant create', { schemaVersion: 1, taskId: s.taskId, baseTaskRevision: 0 }], ['artboard replace', { schemaVersion: 1 }], ['context', { schemaVersion: 1, taskId: s.taskId, artboardId: s.artboard.id, taskRevision: 0 }], ['transaction apply', s.patch(0, 'color', 'red')], ['snapshot create', { schemaVersion: 1, taskId: s.taskId, baseTaskRevision: 0, name: 'Stale' }], ['unknown', {}],
   ] as const) {
@@ -29,6 +32,7 @@ it('produces matching successful writes and manifests from identical canonical s
   const s = await service(); const task = { schemaVersion: 1, taskId: s.taskId }; const backup = join(s.root, 'parity-backup');
   let revision = 1;
   const commands: [string, Record<string, unknown>][] = [
+    ['variant rename', { ...task, variantId: s.variantId, name: '极简 · Minimal' }],
     ['task rename', { ...task, name: 'Renamed' }],
     ['brief set', { ...task, brief: { ...brief, confirmed: true } }],
     ['variant create', { ...task, variantId: randomUUID(), name: 'Alternative' }],

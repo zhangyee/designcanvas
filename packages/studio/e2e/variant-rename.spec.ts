@@ -1,0 +1,66 @@
+import { test, expect, core, taskAction } from './fixture.js';
+import { board } from '../test/editing-fixture.js';
+const read = (design: { project: core.ProjectContext; taskId: string }) => core.readTask(design.project, design.taskId);
+test('single-variant subtitle saves Unicode, supports undo/redo and survives reload without changing boards', async ({ page, design }) => {
+  await design.open({ properties: false }); const before = await read(design); const label = page.getByRole('textbox', { name: 'Variant name', exact: true });
+  const editor = page.locator('.gjs-frame'); await editor.evaluate(element => element.setAttribute('data-rename-identity', 'retained'));
+  await label.fill('  中文 · English  '); await label.press('Enter');
+  await expect.poll(async () => (await read(design)).variants[0]!.name).toBe('中文 · English');
+  await expect(label).toHaveText('中文 · English'); await expect(editor).toHaveAttribute('data-rename-identity', 'retained');
+  expect((await read(design)).variants[0]!.artboards).toEqual(before.variants[0]!.artboards);
+  await (await taskAction(page, 'Undo')).click(); await expect(label).toHaveText(before.variants[0]!.name);
+  await (await taskAction(page, 'Redo')).click(); await expect(label).toHaveText('中文 · English');
+  await (await taskAction(page, 'Versions')).click(); await expect(page.getByRole('region', { name: 'Variants', exact: true })).toContainText('中文 · English'); await page.getByRole('button', { name: 'Close versions' }).click();
+  await page.getByRole('button', { name: 'Focus Page', exact: true }).click();
+  const focus = page.getByRole('dialog', { name: 'Artboard focus preview', exact: true }); await expect(focus.locator('.dc-focus-subtitle')).toHaveText('中文 · English');
+  const current = await read(design);
+  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: current.taskRevision, operations: [{ type: 'variant.rename', variantId: current.variants[0]!.id, name: 'External · 更新' }] });
+  await expect(focus.locator('.dc-focus-subtitle')).toHaveText('External · 更新');
+  await page.keyboard.press('Escape'); await expect(label).toHaveText('External · 更新');
+  await page.reload(); await expect(label).toHaveText('External · 更新');
+  expect((await read(design)).variants[0]!.artboards).toEqual(before.variants[0]!.artboards);
+});
+test('variant editing cancels with Escape, reports blank names and lets IME finish before Enter saves', async ({ page, design }) => {
+  await design.open({ properties: false }); const before = await read(design); const label = page.getByRole('textbox', { name: 'Variant name', exact: true });
+  await label.fill('Cancelled'); await label.press('Escape'); await expect(label).toHaveText(before.variants[0]!.name);
+  await label.fill('  '); await label.press('Enter'); await expect(page.getByRole('alert')).toContainText('Variant name must not be empty');
+  expect((await read(design)).taskRevision).toBe(1);
+  await label.fill('中文 · IME');
+  await label.dispatchEvent('compositionstart', { data: '中文' });
+  await label.dispatchEvent('keydown', { key: 'Enter', code: 'Enter', isComposing: true });
+  await expect(label).toBeFocused(); expect((await read(design)).taskRevision).toBe(1);
+  await label.dispatchEvent('compositionend', { data: '中文' }); await label.press('Enter');
+  await expect.poll(async () => (await read(design)).variants[0]!.name).toBe('中文 · IME');
+});
+test('a draft begun before an external rename cannot overwrite the refreshed canonical variant name', async ({ page, design }) => {
+  await design.open({ properties: false }); const current = await read(design); const label = page.getByRole('textbox', { name: 'Variant name', exact: true });
+  let submissions = 0;
+  page.on('request', request => { if (request.url().endsWith('/commands') && request.postDataJSON()?.command === 'transaction apply') submissions++; });
+  await label.fill('Stale draft');
+  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: current.taskRevision, operations: [{ type: 'variant.rename', variantId: current.variants[0]!.id, name: 'External canonical' }, { type: 'task.rename', name: 'Refresh completed' }] });
+  await expect(page.getByRole('textbox', { name: 'Task title', exact: true })).toHaveText('Refresh completed');
+  await expect(label).toHaveAttribute('contenteditable', 'true'); await label.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('canonical design changed'); await expect(label).toHaveText('External canonical');
+  expect(submissions).toBe(0); expect((await read(design)).taskRevision).toBe(2); expect((await read(design)).variants[0]!.name).toBe('External canonical');
+});
+test('multi-variant section titles edit the matching variant and refresh the focus section menu', async ({ page, design }) => {
+  const initial = await read(design); const secondId = crypto.randomUUID();
+  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: initial.taskRevision, operations: [{ type: 'variant.create', variantId: secondId, name: 'Second variant', artboards: [{ ...board(), name: 'Other section' }] }] });
+  await design.open({ properties: false, view: 'initial' });
+  const section = page.locator(`[data-dc-section="${secondId}"]`); const label = section.getByRole('textbox', { name: 'Variant name', exact: true });
+  await expect(label).toHaveClass(/dc-title/); await label.fill('第二 · Alternate'); await label.press('Enter');
+  await expect.poll(async () => (await read(design)).variants[1]!.name).toBe('第二 · Alternate');
+  expect((await read(design)).variants[0]!.name).toBe(initial.variants[0]!.name);
+  await page.getByRole('button', { name: 'Focus Page', exact: true }).click(); await page.getByRole('button', { name: 'Focus section' }).click();
+  await expect(page.getByRole('menuitem', { name: '第二 · Alternate', exact: true })).toBeVisible();
+});
+test('composing Escape keeps the Properties dock and variant draft open without a canonical write', async ({ page, design }) => {
+  await design.open(); const before = await read(design); const label = page.getByRole('textbox', { name: 'Variant name', exact: true });
+  const dock = page.getByRole('complementary', { name: 'Design properties', exact: true });
+  await expect(dock).toBeVisible(); await label.fill('输入中 · Draft'); await label.dispatchEvent('compositionstart', { data: '输入中' });
+  const nativeAllowed = await label.evaluate(element => element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', isComposing: true, bubbles: true, cancelable: true })));
+  expect(nativeAllowed).toBe(true); await expect(dock).toBeVisible(); await expect(label).toBeFocused(); await expect(label).toHaveText('输入中 · Draft');
+  expect((await read(design)).taskRevision).toBe(before.taskRevision); expect((await read(design)).variants[0]!.name).toBe(before.variants[0]!.name);
+  await label.dispatchEvent('compositionend', { data: '输入中' }); await label.press('Escape');
+  await expect(dock).toBeVisible(); await expect(label).toHaveText(before.variants[0]!.name); expect((await read(design)).taskRevision).toBe(before.taskRevision);
+});

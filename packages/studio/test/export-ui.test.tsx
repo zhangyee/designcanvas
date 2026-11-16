@@ -9,6 +9,7 @@ it('exposes export controls and a truthful unsupported native response through t
   const manifest = { schemaVersion: 1, taskId: '10000000-0000-4000-8000-000000000001', taskRevision: 1, name: 'Design', briefObject: 'a'.repeat(64), nextVariantNumber: 2, snapshots: [], updatedAt: '2026-10-10T00:00:00.000Z', variants: [{ id: '10000000-0000-4000-8000-000000000002', number: 1, name: 'First', artboards: [{ id: goldenArtboard.id, name: goldenArtboard.name, semanticSlot: goldenArtboard.semanticSlot, object: 'b'.repeat(64) }] }] };
   const client = createStudioClient(async (url, init) => {
     if (url === '/session') return new Response(JSON.stringify({ taskId: manifest.taskId, csrf: 'secret' }));
+    if (String(url).endsWith('/export-directory')) return new Response(JSON.stringify({ directory: '/private/tmp/export-ui' }));
     if (String(url).endsWith('/manifest')) return new Response(JSON.stringify(manifest));
     const body = JSON.parse(String(init?.body)) as { command: string };
     if (body.command === 'comments list') return new Response(JSON.stringify({ ok: true, data: { revision: 0, comments: [], staleIds: [] } }));
@@ -21,10 +22,9 @@ it('exposes export controls and a truthful unsupported native response through t
     await act(async () => root.render(<App client={client} />));
     await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Task menu"]')!.click());
     await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Export"]')!.click());
-    const button = [...container.querySelectorAll('button')].find(item => item.textContent === 'Export artboards');
+    const button = [...container.querySelectorAll('button')].find(item => item.textContent === 'Export PNG');
     expect(button).toBeDefined();
-    const destination = container.querySelector<HTMLInputElement>('[aria-label="Export destination"]')!;
-    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(destination, '/private/tmp/export-ui'); destination.dispatchEvent(new Event('input', { bubbles: true })); });
+    await act(async () => [...container.querySelectorAll('button')].find(item => item.textContent === 'Choose folder')!.click());
     await act(async () => button!.click());
     expect(container.textContent).toContain('UNSUPPORTED_PLATFORM'); expect(container.textContent).toContain('Native export requires macOS 14');
     expect(container.textContent).not.toContain('1 of 1 artboards exported');

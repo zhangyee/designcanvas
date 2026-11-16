@@ -1,4 +1,4 @@
-import { test, expect, core, ids, taskAction, viewOptions, zoomControl } from './fixture.js';
+import { chooseExportFolder, test, expect, core, ids, taskAction, viewOptions, zoomControl } from './fixture.js';
 import { board } from '../test/editing-fixture.js';
 import { rootComponent } from '../src/editor/commands.js';
 import type { Locator } from '@playwright/test';
@@ -18,15 +18,15 @@ for (const outcome of ['partial', 'success']) test(`export retains its pending l
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, data: { taskRevision: 1, results: boards.map((item, index) => ({ artboardId: item.id, ok: index === 1 || outcome === 'success', destination: `/tmp/export/${item.id}.png`, ...(index || outcome === 'success' ? {} : { error: { code: 'DESTINATION_EXISTS', message: 'Existing file retained' } }) })) } }) });
   });
   const open = async () => { await (await taskAction(page, 'Export')).click(); };
-  await open(); await page.getByLabel('Export scope', { exact: true }).selectOption('all'); await page.getByLabel('Export destination', { exact: true }).fill('/tmp/export');
-  await page.getByRole('button', { name: 'Export artboards', exact: true }).click(); await expect.poll(() => requests).toBe(1);
+  await open(); await page.getByLabel('Export scope', { exact: true }).selectOption('all'); await chooseExportFolder(page, '/tmp/export');
+  await page.getByRole('button', { name: 'Export PNG', exact: true }).click(); await expect.poll(() => requests).toBe(1);
   await page.keyboard.press('Escape'); await open();
   await expect(page.getByRole('status', { name: 'Export progress' })).toContainText('in progress');
-  await expect(page.getByRole('button', { name: 'Export artboards', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Exporting PNG…', exact: true })).toBeDisabled();
   await page.getByRole('button', { name: 'Task menu', exact: true }).click(); await page.getByRole('button', { name: 'Versions', exact: true }).click(); await open();
-  await expect(page.getByRole('button', { name: 'Export artboards', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Exporting PNG…', exact: true })).toBeDisabled();
   await page.getByRole('button', { name: 'Close export', exact: true }).click(); await open();
-  await expect(page.getByRole('button', { name: 'Export artboards', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Exporting PNG…', exact: true })).toBeDisabled();
   await page.mouse.click(400, 100); finish(); await open();
   await expect(page.getByRole('status', { name: 'Export progress' })).toContainText(outcome === 'partial' ? '1 of 2' : '2 of 2');
   if (outcome === 'partial') await expect(page.getByText(/DESTINATION_EXISTS: Existing file retained/)).toBeVisible();

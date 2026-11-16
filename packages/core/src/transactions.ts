@@ -46,6 +46,7 @@ const pathOf = (operation: Operation): string => {
   if (operation.type === 'canvas.item.create') return `canvasItems/${operation.item.id}`;
   if (operation.type === 'canvas.item.delete') return `canvasItems/${operation.itemId}`;
   if (operation.type === 'canvas.item.patch') return ['canvasItems', operation.itemId, ...operation.path].map(escapePath).join('/');
+  if (operation.type === 'variant.rename') return `variants/${operation.variantId}/name`;
   // A restore replaces all design state, including canvas items. Empty root intersects every path.
   if (operation.type === 'snapshot.restore') return '';
   return operation.type;
@@ -279,6 +280,13 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
           await assertNoInboundLinks(new Set(variant.artboards.map(board => board.id)));
           for (const ref of variant.artboards) { documents.delete(ref.id); changed.add(ref.id); structural.add(ref.id); }
           next.variants = next.variants.filter(candidate => candidate.id !== variant.id);
+          break;
+        }
+        case 'variant.rename': {
+          if (!operation.name.trim()) throw new DesignCanvasError('INVALID_VARIANT_NAME', 'Variant name must not be empty');
+          const variant = next.variants.find(candidate => candidate.id === operation.variantId);
+          if (!variant) throw new DesignCanvasError('VARIANT_NOT_FOUND', 'Variant does not exist');
+          variant.name = operation.name;
           break;
         }
         case 'artboard.create': add(operation.variantId, operation.artboard); break;

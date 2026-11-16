@@ -6,6 +6,10 @@ import { Name, RevisionInput, TaskInput } from './schema.js';
 import type { Command } from './index.js';
 
 export const variantCommands: Record<string, Command> = {
+  'variant rename': { async execute(project, input) {
+    const { taskId, baseTaskRevision, variantId, name } = parseInput(RevisionInput.extend({ variantId: UuidSchema, name: Name }), input);
+    return applyTransaction(project, { schemaVersion: 1, taskId, baseTaskRevision, operations: [{ type: 'variant.rename', variantId, name }] });
+  } },
   'variant delete': { async execute(project, input) {
     const { taskId, baseTaskRevision, variantId } = parseInput(RevisionInput.extend({ variantId: UuidSchema }), input);
     return applyTransaction(project, { schemaVersion: 1, taskId, baseTaskRevision, operations: [{ type: 'variant.delete', variantId }] });

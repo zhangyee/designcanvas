@@ -7,7 +7,7 @@ import type { StudioStore, StudioState } from '../state/studio-store.js';
 import { ArtboardEditor } from '../editor/ArtboardEditor.js';
 import { VirtualArtboard } from './VirtualArtboard.js';
 import { ArtboardFrame } from './ArtboardFrame.js';
-import { TaskName } from './InlineLabel.js';
+import { TaskName, VariantName } from './InlineLabel.js';
 import { BriefNotes } from './BriefNotes.js';
 import { CanvasToolbar } from './CanvasToolbar.js';
 import { useArtboardDrag } from './useArtboardDrag.js';
@@ -111,7 +111,7 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
       <div ref={world} className="canvas-world">
         <div aria-hidden="true" className="dc-world-grid" style={{ backgroundImage: `url("data:image/svg+xml,${encodeURIComponent(`<svg width='120' height='120' xmlns='http://www.w3.org/2000/svg'><path d='M120 0H0v120' fill='none' stroke='${theme === 'dark' ? 'rgba(255,255,255,.06)' : 'rgba(0,0,0,.06)'}' stroke-width='1'/></svg>`)}")` }} />
         {sections.map(section => <div key={section.id} data-dc-section={section.id} className="dc-sectionhead" style={{ left: section.x, top: section.y }}>
-          {sections.length === 1 ? <><TaskName name={state.manifest!.name} store={store} pending={state.pending || state.manifest!.readOnly === true} className="dc-title" /><div className="dc-subtitle">{section.subtitle}</div></> : <><div className="dc-title">{section.title}</div><TaskName name={state.manifest!.name} store={store} pending={state.pending || state.manifest!.readOnly === true} className="dc-subtitle" /></>}
+          {sections.length === 1 ? <><TaskName name={state.manifest!.name} store={store} pending={state.pending || state.manifest!.readOnly === true} className="dc-title" /><VariantName name={section.subtitle} variantId={section.id} store={store} pending={state.pending || state.manifest!.readOnly === true} className="dc-subtitle" /></> : <><VariantName name={section.title} variantId={section.id} store={store} pending={state.pending || state.manifest!.readOnly === true} className="dc-title" /><TaskName name={state.manifest!.name} store={store} pending={state.pending || state.manifest!.readOnly === true} className="dc-subtitle" /></>}
         </div>)}
         {layouts.map(layout => {
           const document = state.artboards[layout.id]; const board = state.manifest!.variants.flatMap(variant => variant.artboards).find(board => board.id === layout.id)!;
