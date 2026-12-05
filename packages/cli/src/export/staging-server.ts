@@ -3,6 +3,7 @@ import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join, resolve, sep } from 'node:path';
+import { Readable } from 'node:stream';
 import { parse, serialize } from 'parse5';
 import type { DefaultTreeAdapterMap } from 'parse5';
 import { generate, parse as parseCss, walk } from 'css-tree';
@@ -32,6 +33,18 @@ function rewriteAssets(html: string, prefix: string): string {
     if ('childNodes' in node) node.childNodes.forEach(visit);
   };
   visit(tree); return serialize(tree);
+}
+// Each response owns its iterator and position. Destroying it must never close
+// the staging server's validated FileHandle or advance another request's reads.
+async function* assetChunks(file: FileHandle, size: number): AsyncGenerator<Buffer> {
+  let position = 0;
+  while (position < size) {
+    const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, size - position));
+    const { bytesRead } = await file.read(chunk, 0, chunk.length, position);
+    if (!bytesRead) throw new Error('Staged asset ended before its validated length');
+    position += bytesRead;
+    yield chunk.subarray(0, bytesRead);
+  }
 }
 /** Capture a fixed file allowlist. Requests never resolve client paths on disk. */
 export async function startStagingServer(input: { root: string; token: string }): Promise<{ prefix: string; close(): Promise<void> }> {
@@ -76,7 +89,7 @@ export async function startStagingServer(input: { root: string; token: string })
       response.writeHead(200, { 'Content-Type': item.type, 'Content-Length': item.size });
       if (request.method === 'HEAD') { response.end(); return; }
       if (item.body) response.end(item.body);
-      else { const stream = item.file!.createReadStream({ start: 0, autoClose: false }); stream.on('error', () => response.destroy()); response.on('close', () => stream.destroy()); stream.pipe(response); }
+      else { const stream = Readable.from(assetChunks(item.file!, item.size), { objectMode: false, highWaterMark: 64 * 1024 }); stream.on('error', () => response.destroy()); response.on('close', () => stream.destroy()); stream.pipe(response); }
     });
     await new Promise<void>((done, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', done); });
     const address = server.address(); if (!address || typeof address === 'string') throw unsafe();

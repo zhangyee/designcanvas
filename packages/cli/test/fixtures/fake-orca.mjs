@@ -60,7 +60,18 @@ else if (args.includes('--help')) { process.stdout.write(mode === 'unsupported' 
 else if (mode === 'dead') fail('browser_host_unavailable');
 else if (mode === 'malformed') process.stdout.write('http://127.0.0.1:5100/open?t=SECRET_FROM_ERROR');
 else if (mode === 'hang') await new Promise(() => setInterval(() => {}, 1000));
-else if (args[0] === 'goto' && (mode.startsWith('export') || new URL(flag('--url')).pathname.startsWith('/e/'))) { state.exportUrl = redactUrl(flag('--url')); writeState(); emit({ url: flag('--url') }); }
+else if (args[0] === 'goto' && (mode.startsWith('export') || new URL(flag('--url')).pathname.startsWith('/e/'))) {
+  if (mode === 'export-fetch-assets' && !new URL(flag('--url')).pathname.includes('/_capture/')) {
+    const response = await fetch(flag('--url')); if (!response.ok) throw Error('Synthetic staging navigation failed');
+    const html = await response.text();
+    const assets = [...new Set([...html.matchAll(/(?:src|href)=["']([^"']*\/assets\/[a-f0-9]{64})["']/g)].map(match => match[1]))];
+    for (const asset of assets) {
+      const result = await fetch(new URL(asset, flag('--url'))); if (!result.ok) throw Error('Synthetic staged asset failed');
+      await result.arrayBuffer(); if (log) appendFileSync(log + '.assets', 'asset fetched\n');
+    }
+  }
+  state.exportUrl = redactUrl(flag('--url')); writeState(); emit({ url: flag('--url') });
+}
 else if ((mode.startsWith('export') || mode === 'create') && args[0] === 'viewport') { state.width = Number(flag('--width')); state.height = Number(flag('--height')); state.scale = Number(flag('--scale')); writeState(); emit({ width: state.width, height: state.height, deviceScaleFactor: state.scale, mobile: false }); }
 else if ((mode.startsWith('export') || mode === 'create') && args[0] === 'wait') {
   const ready = !args.includes('--fn') || runInNewContext(flag('--fn'), { document: { readyState: 'complete', images: [{ complete: true, naturalWidth: mode === 'export-images-pending' ? 0 : 400 }], fonts: { status: mode === 'export-fonts-pending' ? 'loading' : 'loaded' } } });
