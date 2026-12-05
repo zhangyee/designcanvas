@@ -14,14 +14,14 @@ import { openPublisher } from './secure-publisher.js';
 export interface ExportReport {
   schemaVersion: 1; taskId: string; taskRevision: number; format: 'png' | 'pdf'; scale: 1 | 2 | 3;
   conflicts?: string[]; cleanupError?: { code: string; message: string }; affectedDestinations?: string[];
-  results: ItemResult[]; manifest?: string; rolledBack: boolean; manifestError?: { code: string; message: string };
+  results: ItemResult[]; manifest?: string; pageCount?: number; pdfLayout?: 'pages' | 'canvas'; rolledBack: boolean; manifestError?: { code: string; message: string };
 }
 function captureFailure(error: unknown) { return error instanceof DesignCanvasError ? { code: error.code, message: error.message } : { code: 'EXPORT_FAILED', message: 'Artboard export failed' }; }
 function integrity(error: unknown): error is DesignCanvasError { return error instanceof DesignCanvasError && !!error.details && typeof error.details === 'object' && !Array.isArray(error.details) && error.details.aborted === true; }
 export function exportPng(project: ProjectContext, input: ExportInput & { includeManifest?: true | undefined }): Promise<ExportReport & { manifest: string }>;
 export function exportPng(project: ProjectContext, input: ExportInput): Promise<ExportReport>;
 export async function exportPng(project: ProjectContext, input: ExportInput): Promise<ExportReport> {
-  validateExportOptions(input);
+  validateExportOptions(input, 'png');
   const names = exportNames('png', input);
   await sweepExportStaging(); const area = await createExportStaging();
   let publisher: Awaited<ReturnType<typeof openPublisher>> | undefined;

@@ -1,3 +1,4 @@
+import type { CanvasPresentation } from './canvas-presentation.js';
 import { exportNames } from './naming.js';
 import { constants } from 'node:fs';
 import { open, writeFile } from 'node:fs/promises';
@@ -11,10 +12,12 @@ export interface ItemResult {
   captureScale?: 2 | 1 | 0.5 | 0.25; pageSize?: { width: number; height: number };
   ok: boolean; error?: { code: string; message: string };
 }
-export interface ExportInput { taskId: string; artboardIds?: string[] | undefined; outputDirectory: string; scale: 1 | 2 | 3; exportName?: string | undefined; overwrite?: boolean | undefined; includeManifest?: boolean | undefined }
+export interface ExportInput { taskId: string; artboardIds?: string[] | undefined; outputDirectory: string; scale: 1 | 2 | 3; exportName?: string | undefined; overwrite?: boolean | undefined; pdfLayout?: 'pages' | 'canvas' | undefined; canvasPresentation?: CanvasPresentation | undefined; includeManifest?: boolean | undefined }
 /** Freeze the manifest revision, refresh derived HTML, and copy validated local assets. */
-export function validateExportOptions(input: ExportInput): void {
-  if (input.includeManifest !== undefined && typeof input.includeManifest !== 'boolean') throw new DesignCanvasError('INVALID_INPUT', 'Invalid export manifest option');
+export function validateExportOptions(input: ExportInput, format: 'png' | 'pdf'): void {
+  const presentation = input.canvasPresentation;
+  if (presentation !== undefined && (!presentation || typeof presentation !== 'object' || Array.isArray(presentation) || format !== 'pdf' || input.pdfLayout !== 'canvas' || !['dark', 'light', 'warm'].includes(presentation.theme) || !Number.isFinite(presentation.zoom) || presentation.zoom < .1 || presentation.zoom > 8 || Object.keys(presentation).some(key => key !== 'theme' && key !== 'zoom'))) throw new DesignCanvasError('INVALID_INPUT', 'Invalid canvas presentation');
+  if (input.pdfLayout !== undefined && input.pdfLayout !== 'pages' && input.pdfLayout !== 'canvas' || input.includeManifest !== undefined && typeof input.includeManifest !== 'boolean' || format === 'png' && input.pdfLayout === 'canvas') throw new DesignCanvasError('INVALID_INPUT', 'Invalid export layout or manifest option');
 }
 export async function prepareExport(project: ProjectContext, value: ExportInput, format: 'png' | 'pdf', staging: string) {
   const outputDirectory = value.outputDirectory; const names = exportNames(format, value);
@@ -24,12 +27,21 @@ export async function prepareExport(project: ProjectContext, value: ExportInput,
   if (ids.length === 0) throw new DesignCanvasError('INVALID_INPUT', 'Select at least one artboard');
   const artboards: { artboardId: string; artboardRevision: number; width: number; height: number; projection: string }[] = []; const assets: Record<string, { file: string; mimeType: string }> = {};
   const preparationErrors = new Map<string, ItemResult>();
+  const documents: Record<string, ArtboardDocumentV1> = {};
+  const documentErrors = new Map<string, unknown>();
+  // Canvas placement includes unselected boards and the geometry of boards whose
+  // assets cannot be prepared. Read each frozen canonical document only once.
+  for (const reference of references.filter(board => value.pdfLayout === 'canvas' || ids.includes(board.id))) {
+    try { documents[reference.id] = ArtboardDocumentV1Schema.parse(JSON.parse(Buffer.from(await getObject(openTask(project, value.taskId), reference.object)).toString())); }
+    catch (error) { documentErrors.set(reference.id, error); }
+  }
   for (const id of ids) {
     const reference = references.find(board => board.id === id);
     if (!reference) throw new DesignCanvasError('ARTBOARD_NOT_FOUND', 'Selected artboard is not in this task');
     let document: ArtboardDocumentV1 | undefined;
     try {
-      document = ArtboardDocumentV1Schema.parse(JSON.parse(Buffer.from(await getObject(openTask(project, value.taskId), reference.object)).toString()));
+      if (documentErrors.has(id)) throw documentErrors.get(id);
+      document = documents[id]!;
       const html = await ensureArtboardProjection(project, value.taskId, id);
       if (html !== projectArtboard(document)) throw new DesignCanvasError('REVISION_CONFLICT', 'Task changed while preparing export; retry against the current revision');
       await writeFile(join(staging, `${id}.dc.html`), html, { mode: 0o600, flag: 'wx' });
@@ -50,5 +62,5 @@ export async function prepareExport(project: ProjectContext, value: ExportInput,
     }
   }
   if ((await readTask(project, value.taskId)).taskRevision !== manifest.taskRevision) throw new DesignCanvasError('REVISION_CONFLICT', 'Task changed while preparing export');
-  return { manifest, ids, artboards, assets, preparationErrors };
+  return { manifest, ids, artboards, assets, preparationErrors, documents };
 }

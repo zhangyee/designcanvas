@@ -6,7 +6,8 @@
   "license": "GPL-3.0-only",
   "exports": {
     ".": "./src/index.ts",
-    "./design-content": "./src/sanitize.ts"
+    "./design-content": "./src/sanitize.ts",
+    "./canvas-layout": "./src/canvas-layout.ts"
   },
   "dependencies": {
     "@streamparser/json": "0.0.26",

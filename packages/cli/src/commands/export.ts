@@ -8,7 +8,7 @@ import { parseInput } from '../io.js';
 import { TaskInput } from './schema.js';
 import type { Command } from './index.js';
 
-const Input = TaskInput.extend({ artboardIds: z.array(UuidSchema).min(1).max(30).refine(ids => new Set(ids).size === ids.length).optional(), outputDirectory: z.string().min(1), exportName: z.string().optional(), overwrite: z.boolean().optional(), includeManifest: z.boolean().optional(), scale: z.union([z.literal(1), z.literal(2), z.literal(3)]).default(1) });
+const Input = TaskInput.extend({ artboardIds: z.array(UuidSchema).min(1).max(30).refine(ids => new Set(ids).size === ids.length).optional(), outputDirectory: z.string().min(1), exportName: z.string().optional(), overwrite: z.boolean().optional(), pdfLayout: z.enum(['pages', 'canvas']).optional(), canvasPresentation: z.object({ theme: z.enum(['dark', 'light', 'warm']), zoom: z.number().finite().min(.1).max(8) }).strict().optional(), includeManifest: z.boolean().optional(), scale: z.union([z.literal(1), z.literal(2), z.literal(3)]).default(1) });
 async function exportDesign(project: ProjectContext, input: unknown, format: 'png' | 'pdf') {
   const value = parseInput(Input, input);
   if (!isAbsolute(value.outputDirectory)) throw new DesignCanvasError('INVALID_INPUT', 'Export outputDirectory must be absolute');

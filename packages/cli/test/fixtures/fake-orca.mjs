@@ -47,7 +47,7 @@ const folderWorkspace = process.env.FAKE_ORCA_CONTEXT_KIND === 'folder';
 const workspaceId = folderWorkspace ? 'folder-1' : 'worktree-1';
 // Navigation credentials belong only to the child process memory/pipe.
 const redactUrl = value => { const url = new URL(value); url.pathname = url.pathname.replace(/\/e\/[^/]+\//, '/e/REDACTED/'); if (!url.search && !url.hash && !url.username && !url.password) return url.href; url.username = ''; url.password = ''; url.search = '?t=REDACTED'; url.hash = ''; return url.href; };
-if (log) appendFileSync(log, JSON.stringify(args.map((arg, index) => args[index - 1] === '--url' ? redactUrl(arg) : arg)) + '\n', { mode: 0o600 });
+if (log) appendFileSync(log, JSON.stringify(args.map((arg, index) => ['--url', '--expect-url'].includes(args[index - 1]) ? redactUrl(arg) : arg)) + '\n', { mode: 0o600 });
 const flag = name => args[args.indexOf(name) + 1];
 const emit = result => { process.stdout.write(JSON.stringify({ ok: true, result })); };
 const fail = code => { process.stdout.write(JSON.stringify({ ok: false, error: { code, message: 'http://127.0.0.1:5100/open?t=SECRET_FROM_ERROR' } })); process.stderr.write('http://127.0.0.1:5100/open?t=SECRET_FROM_ERROR'); process.exitCode = 1; };
@@ -70,6 +70,9 @@ else if (args[0] === 'goto' && (mode.startsWith('export') || new URL(flag('--url
       await result.arrayBuffer(); if (log) appendFileSync(log + '.assets', 'asset fetched\n');
     }
   }
+  let stagedHtml = '';
+  if (/\/[a-f0-9-]{36}\.dc\.html$/.test(new URL(flag('--url')).pathname)) { const staged = await fetch(flag('--url')); stagedHtml = await staged.text(); }
+  state.captions = [...stagedHtml.matchAll(/<section data-caption="(\d+)" style="left:([\d.]+)px;top:([\d.]+)px;max-width:([\d.]+)px;height:([\d.]+)px"/g)].map(match => ({ index: Number(match[1]), x: Number(match[2]), y: Number(match[3]), width: Math.min(300, Number(match[4])), height: Number(match[5]) }));
   state.exportUrl = redactUrl(flag('--url')); writeState(); emit({ url: flag('--url') });
 }
 else if ((mode.startsWith('export') || mode === 'create') && args[0] === 'viewport') { state.width = Number(flag('--width')); state.height = Number(flag('--height')); state.scale = Number(flag('--scale')); writeState(); emit({ width: state.width, height: state.height, deviceScaleFactor: state.scale, mobile: false }); }
@@ -93,6 +96,10 @@ else if ((mode.startsWith('export') || mode === 'create') && args[0] === 'full-s
       emit({ path, format: 'png', expiresAt: new Date(Date.now() + 60000).toISOString() });
     } else emit({ data: png.toString('base64'), format: 'png' });
   }
+}
+else if (args[0] === 'eval' && mode.startsWith('export')) {
+  if (mode === 'export-caption-fail' || redactUrl(flag('--expect-url')) !== state.exportUrl) fail('browser_expected_url_mismatch');
+  else emit({ result: JSON.stringify(mode === 'export-caption-invalid' ? [{ index: 999 }] : state.captions) });
 }
 else if (mode === 'current-fails' && flag('--worktree') === 'current') fail('worktree_not_found');
 else if (mode === 'list-current-fails' && args[0] === 'tab' && args[1] === 'list' && flag('--worktree') === 'current') fail('worktree_not_found');
