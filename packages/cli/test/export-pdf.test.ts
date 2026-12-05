@@ -162,3 +162,16 @@ it('retains every successful mixed PDF board when a capped page is sensitive to 
   expect(capped.width / capped.height).toBeCloseTo(166.53, 12);
   expect(JSON.parse(await readFile(report.manifest, 'utf8')).results).toEqual(report.results);
 });
+
+it('preflights an existing PDF before any Orca call and reports resolved collisions', async () => {
+ const f = await setup(); await mkdir(f.outputDirectory); await writeFile(join(f.outputDirectory, 'export.pdf'), 'old');
+ const report = await exportPdf(f.context, { taskId: f.taskId, outputDirectory: f.outputDirectory, scale: 1 });
+ expect(report.conflicts).toEqual(['export.pdf']);
+ await expect(readFile(join(f.root, 'orca'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+it('Save As names both PDF and metadata and keeps the default pair intact', async () => {
+ const f = await setup(); await mkdir(f.outputDirectory); await writeFile(join(f.outputDirectory, 'export.pdf'), 'old'); await writeFile(join(f.outputDirectory, 'manifest.json'), 'old metadata');
+ const report = await exportPdf(f.context, { taskId: f.taskId, outputDirectory: f.outputDirectory, scale: 1, exportName: 'Review' });
+ expect(report.manifest).toBe(join(f.outputDirectory, 'Review.pdf.manifest.json')); expect(report.results.every(row => row.destination === join(f.outputDirectory, 'Review.pdf') && row.ok)).toBe(true);
+ expect(await readFile(join(f.outputDirectory, 'export.pdf'), 'utf8')).toBe('old'); expect(JSON.parse(await readFile(report.manifest, 'utf8'))).toEqual(report);
+});

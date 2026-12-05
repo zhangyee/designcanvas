@@ -1,3 +1,4 @@
+import { exportNames } from './naming.js';
 import { constants } from 'node:fs';
 import { open, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -10,10 +11,13 @@ export interface ItemResult {
   captureScale?: 2 | 1 | 0.5 | 0.25; pageSize?: { width: number; height: number };
   ok: boolean; error?: { code: string; message: string };
 }
-export interface ExportInput { taskId: string; artboardIds?: string[] | undefined; outputDirectory: string; scale: 1 | 2 | 3 }
+export interface ExportInput { taskId: string; artboardIds?: string[] | undefined; outputDirectory: string; scale: 1 | 2 | 3; exportName?: string | undefined; overwrite?: boolean | undefined; includeManifest?: boolean | undefined }
 /** Freeze the manifest revision, refresh derived HTML, and copy validated local assets. */
+export function validateExportOptions(input: ExportInput): void {
+  if (input.includeManifest !== undefined && typeof input.includeManifest !== 'boolean') throw new DesignCanvasError('INVALID_INPUT', 'Invalid export manifest option');
+}
 export async function prepareExport(project: ProjectContext, value: ExportInput, format: 'png' | 'pdf', staging: string) {
-  const outputDirectory = value.outputDirectory;
+  const outputDirectory = value.outputDirectory; const names = exportNames(format, value);
   const manifest = await readTask(project, value.taskId);
   const references = manifest.variants.flatMap(variant => variant.artboards);
   const ids = value.artboardIds ?? references.map(board => board.id);
@@ -42,7 +46,7 @@ export async function prepareExport(project: ProjectContext, value: ExportInput,
       if (error instanceof DesignCanvasError && error.code === 'REVISION_CONFLICT') throw error;
       const scale = format === 'pdf' ? 2 : value.scale;
       const pixelSize = document && Number.isFinite(document.width * scale) && Number.isFinite(document.height * scale) ? { width: Math.ceil(document.width * scale), height: Math.ceil(document.height * scale) } : null;
-      preparationErrors.set(id, { artboardId: id, taskRevision: manifest.taskRevision, artboardRevision: document?.artboardRevision ?? null, destination: join(outputDirectory, format === 'pdf' ? 'export.pdf' : `${id}.png`), logicalSize: document ? { width: document.width, height: document.height } : null, pixelSize, ok: false, error: { code: error instanceof DesignCanvasError ? error.code : 'PREPARATION_FAILED', message: error instanceof Error ? error.message : 'Cannot prepare artboard' } });
+      preparationErrors.set(id, { artboardId: id, taskRevision: manifest.taskRevision, artboardRevision: document?.artboardRevision ?? null, destination: join(outputDirectory, names.artifact(id)), logicalSize: document ? { width: document.width, height: document.height } : null, pixelSize, ok: false, error: { code: error instanceof DesignCanvasError ? error.code : 'PREPARATION_FAILED', message: error instanceof Error ? error.message : 'Cannot prepare artboard' } });
     }
   }
   if ((await readTask(project, value.taskId)).taskRevision !== manifest.taskRevision) throw new DesignCanvasError('REVISION_CONFLICT', 'Task changed while preparing export');

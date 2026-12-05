@@ -142,3 +142,27 @@ it('exports PDF through the online command route with a clean CLI envelope', asy
     expect(result.stdout.trim().split('\n')).toHaveLength(1);
   } finally { try { await stopServer(project); } finally { vi.unstubAllEnvs(); } }
 }, 30000);
+
+it('accepts named Save As and explicit replacement in compiled offline commands', async () => {
+ const f = await exportFixture(); const outputDirectory = join(await realpath(f.root), 'named'); const input = { schemaVersion: 1, taskId: f.taskId, outputDirectory, exportName: 'Review', overwrite: false };
+ const first = await f.cli(['export', 'png'], input); expect(first.envelope, first.stdout).toMatchObject({ ok: true, data: { manifest: join(outputDirectory, 'Review.png.manifest.json') } });
+ const collision = await f.cli(['export', 'png'], input); expect(collision.envelope).toMatchObject({ ok: false, error: { code: 'PARTIAL_FAILURE', details: { conflicts: expect.arrayContaining([`Review-${f.boards[0].id}.png`, 'Review.png.manifest.json']) } } });
+ const replacement = await f.cli(['export', 'png'], { ...input, overwrite: true }); expect(replacement.envelope, replacement.stdout).toMatchObject({ ok: true, data: { results: [{ ok: true }, { ok: true }] } });
+ expect(JSON.parse(await readFile(join(outputDirectory, 'Review.png.manifest.json'), 'utf8')).results.map((row: any) => row.destination)).toEqual(f.boards.map((board: any) => join(outputDirectory, `Review-${board.id}.png`)));
+ for (const reply of [first, collision, replacement]) { expect(reply.stdout.trim().split('\n')).toHaveLength(1); expect(reply.stdout + reply.stderr).not.toMatch(/csrf|127\.0\.0\.1|sessionToken|\/e\//); }
+}, 30000);
+it.each(['../escape', ' untrimmed', 'x'.repeat(201)])('rejects malformed named export in the compiled boundary (%s)', async exportName => {
+ const f = await exportFixture(); const outputDirectory = join(f.root, 'invalid');
+ const reply = await f.cli(['export', 'pdf'], { schemaVersion: 1, taskId: f.taskId, outputDirectory, exportName, overwrite: true });
+ expect(reply.envelope).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } }); expect(existsSync(outputDirectory)).toBe(false);
+});
+it('carries explicit names and overwrite through the authenticated online export route', async () => {
+ const f = await exportFixture(); const project = openProject(f.project, { runtimeRoot: f.runtime });
+ vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs')); vi.stubEnv('FAKE_ORCA_PROJECT', f.project); vi.stubEnv('FAKE_ORCA_LOG', join(f.root, 'online-orca')); vi.stubEnv('FAKE_ORCA_MODE', 'export');
+ try {
+  await startServer(project); const outputDirectory = join(await realpath(f.root), 'online-named'); const input = { schemaVersion: 1, taskId: f.taskId, outputDirectory, exportName: 'Online' };
+  const first = await f.cli(['export', 'pdf'], input); expect(first.envelope, first.stdout).toMatchObject({ ok: true, data: { manifest: join(outputDirectory, 'Online.pdf.manifest.json') } });
+  const again = await f.cli(['export', 'pdf'], { ...input, overwrite: true }); expect(again.envelope, again.stdout).toMatchObject({ ok: true, data: { results: [{ destination: join(outputDirectory, 'Online.pdf'), ok: true }, { ok: true }] } });
+  expect(again.stdout.trim().split('\n')).toHaveLength(1); expect(again.stdout + again.stderr).not.toMatch(/csrf|127\.0\.0\.1|sessionToken|\/e\//);
+ } finally { await stopServer(project); vi.unstubAllEnvs(); }
+}, 30000);

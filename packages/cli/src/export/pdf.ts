@@ -1,10 +1,12 @@
+import { exportNames } from './naming.js';
+import { finishExport, validateExportMetadata } from './metadata.js';
 import { constants as bufferConstants } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { PDFDocument, clip, endPath, popGraphicsState, pushGraphicsState, rectangle } from 'pdf-lib';
 import { DesignCanvasError } from '@designcanvas/core';
 import type { JsonValue, ProjectContext } from '@designcanvas/core';
-import { prepareExport } from './prepare.js';
+import { prepareExport, validateExportOptions } from './prepare.js';
 import type { ExportInput, ItemResult } from './prepare.js';
 import type { ExportReport } from './png.js';
 import { captureArtboard, closeExportTab, createExportTab } from './orca-capture.js';
@@ -51,7 +53,11 @@ export async function composePdf(pages: PdfPage[]): Promise<Buffer> {
   }
   return Buffer.from(await document.save());
 }
+export function exportPdf(project: ProjectContext, input: ExportInput & { includeManifest?: true | undefined }): Promise<ExportReport & { manifest: string }>;
+export function exportPdf(project: ProjectContext, input: ExportInput): Promise<ExportReport>;
 export async function exportPdf(project: ProjectContext, input: ExportInput): Promise<ExportReport> {
+  validateExportOptions(input);
+  const names = exportNames('pdf', input);
   await sweepExportStaging(); const area = await createExportStaging();
   let publisher: Awaited<ReturnType<typeof openPublisher>> | undefined;
   let server: Awaited<ReturnType<typeof startStagingServer>> | undefined; let pageId: string | undefined; let keepOwnership = false;
@@ -59,18 +65,25 @@ export async function exportPdf(project: ProjectContext, input: ExportInput): Pr
     const prepared = await prepareExport(project, input, 'pdf', area.root);
     // A PDF combines all successful boards. Its inherent Buffer limit is not
     // the single-screenshot 256 MiB PNG policy or an aggregate batch quota.
-    publisher = await openPublisher({ canonicalRoot: project.dataRoot, outputDirectory: input.outputDirectory, maximumFileBytes: bufferConstants.MAX_LENGTH });
+    publisher = await openPublisher({ canonicalRoot: project.dataRoot, outputDirectory: input.outputDirectory, overwrite: input.overwrite === true, maximumFileBytes: bufferConstants.MAX_LENGTH });
     const output = publisher; const results = new Map<string, ItemResult>(prepared.preparationErrors); const pages: PdfPage[] = [];
     const resultFor = (id: string): ItemResult => {
       const board = prepared.artboards.find(board => board.artboardId === id);
-      return results.get(id) ?? { artboardId: id, taskRevision: prepared.manifest.taskRevision, artboardRevision: board?.artboardRevision ?? null, destination: join(output.path, 'export.pdf'), logicalSize: board ? { width: board.width, height: board.height } : null, pixelSize: null, ok: false };
+      return results.get(id) ?? { artboardId: id, taskRevision: prepared.manifest.taskRevision, artboardRevision: board?.artboardRevision ?? null, destination: join(output.path, names.artifact('')), logicalSize: board ? { width: board.width, height: board.height } : null, pixelSize: null, ok: false };
     };
     try {
-      if (prepared.artboards.length) {
+      const artifacts = [...new Set(prepared.ids.map(id => names.artifact(id)))];
+      const conflicts = await output.inspect(input.includeManifest === false ? artifacts : [...artifacts, names.manifest]);
+      if (input.includeManifest !== false && input.overwrite && conflicts.includes(names.manifest)) await validateExportMetadata(output, names.manifest, artifacts, 'pdf');
+      const capturable = prepared.artboards.filter(board => {
+        if (input.overwrite || !conflicts.includes(names.artifact(board.artboardId))) return true;
+        results.set(board.artboardId, { ...resultFor(board.artboardId), error: { code: 'DESTINATION_EXISTS', message: 'An export with this name already exists' } }); return false;
+      });
+      if (capturable.length) {
         server = await startStagingServer({ root: area.root, token: randomBytes(32).toString('base64url') });
         pageId = await createExportTab(project.root);
         await area.recordPage({ id: pageId, worktree: project.root, url: 'about:blank' });
-        for (const board of prepared.artboards) {
+        for (const board of capturable) {
           const result = resultFor(board.artboardId); results.set(board.artboardId, result);
           try {
             const capture = planPdfCapture({ width: board.width, height: board.height });
@@ -82,21 +95,22 @@ export async function exportPdf(project: ProjectContext, input: ExportInput): Pr
         }
       }
       if (pages.length) {
-        try { await publishArtifacts(output, [{ name: 'export.pdf', bytes: await composePdf(pages) }]); }
+        try {
+          await publishArtifacts(output, [{ name: names.artifact(''), bytes: await composePdf(pages) }]);
+        }
         catch (error) {
           if (publicationAborted(error)) throw error;
+          if (error instanceof DesignCanvasError && error.code === 'DESTINATION_EXISTS' && !conflicts.includes(names.artifact(''))) conflicts.push(names.artifact(''));
           for (const result of results.values()) if (result.ok) { result.ok = false; result.error = exportFailure(error); }
         }
       }
       await output.finish();
-      const report: ExportReport = { schemaVersion: 1, taskId: input.taskId, taskRevision: prepared.manifest.taskRevision, format: 'pdf', scale: 2, results: prepared.ids.map(id => ({ ...resultFor(id), destination: join(output.path, 'export.pdf') })), manifest: join(output.path, 'manifest.json'), rolledBack: false };
-      try { await output.publish('manifest.json', Buffer.from(JSON.stringify(report, null, 2) + '\n')); }
-      catch (error) { if (publicationAborted(error)) throw error; report.manifestError = { code: 'MANIFEST_WRITE_FAILED', message: 'Export files were retained but the manifest could not be published' }; }
-      await output.finish(); return report;
+      const report: ExportReport = { schemaVersion: 1, taskId: input.taskId, taskRevision: prepared.manifest.taskRevision, format: 'pdf', scale: 2, results: prepared.ids.map(id => ({ ...resultFor(id), destination: join(output.path, names.artifact('')) })), ...(input.includeManifest === false ? {} : { manifest: join(output.path, names.manifest) }), rolledBack: false, ...(conflicts.length ? { conflicts } : {}) };
+      return await finishExport(output, report, names.manifest, input.overwrite === true, conflicts);
     } catch (error) {
       if (!publicationAborted(error)) throw error;
       const outcome = error.details as { rolledBack: boolean; affectedDestinations: string[] };
-      const failed = prepared.ids.map(id => { const result = resultFor(id); return { ...result, ok: false, pixelSize: result.error ? result.pixelSize : null, destination: outcome.affectedDestinations.find(path => path.endsWith('/export.pdf')) ?? '', error: result.error ?? exportFailure(error) }; });
+      const failed = prepared.ids.map(id => { const result = resultFor(id); return { ...result, ok: false, pixelSize: result.error ? result.pixelSize : null, destination: outcome.affectedDestinations.find(path => path.endsWith('/' + names.artifact(''))) ?? (input.overwrite ? join(output.path, names.artifact('')) : ''), error: result.error ?? exportFailure(error) }; });
       throw new DesignCanvasError(error.code, error.message, { details: { schemaVersion: 1, taskId: input.taskId, taskRevision: prepared.manifest.taskRevision, format: 'pdf', scale: 2, results: failed, rolledBack: outcome.rolledBack, affectedDestinations: outcome.affectedDestinations } as unknown as JsonValue });
     }
   } finally {

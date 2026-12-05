@@ -56,9 +56,52 @@ function acl(handle, clear) {
     }
   } finally { $.acl_free(value); }
 }
+// Fixed stat/ACL snapshots are compared inside the syscall owner. atime is
+// excluded because descriptor reads may update it; ctime is checked before a
+// swap and refreshed afterwards because rename itself can change ctime.
+function snapshot(handle) {
+  const stat = $.NSMutableData.dataWithLength(144); checked($.fstat(fd(handle), stat.mutableBytes));
+  return { stat: encoded(stat), acl: acl(handle, false) };
+}
+function equalStat(actual, expected, after) {
+  const value = $.NSData.alloc.initWithBase64EncodedStringOptions(expected, 0);
+  if (!value || Number(value.length) !== 144) failure(0);
+  const ranges = [[0, 24], [48, after ? 16 : 32], [96, 8]];
+  return ranges.every(range => actual.subdataWithRange($.NSMakeRange(range[0], range[1])).isEqualToData(value.subdataWithRange($.NSMakeRange(range[0], range[1]))));
+}
+function guard(handle, parent, entry, expected, after) {
+  const held = $.NSMutableData.dataWithLength(144), named = $.NSMutableData.dataWithLength(144);
+  checked($.fstat(fd(handle), held.mutableBytes)); checked($.fstatat(fd(parent), name(entry), named.mutableBytes, 0x20));
+  if (!equalStat(held, expected.stat, after) || !equalStat(named, expected.stat, after) || JSON.stringify(acl(handle, false)) !== JSON.stringify(expected.acl)) failure(0);
+}
+function guardParent(handle, path, expected) {
+  const stat = $.NSMutableData.dataWithLength(144); checked($.fstat(fd(handle), stat.mutableBytes));
+  // Directory times/link counts legitimately change while staging. Identity,
+  // mode and owner plus ACL/path remain fixed authority.
+  const original = $.NSData.alloc.initWithBase64EncodedStringOptions(expected.stat, 0);
+  for (const range of [[0, 6], [8, 16]]) if (!stat.subdataWithRange($.NSMakeRange(range[0], range[1])).isEqualToData(original.subdataWithRange($.NSMakeRange(range[0], range[1])))) failure(0);
+  if (JSON.stringify(acl(handle, false)) !== JSON.stringify(expected.acl)) failure(0);
+  checked($.fchdir(fd(handle))); const buffer = $.NSMutableData.dataWithLength(4096);
+  if (String($.getcwd(buffer.mutableBytes, 4096)) !== path) failure(0);
+}
 function execute(request) {
   const handle = request.fd;
   switch (request.op) {
+    case 'snapshot': return snapshot(fd(handle));
+    case 'swap': {
+      if (!Array.isArray(request.parents) || request.parents.length > 4096) failure(0);
+      request.parents.forEach(parent => guardParent(fd(parent.fd), parent.path, parent.snapshot));
+      guardParent(fd(handle), request.sourcePath, request.sourceParent);
+      guardParent(fd(request.destinationFd), request.destinationPath, request.destinationParent);
+      guard(fd(request.sourceFd), fd(handle), request.name, request.source, false);
+      guard(fd(request.targetFd), fd(request.destinationFd), request.destination, request.target, false);
+      checked($.renameatx_np(fd(handle), name(request.name), fd(request.destinationFd), name(request.destination), 0x2));
+      try {
+        guard(fd(request.sourceFd), fd(request.destinationFd), request.destination, request.source, true);
+        guard(fd(request.targetFd), fd(handle), request.name, request.target, true);
+        return { verified: true, source: snapshot(request.sourceFd), target: snapshot(request.targetFd) };
+      } catch (_) { return { verified: false }; }
+    }
     case 'root': return register($.open('/', 0x100000 | 0x100 | 0x1000000));
     case 'open': return register($.openat(fd(handle), name(request.name), 0x100 | 0x4 | 0x1000000 | (request.directory === true ? 0x100000 : 0)));
     case 'openParent': return register($.openat(fd(handle), '..', 0x100000 | 0x100 | 0x1000000));
@@ -106,7 +149,9 @@ function execute(request) {
       checked($.renameatx_np(fd(handle), name(request.name), fd(request.destinationFd), name(request.destination), 0x4)); return null;
     }
     case 'link': checked($.linkat(fd(handle), name(request.name), fd(request.destinationFd), name(request.destination), 0)); return null;
-    case 'unlink': checked($.unlinkat(fd(handle), name(request.name), request.directory === true ? 0x80 : 0)); return null;
+    case 'unlink':
+      if (request.sourceFd !== undefined) guard(fd(request.sourceFd), fd(handle), request.name, request.source, false);
+      checked($.unlinkat(fd(handle), name(request.name), request.directory === true ? 0x80 : 0)); return null;
     case 'release': checked($.close(fd(handle))); delete handles[handle]; return null;
     case 'close': return null;
     default: failure(0);

@@ -8,11 +8,12 @@ import { parseInput } from '../io.js';
 import { TaskInput } from './schema.js';
 import type { Command } from './index.js';
 
-const Input = TaskInput.extend({ artboardIds: z.array(UuidSchema).min(1).max(30).refine(ids => new Set(ids).size === ids.length).optional(), outputDirectory: z.string().min(1), scale: z.union([z.literal(1), z.literal(2), z.literal(3)]).default(1) });
+const Input = TaskInput.extend({ artboardIds: z.array(UuidSchema).min(1).max(30).refine(ids => new Set(ids).size === ids.length).optional(), outputDirectory: z.string().min(1), exportName: z.string().optional(), overwrite: z.boolean().optional(), includeManifest: z.boolean().optional(), scale: z.union([z.literal(1), z.literal(2), z.literal(3)]).default(1) });
 async function exportDesign(project: ProjectContext, input: unknown, format: 'png' | 'pdf') {
   const value = parseInput(Input, input);
   if (!isAbsolute(value.outputDirectory)) throw new DesignCanvasError('INVALID_INPUT', 'Export outputDirectory must be absolute');
   const report = await (format === 'png' ? exportPng(project, value) : exportPdf(project, value));
+  if (report.cleanupError) throw new DesignCanvasError('CLEANUP_FAILED', report.cleanupError.message, { details: report as unknown as JsonValue });
   if (report.manifestError || report.results.some(result => !result.ok)) throw new DesignCanvasError('PARTIAL_FAILURE', 'Some export outputs could not be written; successful files were retained', { details: report as unknown as JsonValue });
   return report;
 }
