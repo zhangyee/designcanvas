@@ -4,7 +4,13 @@ import { DesignCanvasError, MAX_JSON_INPUT_BYTES, UuidSchema, openProject, parse
 import { z } from 'zod';
 import { successEnvelope, toEnvelope } from './envelope.js';
 
-export interface Arguments { command: string; json: boolean; input?: string; projectRoot: string; taskId?: string }
+export interface Arguments { command: string; json: boolean; input?: string; projectRoot: string; taskId?: string; openFlagTaskId?: string }
+
+function openTaskId(value: string): boolean {
+  if (UuidSchema.safeParse(value).success) return true;
+  return value.length >= 8 && value.length < 36 && [...value].every((character, index) =>
+    [8, 13, 18, 23].includes(index) ? character === '-' : /^[0-9a-f]$/i.test(character));
+}
 export function parseArguments(args: string[]): Arguments {
   const words: string[] = []; let json = false; let input: string | undefined; let projectRoot = process.cwd();
   let taskId: string | undefined;
@@ -20,12 +26,26 @@ export function parseArguments(args: string[]): Arguments {
         if (!value || value.startsWith('--')) throw new DesignCanvasError('INVALID_ARGUMENTS', `${arg} requires a value`);
         if (arg === '--input') input = value;
         else if (arg === '--project') projectRoot = value;
-        else { if (!UuidSchema.safeParse(value).success) throw new DesignCanvasError('INVALID_ARGUMENTS', '--task requires a task UUID'); taskId = value; }
+        else taskId = value;
       } else throw new DesignCanvasError('INVALID_ARGUMENTS', 'Unknown option; use the documented CLI flags');
     } else if (arg.startsWith('-')) throw new DesignCanvasError('INVALID_ARGUMENTS', 'Unknown option; use the documented CLI flags');
     else words.push(arg);
   }
-  return { command: words.join(' '), json, projectRoot, ...(input === undefined ? {} : { input }), ...(taskId === undefined ? {} : { taskId }) };
+  let command = words.join(' ');
+  let openFlagTaskId: string | undefined;
+  if (taskId !== undefined && !(words[0] === 'open' ? openTaskId(taskId) : UuidSchema.safeParse(taskId).success)) {
+    throw new DesignCanvasError('INVALID_ARGUMENTS', words[0] === 'open' ? 'open --task requires a full task UUID or canonical UUID prefix of at least 8 characters.' : '--task requires a task UUID');
+  }
+  if (words[0] === 'open' && words.length > 1) {
+    if (words.length !== 2 || !openTaskId(words[1]!)) throw new DesignCanvasError('INVALID_ARGUMENTS', 'open accepts one full task UUID or canonical UUID prefix of at least 8 characters. Use designcanvas-cli open <task-id> or open --task <task-id>.');
+    if (taskId !== undefined && taskId !== words[1]) {
+      if (UuidSchema.safeParse(taskId).success && UuidSchema.safeParse(words[1]).success) throw new DesignCanvasError('INVALID_ARGUMENTS', 'open UUID and --task must agree. Use designcanvas-cli open <task-uuid> or open --task <task-uuid>.');
+      openFlagTaskId = taskId;
+    }
+    taskId = words[1];
+    command = 'open';
+  }
+  return { command, json, projectRoot, ...(input === undefined ? {} : { input }), ...(taskId === undefined ? {} : { taskId }), ...(openFlagTaskId === undefined ? {} : { openFlagTaskId }) };
 }
 
 export function withTaskArgument(input: unknown, taskId?: string): unknown {

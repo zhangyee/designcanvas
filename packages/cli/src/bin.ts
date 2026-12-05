@@ -1,9 +1,13 @@
 import { emitFailure, emitSuccess, parseArguments, readInput, withTaskArgument } from './io.js';
 import { presentComments } from './commands/comments.js';
 import { execute } from './server-client.js';
-import { disposePreparedAssets, openProject } from '@designcanvas/core';
+import { disposePreparedAssets, openProject, type TaskReadView } from '@designcanvas/core';
 import { startServer, stopServer } from '../../server/src/index.js';
+import { humanFailure, taskTable } from './human-output.js';
+import { resolveOpenInput } from './human-open.js';
 
+// Retain readable errors even when malformed flags prevent argument parsing.
+let humanCommand = process.argv[2] === 'open' || process.argv[2] === 'task' && process.argv[3] === 'list';
 let json = process.argv.slice(2).includes('--json');
 if (process.argv[2] === '__serve' && process.send) {
   const project = openProject(process.argv[3]!);
@@ -12,7 +16,19 @@ if (process.argv[2] === '__serve' && process.send) {
   for (const signal of ['SIGTERM', 'SIGINT'] as const) process.on(signal, () => { void stopServer(project); });
 } else try {
   const args = parseArguments(process.argv.slice(2)); json = args.json;
+  humanCommand = args.command === 'open' || args.command === 'task list';
   const input = await readInput(args.input, { projectRoot: args.projectRoot, command: args.command });
-  try { emitSuccess(presentComments(args.command, await execute(args.command, withTaskArgument(input, args.taskId), args.projectRoot), json), json); }
-  finally { await disposePreparedAssets(input); }
-} catch (error) { emitFailure(error, json); process.exitCode = 1; }
+  try {
+    const commandInput = args.command === 'open' ? await resolveOpenInput(args, input) : withTaskArgument(input, args.taskId);
+    if (args.command !== 'open' || commandInput !== null) {
+      const result = presentComments(args.command, await execute(args.command, commandInput, args.projectRoot), json);
+      if (!json && args.command === 'task list') process.stdout.write(taskTable(result as TaskReadView[], process.stdout.columns));
+      else if (!json && args.command === 'open') process.stdout.write(`Opened task ${(result as { taskId: string }).taskId} in Orca.\n`);
+      else emitSuccess(result, json);
+    }
+  } finally { await disposePreparedAssets(input); }
+} catch (error) {
+  if (!json && humanCommand) process.stderr.write(humanFailure(error));
+  else emitFailure(error, json);
+  process.exitCode = 1;
+}
