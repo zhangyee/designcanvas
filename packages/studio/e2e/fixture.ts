@@ -85,6 +85,9 @@ export async function chooseExportFolder(page: Page, directory: string | null) {
     expect(request.headers().origin).toBe(url.origin); expect(request.headers().cookie).toContain('dc-session-'); expect(request.postData()).toBeNull();
     await route.fulfill({ json: { directory } });
   }, { times: 1 });
-  await page.getByRole('button', { name: 'Choose folder', exact: true }).click();
-  if (directory !== null) await expect(page.getByLabel('Export destination', { exact: true })).toHaveText(directory);
+  await page.getByRole('button', { name: /^(?:Choose folder|Change folder, .+)$/ }).click();
+  if (directory !== null) {
+    const folder = page.getByRole('button', { name: `Change folder, ${directory.split('/').filter(Boolean).at(-1) ?? '/'}`, exact: true });
+    await expect(folder).toHaveAttribute('title', directory); await expect(folder).toHaveAccessibleDescription(directory);
+  }
 }

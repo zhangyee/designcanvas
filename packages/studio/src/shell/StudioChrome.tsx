@@ -1,3 +1,4 @@
+import type { CanvasPresentation } from '../panels/ExportPanel.js';
 import { artboardCreationReason, type CanvasTool } from '../canvas/canvas-tools.js';
 import { useEffect, useRef, useState } from 'react';
 import type { StudioStore, StudioState } from '../state/studio-store.js';
@@ -7,7 +8,8 @@ import { Icon } from '../canvas/Icons.js';
 import { ExportPanel } from '../panels/ExportPanel.js';
 import { VariantsPanel } from '../panels/VariantsPanel.js';
 import { SnapshotsPanel } from '../panels/SnapshotsPanel.js';
-export function StudioChrome({ store, state, onProperties, dockOpen, tool, onTool, exportRequest, commentMode, onComments }: {
+export function StudioChrome({ store, state, onProperties, dockOpen, tool, onTool, exportRequest, commentMode, onComments, canvasPresentation }: {
+  canvasPresentation?: CanvasPresentation | undefined;
   commentMode: boolean; onComments: () => void;
   tool: CanvasTool; onTool: (tool: CanvasTool) => void; exportRequest: number; store: StudioStore; state: StudioState; onProperties: () => void; dockOpen: boolean;
 }) {
@@ -33,7 +35,7 @@ export function StudioChrome({ store, state, onProperties, dockOpen, tool, onToo
     <div hidden={!menu} ref={panel} className={`studio-popover studio-popover-${menu}`} role="dialog" aria-label={menu === 'task' ? 'Task actions' : menu === 'export' ? 'Export design' : 'Design versions'}>
       {menu === 'task' && <><div className="popover-heading"><TaskName name={state.manifest?.name ?? ''} store={store} pending={blocked} label="Task name" /></div><button aria-label={dockOpen ? 'Artboards and layers' : 'Properties'} onClick={() => { setMenu(undefined); onProperties(); }}>Artboards and layers</button><button aria-label="Versions" onClick={() => setMenu('versions')}>Versions <span>Variants & snapshots</span></button><button aria-label="Export" onClick={() => setMenu('export')}>Export design</button></>}
       {menu === 'versions' && <><div className="popover-heading">Versions<button aria-label="Close versions" onClick={close}><Icon name="close" /></button></div><VariantsPanel store={store} state={state} /><SnapshotsPanel store={store} state={state} /></>}
-      <div hidden={menu !== 'export'}><div className="popover-heading">Export design<button aria-label="Close export" onClick={close}><Icon name="close" /></button></div><ExportPanel store={store} state={state} currentArtboardRequest={exportRequest} /></div>
+      <div hidden={menu !== 'export'}><div className="popover-heading">Export design<button aria-label="Close export" onClick={close}><Icon name="close" /></button></div><ExportPanel canvasPresentation={canvasPresentation} store={store} state={state} currentArtboardRequest={exportRequest} /></div>
     </div>
   </div>;
 }

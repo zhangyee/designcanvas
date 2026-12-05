@@ -1,6 +1,7 @@
+import type { CanvasPresentation } from '../panels/ExportPanel.js';
 import { CanvasItems } from './CanvasItems.js';
 import type { CanvasTool } from './canvas-tools.js';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { publishView, stopPublishingView } from '../state/studio-store.js';
 import { visibleFrameRect } from '../annotations/hit-test.js';
 import type { StudioStore, StudioState } from '../state/studio-store.js';
@@ -16,6 +17,7 @@ import type { CanvasBounds } from './viewport.js';
 import { sectionLayouts } from './sections.js';
 import { useViewport, viewportPreferenceKey } from './useViewport.js';
 export interface InfiniteCanvasProps {
+  onPresentation?: ((presentation: CanvasPresentation) => void) | undefined;
   store: StudioStore; state: StudioState; selectedArtboardId?: string | undefined;
   onBackgroundDismiss?: (() => void) | undefined;
   onSelectArtboard?: ((id: string) => void) | undefined;
@@ -23,7 +25,7 @@ export interface InfiniteCanvasProps {
   onReviewBrief?: (() => void) | undefined; onFocus?: ((id: string) => void) | undefined;
   onPreview?: ((id: string, mode: 'canvas' | 'fullscreen') => void) | undefined;
 }
-export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtboard, onBackgroundDismiss, onPreview, onReviewBrief, dockOpen = false, tool = 'select', onTool = () => {}, onExport, onFocus, onToggleProperties }: InfiniteCanvasProps) {
+export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtboard, onBackgroundDismiss, onPreview, onReviewBrief, dockOpen = false, tool = 'select', onTool = () => {}, onExport, onFocus, onToggleProperties, onPresentation }: InfiniteCanvasProps) {
   const host = useRef<HTMLDivElement>(null); const world = useRef<HTMLDivElement>(null);
   const preferenceKey = state.projectHash && state.manifest ? viewportPreferenceKey(state.projectHash, state.manifest.taskId) : undefined;
   const activeSeen = useRef<string | undefined>(undefined);
@@ -31,6 +33,7 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
   useEffect(() => { if (dockOpen && state.active) setExplicit(state.active.id); }, [dockOpen]);
   useEffect(() => { if (state.active) { if (activeSeen.current && activeSeen.current !== state.active.id) setExplicit(state.active.id); activeSeen.current = state.active.id; } }, [state.active?.id]);
   const { view, current, setView, theme, setTheme, restored, pointerHandlers } = useViewport(host, world, preferenceKey, () => { setExplicit(undefined); if (onBackgroundDismiss) onBackgroundDismiss(); else store.select([]); }, tool === 'hand');
+  useLayoutEffect(() => { onPresentation?.({ theme, zoom: view.zoom }); }, [theme, view.zoom, onPresentation]);
   const sections = sectionLayouts(state.manifest, state.artboards, view.zoom);
   const layouts = sections.flatMap(section => section.boards);
   const drag = useArtboardDrag(store, state, layouts, view.zoom);

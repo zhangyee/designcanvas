@@ -35,11 +35,29 @@
 
 /* Export is an explicit action after choosing a destination. */
 .studio-shell .export-panel .export-destination{margin:14px 0;font-size:11px;color:var(--shell-label)}
-.studio-shell .export-panel .export-choose{display:block;width:100%;margin-top:7px;padding:7px;border:1px solid var(--shell-border);background:var(--shell-control);color:var(--shell-ink)}
+.studio-shell .export-panel .export-choose{display:flex;align-items:center;gap:7px;width:100%;min-width:0;min-height:34px;margin-top:7px;padding:7px 9px;border:1px solid var(--shell-border);background:var(--shell-control);color:var(--shell-ink);text-align:left}
 .studio-shell .export-panel .export-choose:hover:enabled{background:var(--shell-hover)}
-.studio-shell .export-panel [aria-label="Export destination"]{margin:7px 0;overflow-wrap:anywhere;user-select:text}
+.studio-shell .export-panel .export-choose>svg{flex:none}
+.studio-shell .export-panel .export-folder-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.studio-shell .export-panel .export-folder-change{flex:none;color:var(--shell-label)}
 .studio-shell .export-panel .export-primary{display:block;width:100%;min-height:36px;margin-top:14px;padding:9px 12px;border:1px solid var(--shell-ink);background:var(--shell-ink);color:var(--shell-surface);font-weight:650}
 .studio-shell .export-panel .export-primary:hover:enabled{background:color-mix(in srgb,var(--shell-ink) 85%,var(--shell-surface));border-color:var(--shell-ink)}
 .studio-shell .export-panel .export-primary:focus-visible{outline:2px solid #4596ea;outline-offset:3px}
 .studio-shell .export-panel .export-primary:disabled{opacity:1;background:var(--shell-selected);border-color:var(--shell-border);color:var(--shell-muted);cursor:default}
 .studio-shell .export-panel .export-recovery button{border:1px solid var(--shell-border)}
+
+/* Compact export feedback stays within the retained popover. */
+.studio-shell .export-panel{min-width:0}
+.studio-shell .export-panel .export-feedback{line-height:1.5;color:var(--shell-ink);margin:10px 0 0}
+.studio-shell .export-panel .export-collision{padding:10px;background:var(--shell-selected);border-radius:6px;overflow-wrap:anywhere}
+.studio-shell .export-panel .export-collision p{margin:0 0 8px;color:var(--shell-ink)}
+.studio-shell .export-panel .export-actions{display:flex;justify-content:flex-end;gap:6px;margin-top:8px}
+.studio-shell .export-panel .export-actions button{border:1px solid var(--shell-border);background:var(--shell-surface);color:var(--shell-ink);padding:6px 10px}
+.studio-shell .export-panel .export-actions .export-action-primary{background:var(--shell-ink);border-color:var(--shell-ink);color:var(--shell-surface)}
+.studio-shell .export-panel .export-actions button:disabled{opacity:.45;cursor:default}
+.studio-shell .export-panel .export-name{display:flex;align-items:center;gap:5px;color:var(--shell-muted)}
+.studio-shell .export-panel .export-name input{flex:1;width:0}
+.studio-shell .export-panel .export-board-selection{max-height:150px;overflow:auto}
+.studio-shell .export-panel .export-previous{font-size:11px;margin:10px 0 0}
+.studio-shell .export-panel .export-failures ul{padding-left:18px;overflow-wrap:anywhere}
+@media(max-width:420px){.studio-popover-export{max-width:calc(100vw - 24px)}}

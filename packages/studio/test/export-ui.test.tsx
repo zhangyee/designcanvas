@@ -26,7 +26,7 @@ it('exposes export controls and a truthful unsupported native response through t
     expect(button).toBeDefined();
     await act(async () => [...container.querySelectorAll('button')].find(item => item.textContent === 'Choose folder')!.click());
     await act(async () => button!.click());
-    expect(container.textContent).toContain('UNSUPPORTED_PLATFORM'); expect(container.textContent).toContain('Native export requires macOS 14');
+    expect(container.textContent).not.toContain('UNSUPPORTED_PLATFORM'); expect(container.textContent).toContain('Export requires macOS 14 or newer.');
     expect(container.textContent).not.toContain('1 of 1 artboards exported');
   } finally { act(() => root.unmount()); container.remove(); }
 });
