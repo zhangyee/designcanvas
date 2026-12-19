@@ -1,4 +1,5 @@
 import type { ArtboardDocumentV1, JsonValue, TransactionV1 } from '@designcanvas/core';
+import { canvasArtboardPlacement } from '@designcanvas/core/canvas-layout';
 import { groupAvailability } from '../canvas/selection.js';
 import { isSafeResourceUrl, stylesheetFromProject, remapDesignCss, sanitizeDesignHtml, styleFromRecord } from '@designcanvas/core/design-content';
 import type { CopiedSelectorIdentity } from '@designcanvas/core/design-content';
@@ -133,7 +134,11 @@ function cloneContent(clipboard: LayerClipboard, preserveLocks = false, scoped =
 export function duplicateArtboard(document: ArtboardDocumentV1): ArtboardDocumentV1 {
   const next = structuredClone(document); const copied = cloneContent({ ...copyLayers(document, []), components: [rootComponent(document)] }, true, false);
   next.id = crypto.randomUUID(); next.name += ' copy'; next.nodes = copied.nodes; next.interactions = copied.interactions.map(link => ({ ...link, action: { ...link.action, targetArtboardId: link.action.targetArtboardId === document.id ? next.id : link.action.targetArtboardId } }));
-  next.projectData.pages = [{ component: copied.components[0]! }]; next.projectData.styles = copied.css; delete next.projectData.dcCanvas; return next;
+  next.projectData.pages = [{ component: copied.components[0]! }]; next.projectData.styles = copied.css;
+  const { group } = canvasArtboardPlacement(next);
+  if (group) next.projectData.dcCanvas = { group };
+  else delete next.projectData.dcCanvas;
+  return next;
 }
 export function pasteLayers(document: ArtboardDocumentV1, clipboard: LayerClipboard, parentId?: string): ArtboardDocumentV1 {
   const next = structuredClone(document); if (parentId) assertEditable(next, [parentId]);
@@ -145,7 +150,10 @@ export function pasteLayers(document: ArtboardDocumentV1, clipboard: LayerClipbo
 }
 export function moveArtboard(document: ArtboardDocumentV1, x: number, y: number): ArtboardDocumentV1 {
   if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('INVALID_COORDINATES');
-  return { ...structuredClone(document), projectData: { ...structuredClone(document.projectData), dcCanvas: { x, y } } };
+  const next = structuredClone(document);
+  const home = next.projectData.dcCanvas;
+  next.projectData.dcCanvas = { ...(record(home) ? home : {}), x, y };
+  return next;
 }
 export function replaceText(document: ArtboardDocumentV1, ids: string[], text: string): ArtboardDocumentV1 {
   assertEditable(document, ids); const next = structuredClone(document);

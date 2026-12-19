@@ -130,6 +130,69 @@ test('an empty dcCanvas object retains ordinary row reorder rather than becoming
   await page.mouse.move(grip.x + 5, grip.y + 5); await page.mouse.down(); await page.mouse.move(grip.x + 5 + second.x - first.x, grip.y + 5, { steps: 5 }); await page.mouse.up();
   await expect.poll(() => revision(design)).toBe(3); expect((await core.readTask(design.project, design.taskId)).variants[0]!.artboards[1]!.id).toBe(design.artboard.id);
 });
+test('dragging between wrapped rows reorders only the matching functional group', async ({ page, design }) => {
+  const task = await core.readTask(design.project, design.taskId);
+  const variant = task.variants[0]!;
+  const secondRef = variant.artboards[1]!;
+  const second = core.ArtboardDocumentV1Schema.parse(JSON.parse(Buffer.from(await core.getObject(core.openTask(design.project, design.taskId), secondRef.object)).toString()));
+  const first = { ...design.artboard, projectData: { ...design.artboard.projectData, dcCanvas: { group: 'Users' } } };
+  const wrapped = Array.from({ length: 4 }, (_, index) => {
+    const artboard = { ...board(), name: `Users ${index + 2}` };
+    return { ...artboard, projectData: { ...artboard.projectData, dcCanvas: { group: 'Users' } } };
+  });
+  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [
+    { type: 'artboard.replace', artboard: first },
+    { type: 'artboard.replace', artboard: { ...second, projectData: { ...second.projectData, dcCanvas: { group: 'Workspaces' } } } },
+    ...wrapped.map(artboard => ({ type: 'artboard.create' as const, variantId: variant.id, artboard })),
+  ] });
+  await design.open({ properties: false, view: 'initial' });
+  const frame = (id: string) => page.locator(`[data-dc-artboard="${id}"]`);
+  const start = (await frame(first.id).boundingBox())!;
+  const last = (await frame(wrapped[3]!.id).boundingBox())!;
+  const other = (await frame(second.id).boundingBox())!;
+  expect(last.x).toBeCloseTo(start.x, 0);
+  expect(last.y).toBeGreaterThan(start.y + start.height);
+  expect(other.y).toBeGreaterThan(last.y + last.height);
+  const grip = (await page.getByRole('button', { name: 'Move artboard Page', exact: true }).boundingBox())!;
+  await page.mouse.move(grip.x + 5, grip.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + 5, grip.y + 5 + last.y - start.y, { steps: 5 });
+  await expect.poll(async () => (await frame(first.id).boundingBox())!.y).toBeCloseTo(last.y, 0);
+  expect(await revision(design)).toBe(2);
+  await page.mouse.up();
+  await expect.poll(() => revision(design)).toBe(3);
+  await expect(frame(first.id)).toHaveCSS('transform', 'none');
+  expect((await core.readTask(design.project, design.taskId)).variants[0]!.artboards.map(artboard => artboard.id)).toEqual([
+    wrapped[0]!.id, second.id, wrapped[1]!.id, wrapped[2]!.id, wrapped[3]!.id, first.id,
+  ]);
+  expect((await frame(first.id).boundingBox())!.y).toBeCloseTo(last.y, 0);
+  expect((await frame(second.id).boundingBox())!.y).toBeCloseTo(other.y, 0);
+});
+test('an external artboard deletion invalidates reorder targets before a held grip moves', async ({ page, design }) => {
+  const task = await core.readTask(design.project, design.taskId);
+  const variant = task.variants[0]!;
+  const third = { ...board(), name: 'Third' };
+  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.create', variantId: variant.id, artboard: third }] });
+  await design.open({ properties: false, view: 'initial' });
+  const grip = page.getByRole('button', { name: 'Move artboard Page', exact: true });
+  const obsolete = page.getByRole('button', { name: 'Move artboard Second', exact: true });
+  const start = (await grip.boundingBox())!;
+  const target = (await obsolete.boundingBox())!;
+  const errors: Error[] = [];
+  page.on('pageerror', error => errors.push(error));
+  let submissions = 0;
+  page.on('request', request => { if (request.url().endsWith('/commands') && request.postDataJSON()?.command === 'transaction apply') submissions++; });
+  await page.mouse.move(start.x + 5, start.y + 5);
+  await page.mouse.down();
+  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 2, operations: [{ type: 'artboard.delete', artboardId: variant.artboards[1]!.id }] });
+  await expect(obsolete).toHaveCount(0);
+  await expect(grip).toBeEnabled();
+  await page.mouse.move(target.x + 5, target.y + 5, { steps: 5 });
+  await page.mouse.up();
+  expect(errors).toEqual([]);
+  expect(submissions).toBe(0);
+  expect((await core.readTask(design.project, design.taskId)).variants[0]!.artboards.map(artboard => artboard.id)).toEqual([design.artboard.id, third.id]);
+});
 test('row reorder keeps actual layer selection and manipulation alive through edit and Undo', async ({ page, design }) => {
   await design.open({ properties: false, view: 'initial' });
   const active = page.locator(`[data-dc-artboard="${design.artboard.id}"]`);

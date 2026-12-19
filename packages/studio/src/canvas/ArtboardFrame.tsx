@@ -1,13 +1,13 @@
 import type { PointerEventHandler, ReactNode } from 'react';
 import { InlineLabel } from './InlineLabel.js';
 import { Icon } from './Icons.js';
-export function ArtboardFrame({ id, name, x, y, width, height, selected, pending, dragging, resetting, offset = 0, onSelect, onFocus, onRename, currentName, onExport, onMoveStart, onMove, onMoveEnd, onMoveCancel, children }: {
-  id: string; name: string; x: number; y: number; width: number; height: number; selected: boolean; pending: boolean; dragging: boolean; resetting: boolean; offset?: number;
+export function ArtboardFrame({ id, name, x, y, width, height, selected, pending, dragging, resetting, offsetX = 0, offsetY = 0, onSelect, onFocus, onRename, currentName, onExport, onMoveStart, onMove, onMoveEnd, onMoveCancel, children }: {
+  id: string; name: string; x: number; y: number; width: number; height: number; selected: boolean; pending: boolean; dragging: boolean; resetting: boolean; offsetX?: number; offsetY?: number;
   onSelect: () => void; onFocus: () => void;
   onRename: (name: string) => Promise<unknown>; currentName: () => string; onExport?: (() => void) | undefined;
   onMoveStart: PointerEventHandler<HTMLElement>; onMove: PointerEventHandler<HTMLElement>; onMoveEnd: PointerEventHandler<HTMLElement>; onMoveCancel: PointerEventHandler<HTMLElement>; children: ReactNode;
 }) {
-  return <article data-dc-artboard={id} data-dc-slot={id} className={`canvas-artboard${selected ? ' dc-selected' : ''}${dragging ? ' dc-dragging' : ''}`} style={{ position: 'absolute', left: x, top: y, width, height, transition: resetting ? 'none' : undefined, transform: offset ? `translateX(${offset}px)` : undefined }} onClick={onSelect}>
+  return <article data-dc-artboard={id} data-dc-slot={id} className={`canvas-artboard${selected ? ' dc-selected' : ''}${dragging ? ' dc-dragging' : ''}`} style={{ position: 'absolute', left: x, top: y, width, height, transition: resetting ? 'none' : undefined, transform: offsetX || offsetY ? `translate(${offsetX}px, ${offsetY}px)` : undefined }} onClick={onSelect}>
     <div className="dc-header" onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
       <div className="dc-labelrow"><button className="dc-grip" aria-label={`Move artboard ${name}`} title="Drag to reorder" disabled={pending && !dragging} onPointerDown={onMoveStart} onPointerMove={onMove} onPointerUp={onMoveEnd} onPointerCancel={onMoveCancel} onLostPointerCapture={onMoveCancel}><Icon name="grip" /></button><div className="dc-labeltext" onClick={onFocus} title="Click to focus"><InlineLabel name={name} label={`Artboard title ${name}`} pending={pending} currentName={currentName} onCommit={onRename} /></div></div>
       <div className="dc-btns">

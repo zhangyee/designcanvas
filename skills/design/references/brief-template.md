@@ -23,6 +23,8 @@ Prepare the following JSON as `brief` in `brief set`; all fields are required ex
 
 `navigation` contains `{ "from": "semantic-slot", "to": "semantic-slot" }` simple page links. Describe complex behavior using static state artboards. Include every required page/state and its actual target dimensions (maximum 30 artboards).
 
+In the displayed brief, group artboards by feature or flow. Within each group, list the main screen before its related steps and states. Use those group names as `canvasGroup` in the HTML artboard input.
+
 `missingAssets` contains `{ "purpose": "Hero image", "handling": "pending" }` until the user chooses exactly one of `network-search`, `imagegen`, or `placeholder`. A placeholder must describe its intended content/purpose in the design. Existing local assets need no network permission. Import acquired assets into the local task using CLI operations; do not embed remote URLs.
 
 Call `brief set` with `confirmed: false`, then `brief show`, and present the returned brief. Record its task ID and revision, then wait for the user's explicit confirmation. If the brief changes, repeat write/show/confirmation. `confirmed` is a persisted statement of the user's decision, never permission to infer that decision. Core intentionally permits low-level CLI calls; this skill owns the confirmation gate.

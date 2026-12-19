@@ -13,12 +13,12 @@ it('keeps the world point beneath the cursor when zooming and clamps the zoom', 
 it('fits negative mixed-size bounds with equal padding and centered spare room', () => {
   expect(fitBounds({ x: -500, y: -200, width: 1800, height: 600 }, { width: 1000, height: 800 }, 50)).toEqual({ x: 300, y: 350, zoom: .5 });
 });
-it('lays absent homes out using cumulative actual widths and preserves stored homes', () => {
+it('lays absent homes out using actual widths and avoids a stored home without moving it', () => {
   const a = { ...board(), width: 1400 }; const b = { ...board(), width: 320 }; const c = board(); c.projectData.dcCanvas = { x: -200, y: 90 };
   const manifest = { variants: [{ id: 'variant', artboards: [a, b, c] }] } as unknown as TaskReadView;
   expect(artboardLayouts(manifest, { [a.id]: a, [b.id]: b, [c.id]: c })).toEqual([
-    { id: a.id, variantId: 'variant', x: 0, y: 0, width: 1400, height: 600 },
-    { id: b.id, variantId: 'variant', x: 1448, y: 0, width: 320, height: 600 },
+    { id: a.id, variantId: 'variant', x: 648, y: 0, width: 1400, height: 600 },
+    { id: b.id, variantId: 'variant', x: 2096, y: 0, width: 320, height: 600 },
     { id: c.id, variantId: 'variant', x: -200, y: 90, width: 800, height: 600 },
   ]);
   expect(c.projectData.dcCanvas).toEqual({ x: -200, y: 90 });

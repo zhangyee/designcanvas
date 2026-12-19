@@ -5,10 +5,12 @@ import { board, ids } from './editing-fixture.js';
 it('deep copies board identities, metadata, self-navigation and CSS references consistently', () => {
   const doc = board(); const layer = layers(doc)[0]!; layer.component.attributes = { 'data-dc-id': layer.id, id: 'hero' };
   doc.projectData.styles = '#hero:hover{color:red}'; doc.interactions = [{ triggerNodeId: layer.id, event: 'click', action: { type: 'navigate', targetArtboardId: doc.id } }];
+  doc.projectData.dcCanvas = { x: 120, y: 270, group: 'Overview' };
   const copy = duplicateArtboard(doc); const node = layers(copy)[0]!;
   expect(copy.nodes.map(item => item.id)).not.toContain(layer.id);
   expect(copy.interactions[0]).toMatchObject({ triggerNodeId: node.id, action: { targetArtboardId: copy.id } });
   expect(copy.projectData.styles).toContain(`#${(node.component.attributes as Record<string, string>).id}:hover`);
+  expect(copy.projectData.dcCanvas).toEqual({ group: 'Overview' });
   expect(doc.interactions[0]!.triggerNodeId).toBe(layer.id);
 });
 it('moves pixels in Free but reorders children in Row and Column without absolute positioning', () => {
@@ -76,8 +78,11 @@ it('aligns Free layer geometry and uses flow container alignment', () => {
   expect(operations[0]!.type).toBe('artboard.replace');
 });
 it('stores artboard coordinates in canonical project data without changing node geometry', () => {
-  const doc = board(); const next = moveArtboard(doc, 50, 90);
-  expect(next.projectData.dcCanvas).toEqual({ x: 50, y: 90 }); expect(next.nodes).toEqual(doc.nodes); expect(doc.projectData.dcCanvas).toBeUndefined();
+  const doc = board(); doc.projectData.dcCanvas = { x: 100, group: 'Users' };
+  const next = moveArtboard(doc, 50, 90);
+  expect(next.projectData.dcCanvas).toEqual({ x: 50, y: 90, group: 'Users' });
+  expect(next.nodes).toEqual(doc.nodes);
+  expect(doc.projectData.dcCanvas).toEqual({ x: 100, group: 'Users' });
 });
 it('text replacement removes obsolete child identities and image replacement updates the rendered source', () => {
   const doc = layerCommand(board(), { type: 'group', ids: ids.slice(0, 2) }); const group = layers(doc)[0]!.id;

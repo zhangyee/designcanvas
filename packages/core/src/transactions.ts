@@ -32,6 +32,8 @@ export interface TransactionOptions {
   onCommitPhase?: (phase: CommitFault) => void | Promise<void>;
   /** Optional precommit renderer hook. Output must match the safe deterministic core projection. */
   projectArtboard?: (document: ArtboardDocumentV1) => string | Promise<string>;
+  /** Keep omitted canvas metadata when a command replaces artboard content from HTML. */
+  preserveCanvasMetadataOnReplace?: boolean;
   /** Internal command response capture, detached while the task lock is held.
    * This does not change the public transaction result envelope. */
   captureCommittedManifest?: (manifest: TaskManifestV1) => void;
@@ -304,7 +306,14 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
         }
         case 'artboard.replace': {
           const previous = await load(operation.artboard.id);
-          documents.set(operation.artboard.id, { ...structuredClone(operation.artboard), artboardRevision: previous.artboardRevision });
+          const replacement = structuredClone(operation.artboard);
+          if (options.preserveCanvasMetadataOnReplace) {
+            const canvas = replacement.projectData.dcCanvas;
+            const previousCanvas = previous.projectData.dcCanvas;
+            if (canvas === undefined && previousCanvas !== undefined) replacement.projectData.dcCanvas = structuredClone(previousCanvas);
+            else if (object(canvas) && object(previousCanvas)) replacement.projectData.dcCanvas = { ...structuredClone(previousCanvas), ...canvas };
+          }
+          documents.set(replacement.id, { ...replacement, artboardRevision: previous.artboardRevision });
           changed.add(operation.artboard.id); structural.add(operation.artboard.id); break;
         }
         case 'artboard.delete': {

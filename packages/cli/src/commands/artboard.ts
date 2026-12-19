@@ -6,11 +6,22 @@ import { parseInput } from '../io.js';
 import { Name, RevisionInput, TaskInput } from './schema.js';
 import type { Command } from './index.js';
 
-const HtmlArtboard = z.object({ id: UuidSchema.optional(), name: Name, semanticSlot: Name, width: z.number().finite().positive(), height: z.number().finite().positive(), html: z.string() }).strict();
+const HtmlArtboard = z.object({
+  id: UuidSchema.optional(),
+  name: Name,
+  semanticSlot: Name,
+  width: z.number().finite().positive(),
+  height: z.number().finite().positive(),
+  html: z.string(),
+  canvasGroup: z.string().trim().min(1).optional(),
+}).strict();
 const ArtboardInput = z.union([ArtboardDocumentV1Schema, HtmlArtboard]);
-function document(input: unknown): ArtboardDocumentV1 {
-  const value = parseInput(ArtboardInput, input);
-  return 'html' in value ? importArtboardHtml({ name: value.name, semanticSlot: value.semanticSlot, width: value.width, height: value.height, html: value.html, ...(value.id === undefined ? {} : { id: value.id }) }) : value;
+function document(value: z.infer<typeof ArtboardInput>): ArtboardDocumentV1 {
+  if (!('html' in value)) return value;
+  const { id, name, semanticSlot, width, height, html, canvasGroup } = value;
+  const artboard = importArtboardHtml({ name, semanticSlot, width, height, html, ...(id === undefined ? {} : { id }) });
+  if (canvasGroup !== undefined) artboard.projectData.dcCanvas = { group: canvasGroup };
+  return artboard;
 }
 
 export const artboardCommands: Record<string, Command> = {
@@ -24,7 +35,7 @@ export const artboardCommands: Record<string, Command> = {
     const results = [];
     for (const item of value.artboards) {
       try {
-        const artboard = document(item);
+        const artboard = document(parseInput(ArtboardInput, item));
         const commit = await applyTransaction(project, { schemaVersion: 1, taskId: value.taskId, baseTaskRevision: revision, operations: [{ type: 'artboard.create', variantId: value.variantId, artboard }] });
         revision = commit.revision;
         results.push(successEnvelope({ artboardId: artboard.id, name: artboard.name, revision }));
@@ -39,9 +50,11 @@ export const artboardCommands: Record<string, Command> = {
     return manifest.variants.filter(variant => value.variantId === undefined || variant.id === value.variantId).flatMap(variant => variant.artboards.map(artboard => ({ ...artboard, variantId: variant.id, variantNumber: variant.number })));
   } },
   'artboard replace': { async execute(project, input) {
-    const value = parseInput(RevisionInput.extend({ artboard: ArtboardInput }), input); const artboard = document(value.artboard);
-    if ('html' in value.artboard && value.artboard.id === undefined) throw new DesignCanvasError('INVALID_INPUT', 'Replacement requires the existing artboard ID');
-    return applyTransaction(project, { schemaVersion: 1, taskId: value.taskId, baseTaskRevision: value.baseTaskRevision, operations: [{ type: 'artboard.replace', artboard }] });
+    const { taskId, baseTaskRevision, artboard: source } = parseInput(RevisionInput.extend({ artboard: ArtboardInput }), input);
+    const artboard = document(source);
+    const html = 'html' in source;
+    if (html && source.id === undefined) throw new DesignCanvasError('INVALID_INPUT', 'Replacement requires the existing artboard ID');
+    return applyTransaction(project, { schemaVersion: 1, taskId, baseTaskRevision, operations: [{ type: 'artboard.replace', artboard }] }, { preserveCanvasMetadataOnReplace: html });
   } },
   'artboard export-html': { async execute(project, input) { const { taskId, artboardId } = parseInput(TaskInput.extend({ artboardId: UuidSchema }), input); return { artboardId, html: await ensureArtboardProjection(project, taskId, artboardId) }; } },
 };
