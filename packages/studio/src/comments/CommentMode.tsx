@@ -1,4 +1,5 @@
 import { createContext, useEffect, useState, useSyncExternalStore } from 'react';
+import type { CSSProperties } from 'react';
 import type { CommentAnchorV1, CommentV1 } from '@designcanvas/core';
 import type { CommentHost } from './CommentHost.js';
 import type { CommentTargetContext } from './attach-comment-targets.js';
@@ -6,6 +7,7 @@ import { CommentTray } from './CommentTray.js';
 import { renderedFrame } from '../annotations/rendered-frame.js';
 import type { Region } from '../annotations/hit-test.js';
 import { visibleFrameRect } from '../annotations/hit-test.js';
+import { Icon } from '../canvas/Icons.js';
 export const CommentTargets = createContext<(CommentTargetContext & { onAnchor: (anchor: CommentAnchorV1) => void }) | undefined>(undefined);
 export function CommentMode({ enabled, host, taskId, onClose, context, anchor, baseRevision, hover, notice, onClearAnchor }: {
   enabled: boolean; host: CommentHost; taskId: string; onClose: () => void;
@@ -16,7 +18,9 @@ export function CommentMode({ enabled, host, taskId, onClose, context, anchor, b
   const [markers, setMarkers] = useState<{ id: string; x: number; y: number; number: number }[]>([]);
   useEffect(() => { if (anchor) { setBody(''); setError(''); } }, [anchor, host]);
   // Poll independently of canonical SSE; a design-only change also recomputes staleness.
-  const revision = context.state().manifest?.taskRevision;
+  const state = context.state();
+  const revision = state.manifest?.taskRevision;
+  const artboardNames = new Map(state.manifest?.variants.flatMap(variant => variant.artboards.map(board => [board.id, board.name] as const)));
   useEffect(() => {
     let disposed = false; let timer: ReturnType<typeof setTimeout> | undefined;
     const refresh = async () => {
@@ -45,26 +49,56 @@ export function CommentMode({ enabled, host, taskId, onClose, context, anchor, b
     }; update(); const timer = setInterval(update, 200); return () => clearInterval(timer);
   }, [enabled, context, snapshot]);
   const mutate = async (action: () => Promise<unknown>) => { if (busy) return false; setBusy(true); setError(''); try { await action(); return true; } catch { setError('Comments changed or could not be saved. Review the current comments and retry explicitly.'); return false; } finally { setBusy(false); } };
-  const copy = async (comment: CommentV1) => { try { await navigator.clipboard.writeText(`Design task ${taskId}, artboard ${comment.anchor.artboardId}${comment.anchor.nodeId ? `, node ${comment.anchor.nodeId}` : ''}${comment.anchor.region ? `, region ${JSON.stringify(comment.anchor.region)}` : ''}, task revision ${comment.anchor.baseTaskRevision}, comment ${comment.id}:\n${comment.body}`); } catch { setError('Copy unavailable. Select and copy the comment text.'); } };
+  const copy = async (comments: CommentV1[]) => {
+    const sections = comments.map(comment => {
+      const { artboardId, nodeId, region, baseTaskRevision, baseArtboardRevision } = comment.anchor;
+      const stale = snapshot.staleIds.includes(comment.id) || baseTaskRevision !== revision;
+      const target = [`Comment ${comment.id}`, `artboard ${artboardId}`];
+      if (nodeId) target.push(`node ${nodeId}`);
+      if (region) target.push(`region ${JSON.stringify(region)}`);
+      target.push(`task revision ${baseTaskRevision}`, `artboard revision ${baseArtboardRevision}`);
+      if (stale) target.push('Stale anchor');
+      const body = comment.body.split(/\r\n|\r|\n/).map(line => `> ${line}`).join('\n');
+      return `${target.join(' · ')}\n${body}`;
+    });
+    const prompt = [`Design task ${taskId}`, 'Address only the Studio comments listed below. Check each anchor against the current design first. If a stale anchor cannot be verified, report the conflict. Resolve only comments you address.', ...sections].join('\n\n');
+    try { await navigator.clipboard.writeText(prompt); }
+    catch { return prompt; }
+  };
   const anchorFrame = anchor ? [...context.shell.querySelectorAll('iframe')].find(frame => frame.closest('[data-dc-artboard]')?.getAttribute('data-dc-artboard') === anchor.artboardId) : undefined;
-  const anchorBoard = anchor ? context.state().artboards[anchor.artboardId] : undefined;
+  const anchorBoard = anchor ? state.artboards[anchor.artboardId] : undefined;
   const frameRect = anchorFrame?.getBoundingClientRect();
   const anchorRect = anchor?.nodeId ? anchorFrame?.contentDocument?.querySelector(`[data-dc-id="${anchor.nodeId}"]`)?.getBoundingClientRect() : anchor?.region;
-  const composer = frameRect && anchorBoard ? { left: Math.max(16, Math.min(window.innerWidth - 620, frameRect.x + (anchorRect?.x ?? 20) * frameRect.width / anchorBoard.width + 20)), top: Math.max(118, Math.min(window.innerHeight - 260, frameRect.y + (anchorRect?.y ?? 20) * frameRect.height / anchorBoard.height + 24)) } : undefined;
+  const composer = frameRect && anchorBoard ? {
+    '--comment-anchor-x': `${frameRect.x + (anchorRect?.x ?? 20) * frameRect.width / anchorBoard.width + 20}px`,
+    '--comment-anchor-y': `${frameRect.y + (anchorRect?.y ?? 20) * frameRect.height / anchorBoard.height + 24}px`,
+  } as CSSProperties : undefined;
   const invalid = baseRevision !== snapshot.revision || anchor?.baseTaskRevision !== revision;
   return <div hidden={!enabled} className="comment-mode" data-dc-comment-chrome="">
     {(error || notice) && <p className="comment-error" role="alert">{error || notice}</p>}
     {hover && !anchor && <div className="comment-hover" style={{ left: hover.x, top: hover.y, width: hover.width, height: hover.height }} />}
     {markers.map(marker => <button type="button" key={marker.id} onClick={() => context.shell.querySelector(`[data-comment-id="${marker.id}"]`)?.scrollIntoView({ block: 'nearest' })} className="comment-marker" style={{ left: marker.x, top: marker.y }} aria-label={`Comment ${marker.number}`}>{marker.number}</button>)}
-    <CommentTray onClose={onClose} comments={snapshot.comments} staleIds={snapshot.staleIds} revision={snapshot.revision} busy={busy} onCopy={comment => { void copy(comment); }}
+    <CommentTray onClose={onClose} comments={snapshot.comments} staleIds={snapshot.staleIds} artboardNames={artboardNames} revision={snapshot.revision} busy={busy} onCopy={copy}
       onResolve={(commentId, baseRevision, status) => { void mutate(() => host.update(taskId, { commentId, baseRevision, status, resolvedBy: 'user' })); }}
       onDelete={(commentId, baseRevision) => { void mutate(() => host.remove(taskId, { commentId, baseRevision })); }}
       onEdit={(commentId, body, baseRevision) => mutate(() => host.update(taskId, { commentId, body, baseRevision }))} />
     {anchor && <form role="dialog" aria-label="New comment" className="comment-composer" style={composer} onSubmit={event => { event.preventDefault(); if (!invalid && body.trim()) void mutate(() => host.create(taskId, { baseRevision, anchor, body })).then(saved => { if (saved) onClearAnchor(); }); }}>
-      <label>Comment body<textarea aria-label="Comment body" autoFocus maxLength={4096} value={body} onChange={event => setBody(event.target.value)} /></label>
-      <small>{anchor.nodeId ? 'Element' : anchor.region ? 'Region' : 'Artboard'} comment · {body.length}/4096</small>
+      <header className="comment-composer-header">
+        <span className="comment-composer-icon"><Icon name="comment" /></span>
+        <div>
+          <h2>New comment</h2>
+          <p>{anchor.nodeId ? 'Element' : anchor.region ? 'Region' : 'Artboard'}{anchorBoard && ` · ${anchorBoard.name}`}</p>
+        </div>
+      </header>
+      <textarea aria-label="Comment body" placeholder="Write your feedback…" autoFocus maxLength={4096} value={body} onChange={event => setBody(event.target.value)} />
       {invalid && <p role="alert">Design or comments changed. Cancel and choose the anchor again.</p>}
-      <button disabled={busy || invalid || !body.trim()} type="submit">Save comment</button><button disabled={busy} type="button" onClick={onClearAnchor}>Cancel comment</button>
+      <footer className="comment-composer-footer">
+        <small>{body.length}/4096</small>
+        <div className="comment-form-actions">
+          <button disabled={busy} type="button" onClick={onClearAnchor} aria-label="Cancel comment">Cancel</button>
+          <button className="comment-primary" disabled={busy || invalid || !body.trim()} type="submit">Save comment</button>
+        </div>
+      </footer>
     </form>}
   </div>;
 }

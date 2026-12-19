@@ -85,6 +85,74 @@ test('body edits survive tray close, copy is local, and delete preserves canonic
   await page.getByRole('button', { name: 'Delete comment', exact: true }).click(); await expect.poll(async () => (await core.readComments(design.project, design.taskId)).comments).toEqual([]);
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
 });
+test('copies selected open comments together with their saved anchors and leaves them open', async ({ page, design, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const { project, taskId, artboard } = design;
+  const anchor = { artboardId: artboard.id, nodeId: artboard.nodes[0]!.id, baseTaskRevision: 1, baseArtboardRevision: 1 };
+  const first = await core.createComment(project, taskId, { baseRevision: 0, anchor, body: 'Review the old navigation' });
+  await core.applyTransaction(project, { schemaVersion: 1, taskId, baseTaskRevision: 1, operations: [{ type: 'task.rename', name: 'Current design' }] });
+  const current = { ...anchor, baseTaskRevision: 2 };
+  const region = await core.createComment(project, taskId, {
+    baseRevision: 1,
+    anchor: { artboardId: artboard.id, region: { x: 14, y: 24, width: 40, height: 60 }, baseTaskRevision: 2, baseArtboardRevision: 1 },
+    body: 'Review this area',
+  });
+  await core.createComment(project, taskId, { baseRevision: 2, anchor: current, body: 'Unselected comment' });
+  const resolved = await core.createComment(project, taskId, { baseRevision: 3, anchor: current, body: 'Resolved comment' });
+  await core.updateComment(project, taskId, { baseRevision: 4, commentId: resolved.comment.id, status: 'resolved', resolvedBy: 'user' });
+  const saved = await core.readComments(project, taskId);
+  await design.open({ properties: false });
+  await page.getByRole('button', { name: 'Comments', exact: true }).click();
+  const tray = page.getByRole('complementary', { name: 'Comments tray' });
+  const copy = tray.getByRole('button', { name: 'Copy for sending', exact: true });
+  await expect(copy).toBeDisabled({ timeout: 2000 });
+  await expect(tray.getByRole('checkbox')).toHaveCount(3);
+  await tray.getByRole('button', { name: 'Select all', exact: true }).click();
+  await tray.getByRole('article').filter({ hasText: 'Unselected comment' }).getByRole('checkbox').uncheck();
+  const selected = tray.locator(`[data-comment-id="${region.comment.id}"]`);
+  await selected.getByRole('button', { name: 'Edit comment', exact: true }).click();
+  await selected.getByRole('textbox', { name: 'Edit comment body' }).fill('Unsaved change');
+  await expect(copy).toBeDisabled({ timeout: 2000 });
+  await expect(tray.getByText('Save or cancel the selected edit before copying.')).toBeVisible();
+  await selected.getByRole('button', { name: 'Cancel edit', exact: true }).click();
+  await expect(copy).toBeEnabled();
+  await tray.getByRole('article').filter({ hasText: 'Unselected comment' }).getByRole('button', { name: 'Edit comment', exact: true }).click();
+  await expect(copy).toBeEnabled();
+  await copy.click();
+  await expect(tray.getByRole('status')).toContainText('Paste into the original design conversation');
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied).toContain(`Design task ${taskId}`);
+  for (const value of [first.comment.id, region.comment.id, artboard.id, anchor.nodeId, 'Review the old navigation', 'Review this area', 'Stale anchor', 'task revision 1', 'task revision 2', 'artboard revision 1', '"width":40']) expect(copied).toContain(value);
+  expect(copied).not.toContain('Unselected comment');
+  expect(copied).not.toContain('Resolved comment');
+  expect(await core.readComments(project, taskId)).toEqual(saved);
+  expect((await core.readTask(project, taskId)).taskRevision).toBe(2);
+});
+test('keeps the full selected prompt available when clipboard access is refused', async ({ page, design }) => {
+  await page.addInitScript(() => {
+    navigator.clipboard.writeText = async () => { throw new DOMException('Denied', 'NotAllowedError'); };
+  });
+  await page.setViewportSize({ width: 390, height: 400 });
+  const { project, taskId, artboard } = design;
+  const anchor = { artboardId: artboard.id, nodeId: artboard.nodes[0]!.id, baseTaskRevision: 1, baseArtboardRevision: 1 };
+  const first = await core.createComment(project, taskId, { baseRevision: 0, anchor, body: 'First selected comment' });
+  const second = await core.createComment(project, taskId, { baseRevision: 1, anchor, body: 'Second selected comment' });
+  await design.open({ properties: false, view: 'initial' });
+  await page.getByRole('button', { name: 'Comments', exact: true }).click();
+  const tray = page.getByRole('complementary', { name: 'Comments tray' });
+  await tray.getByRole('button', { name: 'Select all', exact: true }).click();
+  await tray.getByRole('button', { name: 'Copy for sending' }).press('Enter');
+  await expect(tray.getByRole('alert')).toContainText('Clipboard access is unavailable');
+  const prepared = tray.getByRole('textbox', { name: 'Prepared comment prompt' });
+  await expect(prepared).toBeInViewport({ ratio: 1, timeout: 2000 });
+  await page.keyboard.press('Tab');
+  await expect(prepared).toBeFocused();
+  await expect(prepared).toHaveAttribute('readonly', '');
+  const prompt = await prepared.inputValue();
+  for (const value of [taskId, artboard.id, anchor.nodeId, first.comment.id, second.comment.id, 'First selected comment', 'Second selected comment']) expect(prompt).toContain(value);
+  await expect(tray.getByRole('status')).toHaveCount(0);
+  expect((await core.readComments(project, taskId)).revision).toBe(2);
+});
 test('comment mode takes gesture ownership from Hand and preserves an unfinished composer', async ({ page, design }) => {
   await design.open({ properties: false, view: 'initial' }); await page.getByRole('button', { name: 'Hand', exact: true }).click(); await page.getByRole('button', { name: 'Comments', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Hand', exact: true })).toHaveAttribute('aria-pressed', 'false');
@@ -98,7 +166,7 @@ test('real pin click reveals the existing tray item without creating an anchor',
   await design.open({ properties: false, view: 'initial' }); await page.getByRole('button', { name: 'Comments', exact: true }).click();
   const pin = page.getByRole('button', { name: 'Comment 14', exact: true }); await expect(pin).toBeVisible(); const bounds = (await pin.boundingBox())!;
   await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-  await expect.poll(() => page.locator('.comment-tray').evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+  await expect.poll(() => page.locator('.comment-list').evaluate(element => element.scrollTop)).toBeGreaterThan(0);
   await expect(page.locator('.comment-item').last()).toBeInViewport({ ratio: 1 });
   await expect(page.getByRole('dialog', { name: 'New comment' })).toHaveCount(0); expect((await core.readComments(design.project, design.taskId)).revision).toBe(14); expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
 });
