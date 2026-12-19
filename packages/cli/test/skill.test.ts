@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { openProject } from '@designcanvas/core';
 import { manageSkill } from '../src/commands/skill.js';
+import { bundleDigest, canonicalJSON, runtimeDigest, sha256, webkitCapturePath, type DistributionManifestV1, type RuntimeIdentityV1 } from '../src/distribution/manifest.js';
 import { fixture } from './cli-fixture.js';
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -38,6 +39,33 @@ it('installs without canonical initialization and emits one JSON envelope', asyn
   expect(result.stderr).toBe('');
   expect(await readFile(join(destination(project), 'references/brief-template.md'), 'utf8')).toContain('goal');
   await expect(lstat(join(project, '.designcanvas'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('upgrades a proven managed Skill from before the WebKit helper was packaged', async () => {
+  const { project, cli } = await fixture();
+  expect((await cli(['skill', 'install'])).exitCode).toBe(0);
+  const skill = destination(project);
+  const before = join(skill, 'runtime/cli', webkitCapturePath);
+  const identityPath = 'runtime/cli/dist/runtime-identity.json';
+  const runtime: RuntimeIdentityV1 = JSON.parse(await readFile(join(skill, identityPath), 'utf8'));
+  const bundle: DistributionManifestV1 = JSON.parse(await readFile(join(skill, 'bundle.json'), 'utf8'));
+  await unlink(before);
+  runtime.files = runtime.files.filter(file => file.path !== webkitCapturePath);
+  runtime.runtimeDigest = runtimeDigest(runtime.files);
+  const identityBytes = Buffer.from(canonicalJSON(runtime) + '\n');
+  await writeFile(join(skill, identityPath), identityBytes);
+  bundle.files = bundle.files.filter(file => file.path !== 'runtime/cli/' + webkitCapturePath)
+    .map(file => file.path === identityPath ? { ...file, size: identityBytes.length, sha256: sha256(identityBytes) } : file);
+  bundle.runtimeDigest = runtime.runtimeDigest;
+  bundle.bundleDigest = bundleDigest({ sourceRevision: bundle.sourceRevision, buildKind: bundle.buildKind }, bundle.runtimeDigest, bundle.files);
+  const bundleBytes = Buffer.from(canonicalJSON(bundle) + '\n');
+  await writeFile(join(skill, 'bundle.json'), bundleBytes);
+  const receiptPath = join(project, '.agents/skills/.designcanvas-receipt');
+  const receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
+  await writeFile(receiptPath, JSON.stringify({ ...receipt, manifest: bundle, files: ['bundle.json', ...bundle.files.map(file => file.path)], bundleSha256: sha256(bundleBytes) }));
+  const result = await cli(['skill', 'upgrade']);
+  expect(result.envelope, result.stdout + result.stderr).toMatchObject({ ok: true, data: { changed: true } });
+  expect((await lstat(before)).mode & 0o100).toBe(0o100);
 });
 
 it('links only to an explicit external test project and unlink restores copied files', async () => {

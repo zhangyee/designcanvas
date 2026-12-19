@@ -2,7 +2,7 @@ import { exportNames } from './naming.js';
 import { finishExport, validateExportMetadata } from './metadata.js';
 import { constants as bufferConstants } from 'node:buffer';
 import { writeFile } from 'node:fs/promises';
-import { createCaptionAtlas, readCaptionRegions, presentationBounds, type CaptionRegion, type CaptionAtlas } from './canvas-presentation.js';
+import { createCaptionAtlas, presentationBounds, type CaptionRegion, type CaptionAtlas } from './canvas-presentation.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { PDFDocument, PDFNumber, PDFName, PDFRawStream, decodePDFRawStream, rgb, clip, endPath, popGraphicsState, pushGraphicsState, rectangle } from 'pdf-lib';
@@ -11,7 +11,7 @@ import type { JsonValue, ProjectContext } from '@designcanvas/core';
 import { prepareExport, validateExportOptions } from './prepare.js';
 import type { ExportInput, ItemResult } from './prepare.js';
 import type { ExportReport } from './png.js';
-import { captureArtboard, closeExportTab, createExportTab } from './orca-capture.js';
+import { openExportCapture } from './capture.js';
 import { startStagingServer } from './staging-server.js';
 import { createExportStaging, sweepExportStaging } from './staging-area.js';
 import { openPublisher } from './secure-publisher.js';
@@ -120,7 +120,7 @@ export function planPdfCapture(logicalSize: Size): { captureScale: PdfScale; vie
   // boundary roundoff; both metadata and serialized PDF retain the hard cap.
   const pageSize = { width: Math.min(14400, width * pageScale), height: Math.min(14400, height * pageScale) };
   for (const captureScale of [2, 1, 0.5, 0.25] as const) {
-    // Orca requires integral viewport dimensions. Reciprocal-scale multiples
+    // Capture requires integral viewport dimensions. Reciprocal-scale multiples
     // avoid depending on browser rounding when capturing below 1x.
     const quantum = captureScale < 1 ? 1 / captureScale : 1;
     const viewport = { width: Math.ceil(width / quantum) * quantum, height: Math.ceil(height / quantum) * quantum };
@@ -153,7 +153,9 @@ export async function exportPdf(project: ProjectContext, input: ExportInput): Pr
   const names = exportNames('pdf', input);
   await sweepExportStaging(); const area = await createExportStaging();
   let publisher: Awaited<ReturnType<typeof openPublisher>> | undefined;
-  let server: Awaited<ReturnType<typeof startStagingServer>> | undefined; let pageId: string | undefined; let keepOwnership = false;
+  let server: Awaited<ReturnType<typeof startStagingServer>> | undefined;
+  let renderer: Awaited<ReturnType<typeof openExportCapture>> | undefined;
+  let keepOwnership = false;
   try {
     const prepared = await prepareExport(project, input, 'pdf', area.root);
     const sections = input.pdfLayout === 'canvas' ? canonicalCanvasSections(prepared.manifest, prepared.documents, input.canvasPresentation?.zoom) : [];
@@ -183,13 +185,11 @@ export async function exportPdf(project: ProjectContext, input: ExportInput): Pr
         const atlasProjection = atlas ? `${randomUUID()}.dc.html` : undefined;
         if (atlas) await writeFile(join(area.root, atlasProjection!), atlas.html, { mode: 0o600, flag: 'wx' });
         server = await startStagingServer({ root: area.root, token: randomBytes(32).toString('base64url') });
-        pageId = await createExportTab(project.root);
-        await area.recordPage({ id: pageId, worktree: project.root, url: 'about:blank' });
+        renderer = await openExportCapture(project.root, area);
         if (atlas) {
           try {
             const pageUrl = `${server.prefix}/${atlasProjection!}`;
-            const png = await captureArtboard({ beforeNavigate: url => area.recordPage({ id: pageId!, worktree: project.root, url }), pageId, worktree: project.root, pageUrl, width: atlas.width, height: atlas.height, scale: atlas.captureScale });
-            const regions = await readCaptionRegions(atlas, { pageId, worktree: project.root, pageUrl });
+            const { png, regions } = await renderer.captureCaptions({ pageUrl, width: atlas.width, height: atlas.height, scale: atlas.captureScale }, atlas);
             canvasPlan = planCanvasPdf(presentationBounds(canvasBoards, regions, atlas.presentation.zoom));
             captions = { atlas, png, regions };
           } catch (error) { if (publicationAborted(error)) throw error; captionError = error; }
@@ -201,7 +201,7 @@ export async function exportPdf(project: ProjectContext, input: ExportInput): Pr
             const capture = planPdfCapture({ width: board.width, height: board.height });
             result.captureScale = capture.captureScale; result.pixelSize = capture.pixelSize; result.pageSize = canvasPlan?.pageSize ?? capture.pageSize;
             const pageUrl = `${server.prefix}/${board.projection}`;
-            const png = await captureArtboard({ beforeNavigate: url => area.recordPage({ id: pageId!, worktree: project.root, url }), pageId, worktree: project.root, pageUrl, ...capture.viewport, scale: capture.captureScale });
+            const png = await renderer.capture({ pageUrl, ...capture.viewport, scale: capture.captureScale });
             pages.push({ artboardId: board.artboardId, png, logicalSize: result.logicalSize!, pageSize: capture.pageSize, captureScale: capture.captureScale }); result.ok = true;
           } catch (error) { if (publicationAborted(error)) throw error; result.error = exportFailure(error); }
         }
@@ -227,7 +227,7 @@ export async function exportPdf(project: ProjectContext, input: ExportInput): Pr
       throw new DesignCanvasError(error.code, error.message, { details: { schemaVersion: 1, taskId: input.taskId, taskRevision: prepared.manifest.taskRevision, format: 'pdf', scale: 2, results: failed, rolledBack: outcome.rolledBack, affectedDestinations: outcome.affectedDestinations } as unknown as JsonValue });
     }
   } finally {
-    if (pageId) { try { await closeExportTab(pageId, project.root); } catch { keepOwnership = true; } }
+    try { await renderer?.close(); } catch { keepOwnership = true; }
     try { await server?.close(); } finally { await publisher?.close(); if (!keepOwnership) await area.close(); }
   }
 }

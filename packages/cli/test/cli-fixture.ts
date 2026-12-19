@@ -26,7 +26,7 @@ export async function fixture(localBin = false, options: { fakeOrca?: boolean } 
       else flags.push('--input', '-');
     }
     return new Promise<{ stdout: string; stderr: string; exitCode: number | null; envelope: any }>((done, reject) => {
-      const child = spawn(localBin ? resolve('node_modules/.bin/designcanvas-cli') : process.execPath, [...(localBin ? [] : [bin]), ...args, ...flags], { cwd: project, env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: runtime, ...(options.fakeOrca ? { ORCA_CLI_COMMAND: resolve('packages/cli/test/fixtures/fake-orca.mjs'), FAKE_ORCA_LOG: join(root, 'orca.log'), FAKE_ORCA_MODE: 'export', FAKE_ORCA_PROJECT: project } : {}) }, stdio: ['pipe', 'pipe', 'pipe'] });
+      const child = spawn(localBin ? resolve('node_modules/.bin/designcanvas-cli') : process.execPath, [...(localBin ? [] : [bin]), ...args, ...flags], { cwd: project, env: { ...process.env, DESIGNCANVAS_RUNTIME_ROOT: runtime, ...(options.fakeOrca ? { DESIGNCANVAS_EXPORT_BACKEND: 'orca', ORCA_CLI_COMMAND: resolve('packages/cli/test/fixtures/fake-orca.mjs'), FAKE_ORCA_LOG: join(root, 'orca.log'), FAKE_ORCA_MODE: 'export', FAKE_ORCA_PROJECT: project } : {}) }, stdio: ['pipe', 'pipe', 'pipe'] });
       let stdout = ''; let stderr = '';
       child.stdout.on('data', chunk => { stdout += String(chunk); });
       child.stderr.on('data', chunk => { stderr += String(chunk); });

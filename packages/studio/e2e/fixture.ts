@@ -23,8 +23,9 @@ async function smoothPan(page: Page, x: number, y: number) {
   await page.locator('.canvas-viewport').dispatchEvent('wheel', { deltaX: x - .5, deltaY: 0 });
 }
 export const confirmedBrief: core.BriefV1 = { schemaVersion: 1, goal: 'Edit design', audience: 'Designers', designType: 'web', target: { width: 800, height: 600 }, artboards: [{ name: 'Page', semanticSlot: 'page', width: 800, height: 600 }], designSystem: [], assets: [], preserve: [], mayChange: [], contentAssumptions: [], navigation: [], missingAssets: [], confirmed: true };
-export const test = base.extend<{ design: { project: core.ProjectContext; taskId: string; artboard: core.ArtboardDocumentV1; origin: string; open: (options?: { properties?: boolean; view?: 'initial' | 'editing'; layersExpanded?: boolean }) => Promise<void> } }>({
-  design: async ({ page }, use) => {
+export const test = base.extend<{ nativeExport: boolean; design: { project: core.ProjectContext; taskId: string; artboard: core.ArtboardDocumentV1; origin: string; open: (options?: { properties?: boolean; view?: 'initial' | 'editing'; layersExpanded?: boolean }) => Promise<void> } }>({
+  nativeExport: [false, { option: true }],
+  design: async ({ page, nativeExport }, use) => {
     const browserErrors: string[] = [];
     page.on('pageerror', error => { browserErrors.push(error.message); console.error('Browser error:', error.stack); });
     page.on('console', message => { if (message.type() === 'error') console.error('Browser console:', message.text()); });
@@ -33,12 +34,13 @@ export const test = base.extend<{ design: { project: core.ProjectContext; taskId
     const project = await core.initializeProject(root, { runtimeRoot: join(root, 'runtime') });
     const task = await core.createTask(project, { name: 'Editing test' }); const artboard = board();
     await core.applyTransaction(project, { schemaVersion: 1, taskId: task.taskId, baseTaskRevision: 0, operations: [{ type: 'brief.set', brief: confirmedBrief }, { type: 'variant.create', variantId: crypto.randomUUID(), artboards: [artboard, { ...board(), name: 'Second' }] }] });
-    // Only the screenshot host is faked; server, canonical data and secure publication remain real.
-    const fake = { ORCA_CLI_COMMAND: resolve('packages/cli/test/fixtures/fake-orca.mjs'), FAKE_ORCA_MODE: 'export', FAKE_ORCA_PROJECT: root, FAKE_ORCA_LOG: join(root, 'orca.log') };
-    const previous = Object.fromEntries(Object.keys(fake).map(key => [key, process.env[key]]));
-    Object.assign(process.env, fake);
+    const captureEnv = nativeExport
+      ? { DESIGNCANVAS_EXPORT_BACKEND: 'webkit', ORCA_CLI_COMMAND: join(root, 'missing-orca') }
+      : { DESIGNCANVAS_EXPORT_BACKEND: 'orca', ORCA_CLI_COMMAND: resolve('packages/cli/test/fixtures/fake-orca.mjs'), FAKE_ORCA_MODE: 'export', FAKE_ORCA_PROJECT: root, FAKE_ORCA_LOG: join(root, 'orca.log') };
+    const previous = Object.fromEntries(Object.keys(captureEnv).map(key => [key, process.env[key]]));
+    Object.assign(process.env, captureEnv);
     let runtime: Awaited<ReturnType<typeof startServer>>;
-    const restoreEnv = () => { for (const key of Object.keys(fake)) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; } };
+    const restoreEnv = () => { for (const key of Object.keys(captureEnv)) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; } };
     try { runtime = await startServer(project); } catch (error) { restoreEnv(); throw error; }
     const origin = `http://127.0.0.1:${runtime.port}`;
     const open = async ({ properties = true, view = 'editing', layersExpanded = true }: { properties?: boolean; view?: 'initial' | 'editing'; layersExpanded?: boolean } = {}) => {

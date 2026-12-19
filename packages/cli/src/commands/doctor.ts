@@ -11,6 +11,7 @@ import type { JsonValue, ProcessIdentity, ProjectContext, TaskManifestV1 } from 
 import { CommandInput } from './schema.js';
 import type { Command } from './index.js';
 import { sweepExportStaging } from '../export/staging-area.js';
+import { checkWebKitCapture } from '../export/webkit-capture.js';
 import { checkOrcaCapture, checkOrcaCli, OrcaHostError, selectLocalWorktree } from '../hosts/orca.js';
 import { inspectClaudeSkillLink, validateManagedSkill } from './skill.js';
 
@@ -41,19 +42,25 @@ export async function diagnose(project: ProjectContext) {
   const checks: Check[] = []; const add = (id: string, status: Check['status'], code: string, action: string, extra: Partial<Check> = {}) => checks.push({ id, status, code, action, ...extra });
   const platformSupported = process.platform === 'darwin' && ['arm64', 'x64'].includes(process.arch) && Number(release().split('.')[0]) >= 23;
   add('platform', platformSupported ? 'pass' : 'fail', platformSupported ? 'PLATFORM_SUPPORTED' : 'UNSUPPORTED_PLATFORM', platformSupported ? 'No action needed' : 'Use macOS 14 or newer on Apple Silicon or Intel; Windows and Linux are unproven');
+  const orcaRequired = process.env.DESIGNCANVAS_EXPORT_BACKEND === 'orca';
+  if (!platformSupported) add('webkit-export-capability', 'skip', 'UNSUPPORTED_PLATFORM', 'Resolve the platform check first');
+  else {
+    try { await checkWebKitCapture(); add('webkit-export-capability', 'pass', 'WEBKIT_RENDERER_INSTALLED', 'No action needed'); }
+    catch { add('webkit-export-capability', 'fail', 'WEBKIT_UNAVAILABLE', 'Reinstall the complete DesignCanvas package or Skill'); }
+  }
   let orcaCli = false;
   try { await checkOrcaCli(); orcaCli = true; add('orca-cli', 'pass', 'ORCA_CLI_AVAILABLE', 'No action needed'); }
-  catch (error) { add('orca-cli', 'fail', error instanceof OrcaHostError && error.code === 'ORCA_UNSUPPORTED_VERSION' ? error.code : 'ORCA_UNAVAILABLE', 'Install or update Orca, or set ORCA_CLI_COMMAND'); }
+  catch (error) { add('orca-cli', orcaRequired ? 'fail' : 'skip', error instanceof OrcaHostError && error.code === 'ORCA_UNSUPPORTED_VERSION' ? error.code : 'ORCA_UNAVAILABLE', 'Orca is optional. Install or update it to use its browser host.'); }
   if (!orcaCli) add('orca-runtime', 'skip', 'ORCA_CLI_UNAVAILABLE', 'Resolve the Orca CLI check first');
   else {
     try { await selectLocalWorktree(project.root); add('orca-runtime', 'pass', 'ORCA_RUNTIME_AVAILABLE', 'No action needed'); }
-    catch { add('orca-runtime', 'fail', 'ORCA_RUNTIME_UNAVAILABLE', 'Start Orca and open this project in a local workspace (folder or Git)'); }
+    catch { add('orca-runtime', orcaRequired ? 'fail' : 'skip', 'ORCA_RUNTIME_UNAVAILABLE', 'Start Orca and open this project in a local workspace to use its browser'); }
   }
   if (!platformSupported) add('orca-export-capability', 'skip', 'UNSUPPORTED_PLATFORM', 'Resolve the platform check first');
   else if (!orcaCli) add('orca-export-capability', 'skip', 'ORCA_CLI_UNAVAILABLE', 'Resolve the Orca CLI check first');
   else {
     try { await checkOrcaCapture(); add('orca-export-capability', 'pass', 'ORCA_CAPTURE_AVAILABLE', 'No action needed'); }
-    catch { add('orca-export-capability', 'fail', 'ORCA_UNSUPPORTED_VERSION', 'Update Orca to support page selection, viewport scale and PNG screenshot output'); }
+    catch { add('orca-export-capability', orcaRequired ? 'fail' : 'skip', 'ORCA_UNSUPPORTED_VERSION', 'Update Orca to use its optional export backend'); }
   }
   try { await validateManagedSkill(project.root); add('canonical-skill', 'pass', 'SKILL_MANAGED', 'No action needed'); }
   catch { add('canonical-skill', 'fail', 'SKILL_UNAVAILABLE', 'Install the managed design skill without replacing user files'); }

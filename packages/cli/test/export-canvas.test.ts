@@ -14,7 +14,7 @@ import { BridgeError } from '../src/export/filesystem-bridge.js';
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 async function setup() {
   const f = await exportFixture();
-  vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs'));
+  vi.stubEnv('DESIGNCANVAS_EXPORT_BACKEND', 'orca'); vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs'));
   vi.stubEnv('FAKE_ORCA_LOG', join(f.root, 'capture.log')); vi.stubEnv('FAKE_ORCA_PROJECT', f.project); vi.stubEnv('FAKE_ORCA_MODE', 'export');
   return { ...f, context: openProject(f.project, { runtimeRoot: f.runtime }), outputDirectory: join(await realpath(f.root), 'out') };
 }

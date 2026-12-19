@@ -1,25 +1,8 @@
 import { readOrcaScreenshot } from './secure-publisher.js';
-import { captureGeometry, verifyCalibration } from './capture-calibration.js';
+import { captureGeometry, validPng, verifyCalibration } from './capture-calibration.js';
 import { DesignCanvasError } from '@designcanvas/core';
 import { checkOrcaCapture, checkOrcaHost, orcaJson, OrcaHostError, selectLocalWorktree } from '../hosts/orca.js';
 
-const crcTable = Array.from({ length: 256 }, (_, value) => { let crc = value; for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0); return crc >>> 0; });
-function validPng(bytes: Buffer): boolean {
-  if (bytes.length < 45 || !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return false;
-  let offset = 8; let header = false; let image = false;
-  while (offset <= bytes.length - 12) {
-    const size = bytes.readUInt32BE(offset); const type = bytes.toString('ascii', offset + 4, offset + 8);
-    if (size > bytes.length - offset - 12 || !/^[A-Za-z]{4}$/.test(type) || !header && type !== 'IHDR') return false;
-    if (type === 'IHDR') { if (header || size !== 13) return false; header = true; }
-    if (type === 'IDAT') image = true;
-    let crc = 0xffffffff;
-    for (let position = offset + 4; position < offset + size + 8; position++) crc = (crc >>> 8) ^ crcTable[(crc ^ bytes[position]!) & 255]!;
-    if (((crc ^ 0xffffffff) >>> 0) !== bytes.readUInt32BE(offset + size + 8)) return false;
-    offset += size + 12;
-    if (type === 'IEND') return size === 0 && image && offset === bytes.length;
-  }
-  return false;
-}
 export async function createExportTab(worktree: string): Promise<string> {
   await checkOrcaHost(); await checkOrcaCapture();
   const selector = await selectLocalWorktree(worktree);

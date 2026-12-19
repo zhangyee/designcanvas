@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { isFsError, withTaskLock, type ProjectContext } from '@designcanvas/core';
-import { canonicalJSON, DistributionError, requireDistribution as check, safePath, sha256, type DistributionFile, type DistributionManifestV1 } from './manifest.js';
+import { canonicalJSON, DistributionError, executableSkillPath, requireDistribution as check, safePath, sha256, type DistributionFile, type DistributionManifestV1 } from './manifest.js';
 import { publishOwnedDirectory } from '../export/secure-publisher.js';
 import { BridgeError } from '../export/filesystem-bridge.js';
 import { verifySkill } from './skill-bundle.js';
@@ -27,9 +27,9 @@ export async function sealedRead(root: string, entry: DistributionFile): Promise
   const bytes = await regularRead(root, entry.path);
   check(bytes.length === entry.size && sha256(bytes) === entry.sha256, 'FROZEN_BYTES_CHANGED'); return bytes;
 }
-export async function durableFile(path: string, bytes: Uint8Array): Promise<void> {
+export async function durableFile(path: string, bytes: Uint8Array, mode = 0o600): Promise<void> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const file = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  const file = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
   try { await file.writeFile(bytes); await file.sync(); } finally { await file.close(); }
 }
 async function syncDirectory(path: string): Promise<void> { const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW); try { await file.sync(); } finally { await file.close(); } }
@@ -53,7 +53,7 @@ export async function cacheRuntime(source: string, manifest: DistributionManifes
     const owned = await lstat(staging);
     try {
       for (const entry of manifest.files) {
-        await durableFile(join(staging, entry.path), await sealedRead(source, entry));
+        await durableFile(join(staging, entry.path), await sealedRead(source, entry), executableSkillPath(entry.path) ? 0o700 : 0o600);
         await options.afterCopy?.(entry.path);
       }
       await durableFile(join(staging, 'bundle.json'), Buffer.from(canonicalJSON(manifest) + '\n'));

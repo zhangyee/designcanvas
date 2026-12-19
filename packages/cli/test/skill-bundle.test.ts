@@ -22,6 +22,7 @@ async function fixture() {
     'dist/bootstrap.mjs': 'export const fixture = true;',
     'dist/bootstrap-runtime-modules.json': '{"schemaVersion":1,"packageLocations":[]}',
     'LICENSE': 'GPL fixture', 'README.md': 'fixture readme', 'dist/bin.js': 'console.log("fixture")',
+    'dist/designcanvas-webkit-capture': 'sealed WebKit executable fixture',
     'dist/runtime-modules.json': '{"schemaVersion":1,"packageLocations":[]}',
     'dist/studio/index.html': '<script src="/studio-assets/assets/index.js"></script>',
     'dist/studio/assets/index.js': 'console.log("studio")',

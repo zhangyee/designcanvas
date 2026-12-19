@@ -29,6 +29,9 @@ it('publishes one verified complete cache under concurrent preparation and separ
   const results = await Promise.all(Array.from({ length: 4 }, () => prepareRuntime(f)));
   expect(new Set(results.map(r => r.bin)).size).toBe(1);
   expect(results[0]!.bin).toBe(join(f.cacheRoot, f.manifest.bundleDigest, 'runtime/cli/dist/bin.js'));
+  const capture = join(results[0]!.bin, '..', 'designcanvas-webkit-capture');
+  expect((await stat(capture)).mode & 0o777).toBe(0o700);
+  expect(await readFile(capture)).toEqual(await readFile('packages/cli/dist/designcanvas-webkit-capture'));
   expect(await verifySkill(join(f.cacheRoot, f.manifest.bundleDigest))).toEqual(f.manifest);
   const secondProject = join(f.root, 'other-target'); await mkdir(secondProject);
   const other = await prepareRuntime({ ...f, projectRoot: secondProject });

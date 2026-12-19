@@ -17,7 +17,7 @@ afterEach(async () => { vi.unstubAllEnvs(); await Promise.all(roots.splice(0).ma
 async function setup() { const root = await mkdtemp(join(tmpdir(), 'designcanvas-export-test-')); roots.push(root); return root; }
 async function fake() {
   const root = await setup(); const log = join(root, 'calls');
-  vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs'));
+  vi.stubEnv('DESIGNCANVAS_EXPORT_BACKEND', 'orca'); vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs'));
   vi.stubEnv('FAKE_ORCA_LOG', log); vi.stubEnv('FAKE_ORCA_PROJECT', root); vi.stubEnv('FAKE_ORCA_MODE', 'export');
   return { root, log };
 }
@@ -113,7 +113,7 @@ it('rejects staging ACL grants even when ordinary permission bits are private', 
 
 it('publishes revision-tagged Orca PNGs and preserves successes beside conflicts', async () => {
   const f = await exportFixture();
-  vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs')); vi.stubEnv('FAKE_ORCA_LOG', join(f.root, 'orca')); vi.stubEnv('FAKE_ORCA_PROJECT', f.project); vi.stubEnv('FAKE_ORCA_MODE', 'export');
+  vi.stubEnv('DESIGNCANVAS_EXPORT_BACKEND', 'orca'); vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs')); vi.stubEnv('FAKE_ORCA_LOG', join(f.root, 'orca')); vi.stubEnv('FAKE_ORCA_PROJECT', f.project); vi.stubEnv('FAKE_ORCA_MODE', 'export');
   const project = openProject(f.project, { runtimeRoot: f.runtime }); const outputDirectory = join(f.root, 'export');
   const first = await exportPng(project, { taskId: f.taskId, outputDirectory, scale: 2, artboardIds: [f.boards[0].id] });
   expect(first.results[0]).toMatchObject({ ok: true, taskRevision: 3, artboardRevision: 1, pixelSize: { width: 1600, height: 1200 } });
@@ -218,7 +218,7 @@ it('verifies real Chromium calibration pixels at exact ordinary, tiny and recipr
 
 it.each(['png', 'pdf'] as const)('keeps only independently calibrated successes in a partial %s export', async format => {
   const f = await exportFixture();
-  vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs')); vi.stubEnv('FAKE_ORCA_LOG', join(f.root, 'orca')); vi.stubEnv('FAKE_ORCA_PROJECT', f.project); vi.stubEnv('FAKE_ORCA_MODE', 'export-calibration-first');
+  vi.stubEnv('DESIGNCANVAS_EXPORT_BACKEND', 'orca'); vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs')); vi.stubEnv('FAKE_ORCA_LOG', join(f.root, 'orca')); vi.stubEnv('FAKE_ORCA_PROJECT', f.project); vi.stubEnv('FAKE_ORCA_MODE', 'export-calibration-first');
   const project = openProject(f.project, { runtimeRoot: f.runtime }); const outputDirectory = join(f.root, 'export');
   const report = await (format === 'png' ? exportPng : exportPdf)(project, { taskId: f.taskId, outputDirectory, scale: 1 });
   expect(report.results).toMatchObject([{ ok: false, error: { code: 'CAPTURE_FIDELITY_UNVERIFIED' } }, { ok: true }]);
@@ -228,7 +228,7 @@ it.each(['png', 'pdf'] as const)('keeps only independently calibrated successes 
 });
 it.each(['png', 'pdf'] as const)('publishes no image/PDF when every %s calibration fails', async format => {
   const f = await exportFixture();
-  vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs')); vi.stubEnv('FAKE_ORCA_LOG', join(f.root, 'orca')); vi.stubEnv('FAKE_ORCA_PROJECT', f.project); vi.stubEnv('FAKE_ORCA_MODE', 'export-calibration-repeat-y');
+  vi.stubEnv('DESIGNCANVAS_EXPORT_BACKEND', 'orca'); vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs')); vi.stubEnv('FAKE_ORCA_LOG', join(f.root, 'orca')); vi.stubEnv('FAKE_ORCA_PROJECT', f.project); vi.stubEnv('FAKE_ORCA_MODE', 'export-calibration-repeat-y');
   const project = openProject(f.project, { runtimeRoot: f.runtime }); const outputDirectory = join(f.root, 'export');
   const report = await (format === 'png' ? exportPng : exportPdf)(project, { taskId: f.taskId, outputDirectory, scale: 1 });
   expect(report.results).toMatchObject([{ ok: false, error: { code: 'CAPTURE_FIDELITY_UNVERIFIED' } }, { ok: false, error: { code: 'CAPTURE_FIDELITY_UNVERIFIED' } }]);

@@ -12,7 +12,7 @@ Orca opens Studio in its local worktree browser. In Codex or Claude Desktop, the
 
 Blank folders and non-Git directories can hold design tasks. In Orca, open the target folder as a local workspace before opening Studio.
 
-Installed tarballs bundle the CLI, Studio, managed skill and PDF composer with zero external runtime, optional or peer npm dependencies. There is no compiled exporter, Xcode/Swift, signing step or downloaded browser dependency. Secure publication and ACL checks use the built-in macOS `/usr/bin/osascript` fixed-API filesystem bridge; core process identity uses its existing system bridge.
+The tarball and complete Skill include Studio, the CLI, the PDF composer, and a signed universal macOS WebKit capture helper. They have zero external runtime, optional, or peer npm dependencies. Export uses system WebKit without installing Chrome, Orca, or Xcode. A source build uses the macOS SDK and Swift toolchain. The existing system filesystem bridge handles secure publication.
 
 For source development, run these commands in this checkout:
 
@@ -47,7 +47,7 @@ Use `/design` for design requests, not ordinary coding. Choose how each missing 
 
 Every command supports `--project`, `--input <file|->` and `--json`. JSON input contains `schemaVersion: 1`; stdout is one success/error envelope, diagnostics go to stderr. Stable commands include `init`, `task`, `brief`, `variant`, `artboard`, `context`, `snapshot`, `transaction apply`, `open`, `comments`, `view`, `status`, `stop`, `doctor`, `export png`, `export pdf` and `skill`. `doctor` is read-only for canonical/design data; it may reclaim proven-owned stale export staging and close its matching owned export tab. `skip` is not a passed check, newer schemas are read-only, and paths/tokens/design contents/hashes are redacted. Canonical reads have no fixed 32 MiB product limit; they use bounded file reads and the process's available diagnostic memory. If Node's memory/string resources are insufficient, `canonical-schema` reports `skip`, `CANONICAL_CHECK_LIMIT`, `readOnly:true`: diagnosis is incomplete, not corrupt or proven valid. Retry with more Node memory. `healthy:true` means no check reported `fail`, not that skipped checks passed.
 
-Before each PNG/PDF artboard capture, a passive calibration page checks the requested geometry and scale in the same Orca tab. `CAPTURE_FIDELITY_UNVERIFIED` means Orca could not capture that surface reliably; the affected artboard is not exported. Current Orca oversized captures can repeat pixels despite correct dimensions, so those captures fail explicitly pending a separate Orca repair. Calibration checks capture capability, not arbitrary artboard rendering correctness. Existing export scales and pixel budgets still apply.
+Before each PNG or PDF capture, a passive calibration page checks the requested geometry and scale. A failed calibration returns `CAPTURE_FIDELITY_UNVERIFIED` for that artboard. To explicitly use the Orca capture backend, set `DESIGNCANVAS_EXPORT_BACKEND=orca` before starting the CLI or Studio service.
 
 ```sh
 printf '%s\n' '{"schemaVersion":1,"name":"Checkout"}' | designcanvas-cli task create --json --input -
@@ -75,7 +75,7 @@ Canonical task data lives only in `.designcanvas/`. HTML projections are derived
 
 The service binds only `127.0.0.1` on a random port. CLI bearer authentication, task-bound browser sessions, one-time open tokens, exact Host/Origin and CSRF checks enforce local boundaries; no cloud design backend, remote MCP, WebMCP or Plugin Extension is required. Passive projections have JavaScript disabled and external resources blocked. Same-account malicious processes are outside the token isolation threat model.
 
-PNG supports 1×/2×/3×. PDF uses 2× raster pages with each artboard's logical page size; it is not vector text. Export responses capture task/artboard revisions and report per-artboard errors while retaining successes. Export destinations must be outside canonical storage; existing files are never silently overwritten. Exports require a running Orca browser tab. Capture waits for document, image and font readiness. PDF pages above 14400 pt scale down proportionally; over-budget captures downscale for PDF and fail for PNG. Fonts and browser rendering can vary with the system. The bundled `pdf-lib` version is pinned at build time and audited with its MIT/Zlib transitive notices.
+PNG supports 1×, 2×, and 3×. PDF embeds raster images at each artboard’s logical page size. The CLI and Studio both export through macOS WebKit by default. Capture waits for the document, images, and fonts. PDF pages above 14400 pt scale down proportionally. Captures over the pixel budget downscale for PDF and fail for PNG. Export reports identify captured revisions and per-artboard failures. Successful files remain available, and replacement requires explicit approval. The packaged `pdf-lib` version and its transitive licenses are audited at build time.
 
 ## Development and release verification
 

@@ -23,7 +23,8 @@ export function canonicalJSON(value: unknown): string {
 }
 export const templatePaths = ['SKILL.md', 'references/brief-template.md', 'references/cli-contract.md', 'references/first-use.md', 'scripts/workflow.mjs', 'scripts/designcanvas.mjs'];
 export const requiredTemplates = templatePaths;
-export const requiredRuntime = ['dist/bootstrap.mjs', 'dist/bootstrap-runtime-modules.json', 'package.json', 'LICENSE', 'README.md', 'dist/bin.js', 'dist/runtime-modules.json', 'dist/studio/index.html', 'dist/studio/runtime-modules.json', 'dist/licenses/runtime.json', 'dist/licenses/THIRD_PARTY_NOTICES', ...requiredTemplates.map(path => 'dist/managed/' + path)];
+export const webkitCapturePath = 'dist/designcanvas-webkit-capture';
+export const requiredRuntime = ['dist/bootstrap.mjs', 'dist/bootstrap-runtime-modules.json', 'package.json', 'LICENSE', 'README.md', 'dist/bin.js', webkitCapturePath, 'dist/runtime-modules.json', 'dist/studio/index.html', 'dist/studio/runtime-modules.json', 'dist/licenses/runtime.json', 'dist/licenses/THIRD_PARTY_NOTICES', ...requiredTemplates.map(path => 'dist/managed/' + path)];
 export const runtimeIdentityPath = 'dist/runtime-identity.json';
 export const safePath = (path: string): boolean => typeof path === 'string' && path.length > 0 && !path.startsWith('/') && !/[\\\x00-\x1f\x7f]/.test(path) && path.split('/').every(part => part !== '' && part !== '.' && part !== '..');
 export const templatePath = (path: string): boolean => templatePaths.includes(path);
@@ -34,7 +35,8 @@ export function runtimePath(path: string): boolean {
     || /^dist\/licenses\/node_modules\/(?:@[A-Za-z0-9_-]+\/)?[A-Za-z0-9_.-]+\/(?:licen[cs]e|copying|notice|copyright)(?:[._-][A-Za-z0-9_.-]+)?$/i.test(path);
 }
 export function skillPath(path: string): boolean { return path === 'LICENSE' || templatePath(path) || path.startsWith('runtime/cli/') && runtimePath(path.slice(12)); }
-export const executionPath = (path: string): boolean => ['package.json', 'dist/bin.js', 'dist/bootstrap.mjs', 'dist/studio/index.html'].includes(path) || path.startsWith('dist/studio/assets/');
+export const executionPath = (path: string): boolean => ['package.json', 'dist/bin.js', 'dist/bootstrap.mjs', webkitCapturePath, 'dist/studio/index.html'].includes(path) || path.startsWith('dist/studio/assets/');
+export const executableSkillPath = (path: string): boolean => path === 'runtime/cli/dist/bin.js' || path === 'runtime/cli/' + webkitCapturePath;
 export function runtimeDigest(files: DistributionFile[]): string {
   return sha256('designcanvas-runtime-v1\n' + canonicalJSON(files.filter(file => executionPath(file.path))));
 }

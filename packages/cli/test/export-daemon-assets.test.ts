@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 
 it('completes single then shared-asset batch PDFs through the compiled daemon and remains healthy', async () => {
   const f = await fixture(); const temporary = join(f.root, 'tmp'); await mkdir(temporary);
-  const env = { ...process.env, TMPDIR: temporary, DESIGNCANVAS_RUNTIME_ROOT: f.runtime, ORCA_CLI_COMMAND: resolve('packages/cli/test/fixtures/fake-orca.mjs'), FAKE_ORCA_MODE: 'export-fetch-assets', FAKE_ORCA_PROJECT: f.project, FAKE_ORCA_LOG: join(f.root, 'orca') };
+  const env = { ...process.env, TMPDIR: temporary, DESIGNCANVAS_RUNTIME_ROOT: f.runtime, DESIGNCANVAS_EXPORT_BACKEND: 'orca', ORCA_CLI_COMMAND: resolve('packages/cli/test/fixtures/fake-orca.mjs'), FAKE_ORCA_MODE: 'export-fetch-assets', FAKE_ORCA_PROJECT: f.project, FAKE_ORCA_LOG: join(f.root, 'orca') };
   vi.stubEnv('TMPDIR', temporary);
   let child: ReturnType<typeof spawn> | undefined;
   try {

@@ -132,7 +132,7 @@ it('exports PDF through the online command route with a clean CLI envelope', asy
   const f = await exportFixture(); const project = openProject(f.project, { runtimeRoot: f.runtime });
   // The online command executes in this server process, not the CLI child
   // whose environment is already set by exportFixture.
-  vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs')); vi.stubEnv('FAKE_ORCA_PROJECT', f.project); vi.stubEnv('FAKE_ORCA_LOG', join(f.root, 'server-orca')); vi.stubEnv('FAKE_ORCA_MODE', 'export');
+  vi.stubEnv('DESIGNCANVAS_EXPORT_BACKEND', 'orca'); vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs')); vi.stubEnv('FAKE_ORCA_PROJECT', f.project); vi.stubEnv('FAKE_ORCA_LOG', join(f.root, 'server-orca')); vi.stubEnv('FAKE_ORCA_MODE', 'export');
   try {
     await startServer(project);
     const outputDirectory = join(f.root, 'online-pdf');
@@ -158,7 +158,7 @@ it.each(['../escape', ' untrimmed', 'x'.repeat(201)])('rejects malformed named e
 });
 it('carries explicit names and overwrite through the authenticated online export route', async () => {
  const f = await exportFixture(); const project = openProject(f.project, { runtimeRoot: f.runtime });
- vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs')); vi.stubEnv('FAKE_ORCA_PROJECT', f.project); vi.stubEnv('FAKE_ORCA_LOG', join(f.root, 'online-orca')); vi.stubEnv('FAKE_ORCA_MODE', 'export');
+ vi.stubEnv('DESIGNCANVAS_EXPORT_BACKEND', 'orca'); vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs')); vi.stubEnv('FAKE_ORCA_PROJECT', f.project); vi.stubEnv('FAKE_ORCA_LOG', join(f.root, 'online-orca')); vi.stubEnv('FAKE_ORCA_MODE', 'export');
  try {
   await startServer(project); const outputDirectory = join(await realpath(f.root), 'online-named'); const input = { schemaVersion: 1, taskId: f.taskId, outputDirectory, exportName: 'Online' };
   const first = await f.cli(['export', 'pdf'], input); expect(first.envelope, first.stdout).toMatchObject({ ok: true, data: { manifest: join(outputDirectory, 'Online.pdf.manifest.json') } });

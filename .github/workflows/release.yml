@@ -38,6 +38,7 @@ jobs:
       - run: npx playwright install chromium
       - run: npm run typecheck
       - run: npm run check:licenses
+      - run: swift test --package-path packages/native-exporter --scratch-path "${{ runner.temp }}/designcanvas-swift-test"
       # Build exactly once. Test setups require prebuilt artifacts thereafter.
       - run: npm run build
       - run: npm pack --workspace packages/cli --dry-run

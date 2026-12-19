@@ -6,7 +6,7 @@ import { DesignCanvasError } from '@designcanvas/core';
 import type { JsonValue, ProjectContext } from '@designcanvas/core';
 import { prepareExport, validateExportOptions } from './prepare.js';
 import type { ExportInput, ItemResult } from './prepare.js';
-import { captureArtboard, closeExportTab, createExportTab } from './orca-capture.js';
+import { openExportCapture } from './capture.js';
 import { startStagingServer } from './staging-server.js';
 import { createExportStaging, sweepExportStaging } from './staging-area.js';
 import { openPublisher } from './secure-publisher.js';
@@ -25,7 +25,9 @@ export async function exportPng(project: ProjectContext, input: ExportInput): Pr
   const names = exportNames('png', input);
   await sweepExportStaging(); const area = await createExportStaging();
   let publisher: Awaited<ReturnType<typeof openPublisher>> | undefined;
-  let server: Awaited<ReturnType<typeof startStagingServer>> | undefined; let pageId: string | undefined; let keepOwnership = false;
+  let server: Awaited<ReturnType<typeof startStagingServer>> | undefined;
+  let capture: Awaited<ReturnType<typeof openExportCapture>> | undefined;
+  let keepOwnership = false;
   try {
     const prepared = await prepareExport(project, input, 'png', area.root);
     publisher = await openPublisher({ canonicalRoot: project.dataRoot, outputDirectory: input.outputDirectory, overwrite: input.overwrite === true });
@@ -44,13 +46,12 @@ export async function exportPng(project: ProjectContext, input: ExportInput): Pr
       });
       if (capturable.length) {
         server = await startStagingServer({ root: area.root, token: randomBytes(32).toString('base64url') });
-        pageId = await createExportTab(project.root);
-        await area.recordPage({ id: pageId, worktree: project.root, url: 'about:blank' });
+        capture = await openExportCapture(project.root, area);
         for (const board of capturable) {
           const result = resultFor(board.artboardId); results.set(board.artboardId, result);
           try {
             const pageUrl = `${server.prefix}/${board.projection}`;
-            const bytes = await captureArtboard({ beforeNavigate: url => area.recordPage({ id: pageId!, worktree: project.root, url }), pageId, worktree: project.root, pageUrl, width: board.width, height: board.height, scale: input.scale });
+            const bytes = await capture.capture({ pageUrl, width: board.width, height: board.height, scale: input.scale });
             await output.publish(names.artifact(board.artboardId), bytes); result.ok = true;
           } catch (error) { if (integrity(error)) throw error; result.error = captureFailure(error); if (error instanceof DesignCanvasError && error.code === 'DESTINATION_EXISTS') conflicts.push(names.artifact(board.artboardId)); }
         }
@@ -65,7 +66,7 @@ export async function exportPng(project: ProjectContext, input: ExportInput): Pr
       throw new DesignCanvasError(error.code, error.message, { details: { schemaVersion: 1, taskId: input.taskId, taskRevision: prepared.manifest.taskRevision, format: 'png', results: failed, rolledBack: outcome.rolledBack, affectedDestinations: outcome.affectedDestinations } as unknown as JsonValue });
     }
   } finally {
-    if (pageId) { try { await closeExportTab(pageId, project.root); } catch { keepOwnership = true; } }
+    try { await capture?.close(); } catch { keepOwnership = true; }
     try { await server?.close(); } finally { await publisher?.close(); if (!keepOwnership) await area.close(); }
   }
 }

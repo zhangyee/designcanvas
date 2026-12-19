@@ -19,6 +19,7 @@ await build({
   },
 });
 await chmod(`${root}dist/bin.js`, 0o755);
+execFileSync('/bin/bash', [`${root}../../scripts/build-webkit-capture.sh`, `${root}dist/designcanvas-webkit-capture`], { stdio: 'inherit' });
 // Build independently and inline dynamic imports: helper must never overwrite CLI
 // inventory or share execution chunks with the CLI build.
 await build({

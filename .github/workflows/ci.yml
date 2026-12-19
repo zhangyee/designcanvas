@@ -28,6 +28,7 @@ jobs:
       - run: npm ci
       - run: npx playwright install chromium
       - run: npm run typecheck
+      - run: swift test --package-path packages/native-exporter --scratch-path "${{ runner.temp }}/designcanvas-swift-test"
       # Global setup assembles Studio then CLI sequentially. Full tests include
       # real security/fault/parity/performance and installed-package gates.
       - run: npm test

@@ -62,7 +62,7 @@ it('budgets padded pixels and proportionally caps fractional pages at 14400 poin
 });
 async function setup() {
   const f = await exportFixture();
-  vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs')); vi.stubEnv('FAKE_ORCA_LOG', join(f.root, 'orca')); vi.stubEnv('FAKE_ORCA_PROJECT', f.project); vi.stubEnv('FAKE_ORCA_MODE', 'export');
+  vi.stubEnv('DESIGNCANVAS_EXPORT_BACKEND', 'orca'); vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs')); vi.stubEnv('FAKE_ORCA_LOG', join(f.root, 'orca')); vi.stubEnv('FAKE_ORCA_PROJECT', f.project); vi.stubEnv('FAKE_ORCA_MODE', 'export');
   return { ...f, context: openProject(f.project, { runtimeRoot: f.runtime }), outputDirectory: join(await realpath(f.root), 'pdf') };
 }
 it.each([0.5, 0.25] as const)('captures at %sx with exact integral pixels', async scale => {

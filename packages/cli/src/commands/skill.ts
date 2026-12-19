@@ -10,7 +10,7 @@ import { parseInput } from '../io.js';
 import { CommandInput } from './schema.js';
 import type { Command } from './index.js';
 import { materializeLocalSkill } from '../bootstrap.js';
-import { bundleDigest, canonicalJSON, sha256, safePath, templatePaths, validateManifest, type DistributionManifestV1 } from '../distribution/manifest.js';
+import { bundleDigest, canonicalJSON, executableSkillPath, sha256, safePath, templatePaths, validateManifest, type DistributionManifestV1 } from '../distribution/manifest.js';
 import { verifySkill } from '../distribution/skill-bundle.js';
 import { openOwnedEntryMover } from '../export/secure-publisher.js';
 import { regularRead } from '../distribution/runtime-cache.js';
@@ -35,8 +35,8 @@ async function safeRead(path: string) {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try { if (!(await file.stat()).isFile()) throw unsafe(); return await file.readFile('utf8'); } finally { await file.close(); }
 }
-async function writeSynced(path: string, contents: string | Uint8Array) {
-  const file = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+async function writeSynced(path: string, contents: string | Uint8Array, mode = 0o600) {
+  const file = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
   try { await file.writeFile(contents); await file.sync(); } finally { await file.close(); }
 }
 async function syncDirectory(path: string) { const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW); try { await file.sync(); } finally { await file.close(); } }
@@ -105,7 +105,7 @@ async function owned(path: string, partial = false, expected?: Receipt): Promise
   if (partial && !hasReceipt && found.size !== receipt.files.length) throw unsafe();
   if (!partial && found.size !== receipt.files.length) throw unsafe();
   if (!partial && manifest) {
-    try { if (canonicalJSON(await verifySkill(path)) !== canonicalJSON(manifest)) throw unsafe(); } catch { throw unsafe(); }
+    try { if (canonicalJSON(await verifySkill(path, { allowPreWebKitRuntime: true })) !== canonicalJSON(manifest)) throw unsafe(); } catch { throw unsafe(); }
   }
   return receipt;
 }
@@ -298,7 +298,7 @@ export async function manageSkill(project: ProjectContext, action: SkillAction, 
         for (const [file, contentsOfFile] of contents) {
           const path = join(stage, file); await mkdir(dirname(path), { recursive: true, mode: 0o700 });
           if (action === 'link') await symlink(join(receipt.source, file), path);
-          else await writeSynced(path, contentsOfFile);
+          else await writeSynced(path, contentsOfFile, executableSkillPath(file) ? 0o700 : 0o600);
         }
         const folders = new Set(['', ...selectedFiles.flatMap(file => { const result: string[] = []; let folder = dirname(file); while (folder !== '.') { result.push(folder); folder = dirname(folder); } return result; })]);
         for (const folder of [...folders].sort((a, b) => b.length - a.length)) await syncDirectory(join(stage, folder));

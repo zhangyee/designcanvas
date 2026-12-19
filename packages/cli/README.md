@@ -10,9 +10,9 @@ Legacy direct CLI installation remains available with `npm install /absolute/pat
 
 Confirm the exact displayed brief before creating artboards and choose network search, ImageGen or a labeled placeholder before acquiring missing assets. The agent reads `design.md` and its referenced design tokens. Application source changes require an explicit implementation request naming the task/snapshot.
 
-The `design` Skill opens Studio in the active local Orca workspace or in the current Codex or Claude Desktop browser when it can reach the service. Exports require a running Orca application and CLI. The package bundles Studio, skill and PDF composer with zero external runtime/optional/peer npm dependencies.
+The `design` Skill opens Studio in the active local Orca workspace or in the current Codex or Claude Desktop browser when it can reach the service. The package includes Studio, the Skill, the PDF composer, and the universal WebKit capture helper, with zero external runtime, optional, or peer npm dependencies. The helper uses macOS WebKit. Export works without installing Orca or Chrome.
 
-Run `doctor --json`: `orca-cli`, `orca-runtime`, `orca-export-capability` and `platform` report requirements without leaking paths or credentials. `skip` is not `pass`; `healthy:true` only means no check failed. `CANONICAL_CHECK_LIMIT` with `skip` and `readOnly:true` means diagnostic memory is insufficient; retry with more Node memory. This is not corruption or proof of validity.
+Run `doctor --json` to check the bundled WebKit helper, platform, and optional Orca capabilities. Check `CANONICAL_CHECK_LIMIT` with `readOnly:true` by retrying with more Node memory.
 
 Use explicit `--task <taskId>` for task-scoped commands. `open --task UUID --json` opens Studio automatically and returns task/port/page/reuse metadata without a URL. `status` lists open task sessions; there is no current-task pointer. `view --task UUID --json` reads live state; `context` still reads node context. `comments list --task UUID --json` is the only stdout route for comment bodies. Resolve addressed comments with the current sidecar revision after revision-checked edits.
 
@@ -22,7 +22,7 @@ Rename a variant with `variant rename --json --input -` and `{schemaVersion:1,ta
 
 Canvas Text (T) and Note (N) are plain-text objects outside the board DOM, with move/width/property editing, Undo/Redo and snapshot recovery. Artboard (A) creates a board by click or drag after brief confirmation, within the 30-board limit. One global Play and board exports remain board-only: outside text/notes are excluded. Notes are separate from private comments.
 
-PNG supports 1×/2×/3×; PDF uses 2× raster on mixed logical page sizes, scaling pages above 14400 pt proportionally and downscaling over-budget captures. PNG over-budget captures fail. Exports need a running Orca browser tab, preserve successful files on partial failures, and never overwrite destinations silently. `pdf-lib` is an exact dev/build dependency bundled and license-audited with its transitive dependencies.
+PNG supports 1×, 2×, and 3×. PDF uses 2× raster capture where the pixel budget permits, with mixed logical page sizes and proportional scaling above 14400 pt. Export keeps successful files on partial failure and requires explicit replacement of files. The default backend uses system WebKit. Set `DESIGNCANVAS_EXPORT_BACKEND=orca` before starting the CLI or Studio service to explicitly use Orca capture.
 
 Real Orca `/design`/comments/view/export, authenticated Claude `/design`, minimum macOS, physical Intel and remote CI/OIDC remain human release gates; automated fake-host smoke does not establish them. Independent human receipt format 3 binds source/version/release build kind, CLI tarball SHA, Skill ZIP SHA, bundle/runtime digests and its own content pin; receipts require all 14 strict cases with complete-copy cold-start observations inside the existing case IDs and actual macOS 14.x plus non-placeholder Claude version metadata. Record Codex observations independently; unavailable Claude authentication blocks future Alpha, not development. GPL-3.0-only; bundled notices are in `dist/licenses/`.
 

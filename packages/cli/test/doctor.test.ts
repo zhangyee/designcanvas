@@ -143,21 +143,23 @@ it('still rejects a large malformed canonical object, preserving the evidence an
   for (const forbidden of [object, f.project, '"private"']) expect(result.stdout + result.stderr).not.toContain(forbidden);
 }, 60000);
 
-it('reports missing Orca independently of healthy managed skill and empty comments checks', async () => {
+it('reports missing Orca as optional with a packaged WebKit export backend', async () => {
   const f = await fixture(); await f.cli(['init']); vi.stubEnv('ORCA_CLI_COMMAND', join(f.root, 'missing-orca'));
   const result = await f.cli(['doctor']);
-  expect(result.envelope).toMatchObject({ ok: false, error: { code: 'DOCTOR_FAILED', details: { checks: expect.arrayContaining([
-    expect.objectContaining({ id: 'orca-cli', status: 'fail', code: 'ORCA_UNAVAILABLE' }),
+  expect(result.envelope).toMatchObject({ ok: true, data: { checks: expect.arrayContaining([
+    expect.objectContaining({ id: 'orca-cli', status: 'skip', code: 'ORCA_UNAVAILABLE' }),
     expect.objectContaining({ id: 'orca-runtime', status: 'skip' }),
     expect.objectContaining({ id: 'orca-export-capability', status: 'skip' }),
+    expect.objectContaining({ id: 'webkit-export-capability', status: 'pass', code: 'WEBKIT_RENDERER_INSTALLED' }),
     expect.objectContaining({ id: 'canonical-skill', status: 'pass' }),
     expect.objectContaining({ id: 'claude-skill-link', status: 'pass' }),
     expect.objectContaining({ id: 'comments-sidecar', status: 'pass', code: 'COMMENTS_EMPTY' }),
-  ]) } } });
+  ]) } });
   expect(result.stdout + result.stderr).not.toContain(f.root);
 });
 
 it('separates an available CLI from an unavailable Orca runtime and redacts host failures', async () => {
+  vi.stubEnv('DESIGNCANVAS_EXPORT_BACKEND', 'orca');
   const f = await fixture(); await f.cli(['init']); vi.stubEnv('FAKE_ORCA_MODE', 'dead');
   const result = await f.cli(['doctor']);
   expect(result.envelope).toMatchObject({ ok: false, error: { code: 'DOCTOR_FAILED', details: { checks: expect.arrayContaining([
@@ -168,6 +170,7 @@ it('separates an available CLI from an unavailable Orca runtime and redacts host
 });
 
 it.each(['remote', 'malformed', 'unsupported'])('rejects an unusable %s Orca host without exposing subprocess output', async mode => {
+  vi.stubEnv('DESIGNCANVAS_EXPORT_BACKEND', 'orca');
   const f = await fixture(); await f.cli(['init']); vi.stubEnv('FAKE_ORCA_MODE', mode);
   const result = await f.cli(['doctor']);
   expect(result.envelope).toMatchObject({ ok: false, error: { code: 'DOCTOR_FAILED', details: { checks: expect.arrayContaining([

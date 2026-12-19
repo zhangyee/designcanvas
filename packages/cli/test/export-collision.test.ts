@@ -12,7 +12,7 @@ import { exportNames } from '../src/export/naming.js';
 vi.setConfig({ testTimeout: 30_000 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 async function setup() {
- const f = await exportFixture(); vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs')); vi.stubEnv('FAKE_ORCA_LOG', join(f.root, 'capture.log')); vi.stubEnv('FAKE_ORCA_PROJECT', f.project); vi.stubEnv('FAKE_ORCA_MODE', 'export');
+ const f = await exportFixture(); vi.stubEnv('DESIGNCANVAS_EXPORT_BACKEND', 'orca'); vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs')); vi.stubEnv('FAKE_ORCA_LOG', join(f.root, 'capture.log')); vi.stubEnv('FAKE_ORCA_PROJECT', f.project); vi.stubEnv('FAKE_ORCA_MODE', 'export');
  const outputDirectory = join(await realpath(f.root), 'out'); const context = openProject(f.project, { runtimeRoot: f.runtime });
  const input = { taskId: f.taskId, outputDirectory, scale: 1 as const };
  return { ...f, outputDirectory, context, input };
