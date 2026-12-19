@@ -8,9 +8,9 @@ import { Icon } from '../canvas/Icons.js';
 import { ExportPanel } from '../panels/ExportPanel.js';
 import { VariantsPanel } from '../panels/VariantsPanel.js';
 import { SnapshotsPanel, VersionHistory } from '../panels/SnapshotsPanel.js';
-export function StudioChrome({ store, state, onProperties, dockOpen, tool, onTool, exportRequest, commentMode, onComments, canvasPresentation }: {
+export function StudioChrome({ store, state, onProperties, onReviewBrief, dockOpen, tool, onTool, exportRequest, commentMode, onComments, canvasPresentation }: {
   canvasPresentation?: CanvasPresentation | undefined;
-  commentMode: boolean; onComments: () => void;
+  commentMode: boolean; onComments: () => void; onReviewBrief: () => void;
   tool: CanvasTool; onTool: (tool: CanvasTool) => void; exportRequest: number; store: StudioStore; state: StudioState; onProperties: () => void; dockOpen: boolean;
 }) {
   const [menu, setMenu] = useState<'task' | 'versions' | 'export'>();
@@ -42,6 +42,7 @@ export function StudioChrome({ store, state, onProperties, dockOpen, tool, onToo
       {menu === 'task' && <>
         <div className="popover-heading"><TaskName name={state.manifest?.name ?? ''} store={store} pending={blocked} label="Task name" /></div>
         <button aria-label={dockOpen ? 'Artboards and layers' : 'Properties'} onClick={() => { setMenu(undefined); onProperties(); }}>Artboards and layers</button>
+        {state.brief && <button onClick={() => { close(); onReviewBrief(); }}>Review brief</button>}
         <button aria-label="Versions" onClick={() => setMenu('versions')}>Versions <span>Variants & snapshots</span></button>
         <button aria-label="Export" onClick={() => setMenu('export')}>Export design</button>
       </>}

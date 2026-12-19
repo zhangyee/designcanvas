@@ -29,25 +29,31 @@ test('unconfirmed empty design has one centered review action that reads the rea
   expect(await readFile(join(core.openTask(design.project, design.taskId).root, 'task.json'), 'utf8')).toBe(before);
 });
 
-test('brief notes use reference tokens, update after a real transaction, and disappear when assumptions are cleared', async ({ page, design }) => {
-  await installAnnotationHarness(page);
-  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'brief.set', brief: { ...confirmedBrief, contentAssumptions: ['Synthetic copy for comparison'] } }] });
-  await design.open({ properties: false, view: 'initial' }); const note = page.getByRole('note', { name: 'Brief assumption 1' });
-  await expect(note).toContainText('Synthetic copy for comparison'); await expect(note).toHaveCSS('background-color', 'rgb(254, 244, 168)');
-  await expect(note).toHaveCSS('color', 'rgb(90, 74, 42)'); await expect(note).toHaveCSS('font-size', '14px'); await expect(note).toHaveCSS('line-height', '19.6px');
-  const zoom = (await zoomControl(page));
-  await zoom.fill('34'); await zoom.press('Enter'); const at34 = (await note.boundingBox())!.width; expect(at34).toBeLessThan(70);
-  await zoom.fill('90'); await zoom.press('Enter'); const at90 = (await note.boundingBox())!.width;
-  expect(at90 / at34).toBeCloseTo(90 / 34, 2);
+test('brief assumptions stay in review and do not create canvas notes or change Fit all', async ({ page, design }) => {
+  const assumptions = Array.from({ length: 20 }, (_, index) => `Assumption ${index + 1}`);
+  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'brief.set', brief: { ...confirmedBrief, contentAssumptions: assumptions } }] });
+  await design.open({ properties: false, view: 'initial' });
+  const canvas = page.getByRole('region', { name: 'Design canvas' });
+  await expect(canvas.getByRole('note')).toHaveCount(0);
+  await expect(canvas.getByRole('group', { name: 'Canvas note' })).toHaveCount(0);
+  await expect(canvas).not.toContainText(assumptions[0]!);
+  await (await taskAction(page, 'Review brief')).click();
+  const dialog = page.getByRole('dialog', { name: 'Design brief', exact: true });
+  await expect(dialog.getByText(assumptions[19]!, { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Close brief', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Task menu', exact: true })).toBeFocused();
   await viewOptions(page);
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
-  expect(await page.frameLocator('.gjs-frame').getByText('Synthetic copy for comparison').count()).toBe(0);
-  const noteBox = (await note.boundingBox())!;
-  expect(await page.evaluate(point => (window as unknown as { annotationSurface: AnnotationSurface }).annotationSurface.resolvePoint(point.x, point.y), { x: noteBox.x + 30, y: noteBox.y + 30 })).toBeUndefined();
-  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 2, operations: [{ type: 'brief.set', brief: { ...confirmedBrief, contentAssumptions: ['Revised brief assumption'] } }] });
-  await expect(note).toContainText('Revised brief assumption');
-  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 3, operations: [{ type: 'brief.set', brief: confirmedBrief }] });
-  await expect(page.getByRole('note')).toHaveCount(0); expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(4);
+  await page.keyboard.press('Escape');
+  const world = page.locator('.canvas-world');
+  const withAssumptions = (await world.getAttribute('style'))!;
+  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 2, operations: [{ type: 'brief.set', brief: confirmedBrief }] });
+  await (await taskAction(page, 'Review brief')).click();
+  await expect(dialog.getByText(assumptions[19]!, { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Close brief', exact: true }).click();
+  await viewOptions(page);
+  await page.getByRole('button', { name: 'Fit all', exact: true }).click();
+  await expect(world).toHaveAttribute('style', withAssumptions);
 });
 
 test('first populated overview fits mixed boards and chrome once, then preserves the chosen view on refresh', async ({ page, design }) => {
@@ -58,13 +64,14 @@ test('first populated overview fits mixed boards and chrome once, then preserves
   for (const card of await page.locator('.dc-card').all()) { const box = (await card.boundingBox())!; expect(box.x).toBeGreaterThanOrEqual(16); expect(box.x + box.width).toBeLessThanOrEqual(1081); expect(box.y).toBeGreaterThan(150); expect(box.y + box.height).toBeLessThan(835); }
   const title = (await page.locator('.dc-sectionhead').boundingBox())!; const capsule = (await page.locator('.studio-title-capsule').boundingBox())!;
   expect(title.y).toBeGreaterThan(capsule.y + capsule.height + 20);
-  const note = (await page.getByRole('note').boundingBox())!; expect(note.x + note.width).toBeLessThan(1097); expect(note.y).toBeGreaterThan(100);
   const zoom = (await zoomControl(page)); await zoom.fill('34'); await zoom.press('Enter');
   await page.keyboard.press('Escape');
   await page.screenshot({ path: '.superpowers/sdd/2026-10-23-studio-reference-ui/task-3-dark-34.png' });
   const before = await page.locator('.canvas-world').getAttribute('style');
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 2, operations: [{ type: 'brief.set', brief: { ...confirmedBrief, contentAssumptions: ['Updated without moving view'] } }] });
-  await expect(page.getByRole('note')).toContainText('Updated without moving view'); await expect(page.locator('.canvas-world')).toHaveAttribute('style', before!);
+  await (await taskAction(page, 'Review brief')).click();
+  await expect(page.getByRole('dialog', { name: 'Design brief', exact: true })).toContainText('Updated without moving view');
+  await expect(page.locator('.canvas-world')).toHaveAttribute('style', before!);
 });
 
 test('editing arrow shortcuts leave a native selector alone and clean content remains editable with correct annotation mapping', async ({ page, design }) => {
@@ -117,16 +124,18 @@ test('external dimension changes and real resize preserve the manually chosen ov
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(2); await expect(page.locator('.gjs-editor')).toHaveCount(1);
 });
 
-for (const kind of ['tall stack', 'long wrapped text'] as const) test(`initial overview and Fit all include every actual note bound for ${kind}`, async ({ page, design }) => {
+test('a saved canvas note keeps its placement and is included in Fit all', async ({ page, design }) => {
   await page.setViewportSize({ width: 1097, height: 850 });
-  const assumptions = kind === 'tall stack' ? Array.from({ length: 20 }, (_, index) => `Assumption ${index + 1}`) : [0, 1].map(index => `Wrapped assumption ${index + 1}: ${'Local editorial copy with deliberately long wrapping content. '.repeat(30)}`);
-  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'brief.set', brief: { ...confirmedBrief, contentAssumptions: assumptions } }] });
+  const item: core.CanvasItemV1 = { id: crypto.randomUUID(), type: 'note', text: 'Show sample data until the inventory service is connected.', x: -250, y: 350, width: 180, style: { fontSize: 14, fontWeight: 'normal', color: '#5a4a2a', lineHeight: 1.4, rotation: -2 } };
+  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'canvas.item.create', item }] });
   await design.open({ properties: false, view: 'initial' });
-  const notes = page.getByRole('note'); await expect(notes).toHaveCount(assumptions.length);
-  expect(await page.locator('.dc-brief-notes').evaluate(element => element.scrollHeight)).toBeGreaterThan(600);
+  const note = page.getByRole('group', { name: 'Canvas note' });
+  await expect(note).toHaveText(item.text);
+  await expect(note).toHaveCSS('left', `${item.x}px`);
+  await expect(note).toHaveCSS('top', `${item.y}px`);
   const visibleScene = async () => {
-    for (const item of [...await page.locator('.dc-card').all(), ...await notes.all()]) {
-      const box = (await item.boundingBox())!;
+    for (const element of [...await page.locator('.dc-card').all(), note]) {
+      const box = (await element.boundingBox())!;
       expect(box.x).toBeGreaterThanOrEqual(16); expect(box.x + box.width).toBeLessThanOrEqual(1081);
       expect(box.y).toBeGreaterThan(100); expect(box.y + box.height).toBeLessThanOrEqual(834);
     }
@@ -135,10 +144,10 @@ for (const kind of ['tall stack', 'long wrapped text'] as const) test(`initial o
   const zoom = (await zoomControl(page)); await zoom.fill('90'); await zoom.press('Enter');
   await viewOptions(page);
   await page.getByRole('button', { name: 'Fit all', exact: true }).click(); await visibleScene();
-  const before = await page.locator('.canvas-world').getAttribute('style');
-  await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 2, operations: [{ type: 'brief.set', brief: { ...confirmedBrief, contentAssumptions: [...assumptions, 'A later assumption must not refit the chosen view.'] } }] });
-  await expect(notes).toHaveCount(assumptions.length + 1); await expect(page.locator('.canvas-world')).toHaveAttribute('style', before!);
-  expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(3);
+  await page.reload();
+  await expect(note).toHaveText(item.text);
+  await visibleScene();
+  expect((await core.readTask(design.project, design.taskId)).canvasItems).toEqual([item]);
 });
 
 

@@ -9,7 +9,6 @@ import { ArtboardEditor } from '../editor/ArtboardEditor.js';
 import { VirtualArtboard } from './VirtualArtboard.js';
 import { ArtboardFrame } from './ArtboardFrame.js';
 import { TaskName, VariantName } from './InlineLabel.js';
-import { BriefNotes } from './BriefNotes.js';
 import { CanvasToolbar } from './CanvasToolbar.js';
 import { useArtboardDrag } from './useArtboardDrag.js';
 import { zoomAt } from './viewport.js';
@@ -39,30 +38,17 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
   const drag = useArtboardDrag(store, state, layouts, view.zoom);
   const selected = state.selectedCanvasItemIds.length ? undefined : selectedArtboardId ?? explicit ?? (state.selected.length ? state.active?.id : undefined);
   const initiallyFitted = useRef<string | undefined>(undefined);
-  const notes = useRef<HTMLDivElement>(null);
-  const noteOrigin = layouts.length ? { x: Math.max(...layouts.map(board => board.x + board.width)) + 32, y: Math.min(...layouts.map(board => board.y)) } : undefined;
   const fit = (all: boolean) => {
     const selectedItems = !all && state.selectedCanvasItemIds.length > 0;
     const candidates = all ? layouts : layouts.filter(board => board.id === (selected ?? state.active?.id));
     if (!host.current || (!candidates.length && !(state.manifest?.canvasItems?.length && (all || selectedItems)))) return;
     const headings = [...(world.current?.querySelectorAll<HTMLElement>('.dc-sectionhead') ?? [])].map(element => ({ id: element.dataset.dcSection, rect: element.getBoundingClientRect() }));
-    const noteBounds: CanvasBounds[] = [];
-    if (all && notes.current && noteOrigin) {
-      const anchor = notes.current.getBoundingClientRect();
-      // Actual rotated/wrapped DOM extents, expressed relative to the note home.
-      for (const note of notes.current.querySelectorAll<HTMLElement>('.dc-postit')) {
-        const rect = note.getBoundingClientRect();
-        noteBounds.push({ x: (rect.x - anchor.x) / view.zoom, y: (rect.y - anchor.y) / view.zoom, width: rect.width / view.zoom, height: rect.height / view.zoom });
-      }
-    }
     const itemBounds: CanvasBounds[] = all || selectedItems ? [...(world.current?.querySelectorAll<HTMLElement>('[data-canvas-item]') ?? [])].filter(element => all || state.selectedCanvasItemIds.includes(element.dataset.canvasItem!)).map(element => { const rect = element.getBoundingClientRect(); const home = world.current!.getBoundingClientRect(); return { x: (rect.x - home.x) / view.zoom, y: (rect.y - home.y) / view.zoom, width: rect.width / view.zoom, height: rect.height / view.zoom }; }) : [];
     const sceneAt = (zoom: number) => {
       const sectionsAt = sectionLayouts(state.manifest, state.artboards, zoom); const boards = sectionsAt.flatMap(section => section.boards);
       const scene: CanvasBounds[] = all ? [...boards, ...itemBounds] : selectedItems ? itemBounds : boards.filter(board => board.id === (selected ?? state.active?.id));
       if (all) {
         for (const section of sectionsAt) { const heading = headings.find(item => item.id === section.id); if (heading) scene.push({ x: section.x, y: section.y, width: heading.rect.width / zoom, height: heading.rect.height / zoom }); }
-        const origin = { x: Math.max(...boards.map(board => board.x + board.width)) + 32, y: Math.min(...boards.map(board => board.y)) };
-        for (const note of noteBounds) scene.push({ ...note, x: origin.x + note.x, y: origin.y + note.y });
       }
       return scene.reduce<CanvasBounds>((bounds, item) => {
         const x = Math.min(bounds.x, item.x); const y = Math.min(bounds.y, item.y);
@@ -128,7 +114,6 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
           </ArtboardFrame>;
         })}
         <CanvasItems store={store} state={state} tool={tool} onTool={onTool} world={world} viewport={current} onArtboard={id => { setExplicit(id); onSelectArtboard?.(id); }} dark={theme === 'dark'} />
-        {noteOrigin && <div ref={notes} className="dc-notes-anchor" style={{ left: noteOrigin.x, top: noteOrigin.y }}><BriefNotes assumptions={state.brief?.contentAssumptions ?? []} /></div>}
         {drag.guides.map(guide => <div key={guide.axis} data-testid="artboard-snap-guide" aria-hidden="true" style={{ position: 'absolute', pointerEvents: 'none', background: '#e348a0', zIndex: 5, ...(guide.axis === 'x' ? { left: guide.position, top: -1000, width: 1 / view.zoom, height: 4000 } : { top: guide.position, left: -1000, height: 1 / view.zoom, width: 4000 }) }} />)}
       </div>
     </div>
