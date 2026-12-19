@@ -4,7 +4,7 @@ import { DesignCanvasError, MAX_JSON_INPUT_BYTES, UuidSchema, openProject, parse
 import { z } from 'zod';
 import { successEnvelope, toEnvelope } from './envelope.js';
 
-export interface Arguments { command: string; json: boolean; input?: string; projectRoot: string; taskId?: string; openFlagTaskId?: string }
+export interface Arguments { command: string; json: boolean; input?: string; projectRoot: string; taskId?: string; openFlagTaskId?: string; help?: true }
 
 function openTaskId(value: string): boolean {
   if (UuidSchema.safeParse(value).success) return true;
@@ -14,10 +14,14 @@ function openTaskId(value: string): boolean {
 export function parseArguments(args: string[]): Arguments {
   const words: string[] = []; let json = false; let input: string | undefined; let projectRoot = process.cwd();
   let taskId: string | undefined;
+  let help = args.length === 0;
   const seen = new Set<string>();
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
-    if (arg.startsWith('--')) {
+    if (arg === '-h' || arg === '--help') {
+      if (help) throw new DesignCanvasError('INVALID_ARGUMENTS', 'Duplicate option: --help');
+      help = true;
+    } else if (arg.startsWith('--')) {
       if (seen.has(arg)) throw new DesignCanvasError('INVALID_ARGUMENTS', `Duplicate option: ${arg}`);
       seen.add(arg);
       if (arg === '--json') json = true;
@@ -27,9 +31,13 @@ export function parseArguments(args: string[]): Arguments {
         if (arg === '--input') input = value;
         else if (arg === '--project') projectRoot = value;
         else taskId = value;
-      } else throw new DesignCanvasError('INVALID_ARGUMENTS', 'Unknown option; use the documented CLI flags');
-    } else if (arg.startsWith('-')) throw new DesignCanvasError('INVALID_ARGUMENTS', 'Unknown option; use the documented CLI flags');
+      } else throw new DesignCanvasError('INVALID_ARGUMENTS', 'Unknown option. Run designcanvas-cli --help for available options.');
+    } else if (arg.startsWith('-')) throw new DesignCanvasError('INVALID_ARGUMENTS', 'Unknown option. Run designcanvas-cli --help for available options.');
     else words.push(arg);
+  }
+  if (words[0] === 'help') {
+    words.shift();
+    help = true;
   }
   let command = words.join(' ');
   let openFlagTaskId: string | undefined;
@@ -45,7 +53,7 @@ export function parseArguments(args: string[]): Arguments {
     taskId = words[1];
     command = 'open';
   }
-  return { command, json, projectRoot, ...(input === undefined ? {} : { input }), ...(taskId === undefined ? {} : { taskId }), ...(openFlagTaskId === undefined ? {} : { openFlagTaskId }) };
+  return { command, json, projectRoot, ...(input === undefined ? {} : { input }), ...(taskId === undefined ? {} : { taskId }), ...(openFlagTaskId === undefined ? {} : { openFlagTaskId }), ...(help ? { help: true } : {}) };
 }
 
 export function withTaskArgument(input: unknown, taskId?: string): unknown {

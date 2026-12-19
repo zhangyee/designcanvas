@@ -6,7 +6,7 @@ import type { ProjectOptions } from '@designcanvas/core';
 
 export async function executeOffline(command: string, input: unknown, projectRoot: string, options: ProjectOptions = {}, context?: CommandContext): Promise<unknown> {
   const handler = Object.hasOwn(commands, command) ? commands[command] : undefined;
-  if (!handler) throw new DesignCanvasError('UNKNOWN_COMMAND', 'Unknown DesignCanvas command');
+  if (!handler) throw new DesignCanvasError('UNKNOWN_COMMAND', 'Unknown DesignCanvas command. Run designcanvas-cli --help for available commands.');
   let project;
   try { project = openProject(projectRoot, options); }
   catch { throw new DesignCanvasError('INVALID_PROJECT', 'Project root must be an existing directory'); }
