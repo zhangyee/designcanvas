@@ -4,7 +4,7 @@ import { createEditor } from '../src/editor/create-editor.js';
 import { goldenCorpus, wrapperArtboard } from './fixtures/golden-corpus.js';
 import { orderedRuleArtboard } from './fixtures/golden-corpus.js';
 import { goldenArtboard } from './fixtures/golden-corpus.js';
-import { projectArtboard } from '@designcanvas/core';
+import { importArtboardHtml, projectArtboard } from '@designcanvas/core';
 import type { JsonValue } from '@designcanvas/core';
 const editors: ReturnType<typeof createEditor>[] = [];
 afterEach(() => { editors.splice(0).forEach(editor => editor.destroy()); document.body.innerHTML = ''; });
@@ -22,6 +22,17 @@ it.each(goldenCorpus)('preserves the byte-stable corpus through real GrapesJS lo
   expect(JSON.stringify(editor.toCanonical())).toBe(JSON.stringify(doc));
   expect(editor.editor.getHtml()).toContain('data-dc-id');
   expect(editor.editor.getCss()).toContain('7.375px');
+});
+it('preserves SVG canonical identities and geometry when editing an inline shape through GrapesJS', () => {
+  const doc = importArtboardHtml({ name: 'Icon', semanticSlot: 'icon', width: 100, height: 100, html: '<svg viewBox="0 0 24 24"><path d="M1 2 L3 4"/></svg>' });
+  const active = mount(doc);
+  expect(active.toCanonical()).toEqual(doc);
+  const path = active.editor.getWrapper()!.components().at(0)!.components().at(0)!;
+  path.addAttributes({ d: 'M1 2 L12 16' });
+  const edited = active.toCanonical();
+  expect(edited.nodes).toEqual(doc.nodes);
+  expect(JSON.stringify(edited.projectData)).not.toMatch(/"type":"svg(?:-in)?"/);
+  expect(projectArtboard(edited)).toContain('d="M1 2 L12 16"');
 });
 it('captures actual edits without restoring old styles, node metadata or raw CSS', () => {
   const editor = mount();

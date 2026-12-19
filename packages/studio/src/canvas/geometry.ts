@@ -30,6 +30,55 @@ export function snapArtboard(moving: BoardRect, others: BoardRect[], tolerance: 
   }
   return result;
 }
+const htmlNamespace = 'http://www.w3.org/1999/xhtml';
+const svgNamespace = 'http://www.w3.org/2000/svg';
+const isOuterSvg = (element: Element) => element.namespaceURI === svgNamespace && element.localName === 'svg' && element.parentElement?.namespaceURI === htmlNamespace;
+const pixels = (value: string) => Number.parseFloat(value) || 0;
+
+function absoluteContainingBlock(element: Element) {
+  const document = element.ownerDocument;
+  const view = document.defaultView!;
+  let container = element.parentElement;
+  while (container) {
+    const style = view.getComputedStyle(container);
+    if (style.position !== 'static' || style.transform !== 'none' || style.perspective !== 'none' || style.filter !== 'none' || /layout|paint|strict|content/.test(style.contain)) break;
+    container = container.parentElement;
+  }
+  // Use the initial containing block when no ancestor anchors absolute positioning.
+  const rect = container?.getBoundingClientRect() ?? { x: -view.scrollX, y: -view.scrollY };
+  const scaleX = container?.offsetWidth ? container.getBoundingClientRect().width / container.offsetWidth : 1;
+  const scaleY = container?.offsetHeight ? container.getBoundingClientRect().height / container.offsetHeight : 1;
+  const scrollX = container && container !== document.scrollingElement ? container.scrollLeft : 0;
+  const scrollY = container && container !== document.scrollingElement ? container.scrollTop : 0;
+  return {
+    scaleX,
+    scaleY,
+    position: (box: DOMRectReadOnly) => ({
+      x: (box.x - rect.x) / scaleX - (container?.clientLeft ?? 0) + scrollX,
+      y: (box.y - rect.y) / scaleY - (container?.clientTop ?? 0) + scrollY,
+    }),
+  };
+}
+
+export function measureDragOrigin(element: HTMLElement | SVGElement): { x: number; y: number } | undefined {
+  const style = element.ownerDocument.defaultView!.getComputedStyle(element);
+  if ('offsetLeft' in element) return { x: element.offsetLeft - pixels(style.marginLeft), y: element.offsetTop - pixels(style.marginTop) };
+  if (!isOuterSvg(element)) return undefined;
+  const left = Number.parseFloat(style.left);
+  const top = Number.parseFloat(style.top);
+  if (style.position === 'absolute' && Number.isFinite(left) && Number.isFinite(top)) return { x: left, y: top };
+  const originalStyle = element.getAttribute('style');
+  try {
+    // Avoid capturing a transform in the layout origin while keeping it on the layer.
+    for (const property of ['transform', 'translate', 'rotate', 'scale']) element.style.setProperty(property, 'none', 'important');
+    const { x, y } = absoluteContainingBlock(element).position(element.getBoundingClientRect());
+    return { x: x - pixels(style.marginLeft), y: y - pixels(style.marginTop) };
+  } finally {
+    if (originalStyle === null) element.removeAttribute('style');
+    else element.setAttribute('style', originalStyle);
+  }
+}
+
 /** Snapshot before structural mutation; all values are new-parent CSS pixels. */
 export function measureUngroup(document: Document, ids: string[]): Record<string, UngroupGeometry> {
   const result: Record<string, UngroupGeometry> = {};
@@ -40,26 +89,22 @@ export function measureUngroup(document: Document, ids: string[]): Record<string
     if (computed.display.includes('flex') || computed.display.includes('grid')) continue;
     // Keep the unselected parent untouched. The new absolute child uses the
     // nearest existing computed containing block, not necessarily its DOM parent.
-    let container: HTMLElement | null = parent;
-    while (container) {
-      const style = document.defaultView!.getComputedStyle(container);
-      if (style.position !== 'static' || style.transform !== 'none' || style.perspective !== 'none' || style.filter !== 'none' || /layout|paint|strict|content/.test(style.contain)) break;
-      container = container.parentElement;
-    }
-    // No positioned ancestor means the initial containing block, not the
-    // static body's margin box. Its origin is the document viewport origin.
-    const rect = container?.getBoundingClientRect() ?? { x: -document.defaultView!.scrollX, y: -document.defaultView!.scrollY };
-    const scaleX = container?.offsetWidth ? container.getBoundingClientRect().width / container.offsetWidth : 1; const scaleY = container?.offsetHeight ? container.getBoundingClientRect().height / container.offsetHeight : 1;
-    // The root scrolling element's rect already moves with document scroll.
-    // Only a non-root scroll container contributes another local scroll offset.
-    const scrollX = container && container !== document.scrollingElement ? container.scrollLeft : 0;
-    const scrollY = container && container !== document.scrollingElement ? container.scrollTop : 0;
+    const { scaleX, scaleY, position } = absoluteContainingBlock(group);
     // Grapes adopts elements created in its host realm into the iframe, so
     // instanceof the iframe's HTMLElement incorrectly rejects real HTML nodes.
-    for (const element of Array.from(group.children)) if (element.namespaceURI === 'http://www.w3.org/1999/xhtml' && element.hasAttribute('data-dc-id')) {
-      const child = element as HTMLElement;
-      const box = child.getBoundingClientRect();
-      result[child.dataset.dcId!] = { x: (box.x - rect.x) / scaleX - (container?.clientLeft ?? 0) + scrollX, y: (box.y - rect.y) / scaleY - (container?.clientTop ?? 0) + scrollY, width: child.offsetWidth, height: child.offsetHeight, scaleX: child.offsetWidth ? box.width / scaleX / child.offsetWidth : 1, scaleY: child.offsetHeight ? box.height / scaleY / child.offsetHeight : 1 };
+    for (const element of Array.from(group.children)) {
+      const id = element.getAttribute('data-dc-id');
+      const html = element.namespaceURI === htmlNamespace ? element as HTMLElement : undefined;
+      if (id === null || (!html && !isOuterSvg(element))) continue;
+      const box = element.getBoundingClientRect();
+      let width = html?.offsetWidth ?? element.clientWidth;
+      let height = html?.offsetHeight ?? element.clientHeight;
+      if (!html) {
+        const style = document.defaultView!.getComputedStyle(element);
+        width += pixels(style.borderLeftWidth) + pixels(style.borderRightWidth);
+        height += pixels(style.borderTopWidth) + pixels(style.borderBottomWidth);
+      }
+      result[id] = { ...position(box), width, height, scaleX: width ? box.width / scaleX / width : 1, scaleY: height ? box.height / scaleY / height : 1 };
     }
   }
   return result;

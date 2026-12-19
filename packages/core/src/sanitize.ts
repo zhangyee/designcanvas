@@ -403,7 +403,7 @@ export function sanitizeAttributes(input: Record<string, unknown>, tag: string):
   }
   return result;
 }
-export function sanitizeDesignHtml(input: string): SanitizedFragment {
+export function sanitizeDesignHtml(input: string, elementType?: (tagName: string, namespaceURI: string) => string | undefined): SanitizedFragment {
   const document = parse(input, { sourceCodeLocationInfo: true });
   const html = document.childNodes.find(node => 'tagName' in node && node.tagName === 'html');
   const body = html && 'childNodes' in html ? html.childNodes.find(node => 'tagName' in node && node.tagName === 'body') : undefined;
@@ -425,8 +425,9 @@ export function sanitizeDesignHtml(input: string): SanitizedFragment {
     if (node.tagName === 'head') return node.childNodes.filter(child => 'tagName' in child && child.tagName === 'style').flatMap(convert);
     if (['html', 'head', 'body'].includes(node.tagName)) return node.childNodes.flatMap(convert);
     if (!isDesignTag(node.tagName)) return [];
+    const type = elementType?.(node.tagName, node.namespaceURI);
     const raw = Object.fromEntries(node.attrs.map(attribute => [attribute.name, attribute.value]));
-    return [{ tagName: node.tagName, attributes: sanitizeAttributes(raw, node.tagName), ...(raw.style ? declarations(raw.style, Boolean(projectionBody && raw['data-dc-hidden'] === 'true')) : {}), components: node.childNodes.flatMap(convert) }];
+    return [{ ...(type ? { type } : {}), tagName: node.tagName, attributes: sanitizeAttributes(raw, node.tagName), ...(raw.style ? declarations(raw.style, Boolean(projectionBody && raw['data-dc-hidden'] === 'true')) : {}), components: node.childNodes.flatMap(convert) }];
   };
   const components = convert(document);
   const rawBody = body && 'attrs' in body ? Object.fromEntries(body.attrs.map(attr => [attr.name, attr.value])) : {};

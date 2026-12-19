@@ -73,11 +73,16 @@ function flatProject(input: GrapesProjectData): GrapesProjectData {
   if (Array.isArray(project.pages)) for (const page of project.pages) if (record(page)) cleanComponent(page.component);
   return project;
 }
+function svgComponentType(tagName: string, namespaceURI: string): string | undefined {
+  if (namespaceURI !== 'http://www.w3.org/2000/svg') return undefined;
+  // Loading object descriptors bypasses Grapes' HTML parser, which normally selects its SVG views.
+  return tagName === 'svg' ? 'svg' : 'svg-in';
+}
 /** Grapes requires a wrapper; the canonical projector also supports one element root. */
 export function canonicalToGrapes(document: ArtboardDocumentV1): GrapesProjectData {
   const project = clone(document.projectData) as GrapesProjectData;
   if (Array.isArray(project.pages)) for (const page of project.pages) if (record(page)) {
-    const safe = sanitizeDesignHtml(componentHtml(page.component as JsonValue));
+    const safe = sanitizeDesignHtml(componentHtml(page.component as JsonValue), svgComponentType);
     if (record(page.component) && page.component.type === 'wrapper') page.component = safe.wrapper ?? { type: 'wrapper', components: safe.components };
     else page.component = safe.components[0] ?? { type: 'wrapper', components: [] };
     page.id ??= document.id;

@@ -1,4 +1,5 @@
 import Moveable from 'moveable';
+import type { OnDrag } from 'moveable';
 import { attachInlineText } from '../editor/inline-text.js';
 import Selecto from 'selecto';
 import type { Editor } from 'grapesjs';
@@ -8,6 +9,10 @@ import { endDrag, layoutMode } from '../editor/layout.js';
 import { assertEditable, layers, patchProperties, record } from '../editor/commands.js';
 import type { Operation } from '../editor/commands.js';
 import { registerEditorChrome } from '../annotations/editor-chrome.js';
+import { measureDragOrigin } from './geometry.js';
+// SVG drag events start with the original CSS translation, which remains on the layer.
+const dragDistance = (event: OnDrag) => 'offsetLeft' in event.target ? event.beforeTranslate : event.beforeDist;
+
 export function attachGestures(editor: Editor, document: ArtboardDocumentV1, store: StudioStore) {
   let mountedBody: HTMLElement | undefined;
   let cleanup = () => {}; let updateSelection = (_ids: string[]) => {};
@@ -52,10 +57,8 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
       let began = false;
       try { assertEditable(document, targets.map(target => target.dataset.dcId!)); store.begin(); began = true; gesture = owner; changed = false; for (const target of targets) {
         originals.set(target, target.getAttribute('style') ?? '');
-        const computed = body.ownerDocument.defaultView!.getComputedStyle(target);
-        // offsetLeft/Top are used pixels in the actual containing block, unlike
-        // canonical left/top which may come from CSS, percentages, or normal flow.
-        origins.set(target, { x: target.offsetLeft - (parseFloat(computed.marginLeft) || 0), y: target.offsetTop - (parseFloat(computed.marginTop) || 0) });
+        const origin = measureDragOrigin(target);
+        if (origin) origins.set(target, origin);
       } return true; }
       catch (error) { if (began) abort(owner); store.fail(error); return false; }
     };
@@ -87,7 +90,7 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
       } : {};
       return endDrag(document, id, { x: delta[0] ?? 0, y: delta[1] ?? 0, mode, index, ...(origins.has(target) ? { origin: origins.get(target)! } : {}), ...grid });
     };
-    moveable.on('dragEnd', event => { if (gesture !== event.datas) return; try { finish(event.datas, event.lastEvent ? dragOperations(event.target as HTMLElement, event.lastEvent.beforeTranslate) : []); } catch (error) { abort(event.datas); store.fail(error); } });
+    moveable.on('dragEnd', event => { if (gesture !== event.datas) return; try { finish(event.datas, event.lastEvent ? dragOperations(event.target as HTMLElement, dragDistance(event.lastEvent)) : []); } catch (error) { abort(event.datas); store.fail(error); } });
     moveable.on('resizeStart', event => { if (!start(event.datas)) event.stop(); });
     moveable.on('resize', event => { if (gesture !== event.datas) return; changed = true; const target = event.target as HTMLElement; target.style.width = `${event.width}px`; target.style.height = `${event.height}px`; target.style.transform = event.drag.transform; });
     const resizeOperations = (target: HTMLElement, delta?: number[]) => {
@@ -104,9 +107,10 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
       try {
         let next = document; const operations: Operation[] = [];
         for (const child of event.events) if (child.lastEvent) {
-          for (const operation of dragOperations(child.target as HTMLElement, child.lastEvent.beforeTranslate)) if (operation.type === 'artboard.replace') {
+          const delta = dragDistance(child.lastEvent);
+          for (const operation of dragOperations(child.target as HTMLElement, delta)) if (operation.type === 'artboard.replace') {
             const computed = body.ownerDocument.defaultView!.getComputedStyle((child.target as HTMLElement).parentElement!);
-            const reorder = endDrag(next, (child.target as HTMLElement).dataset.dcId!, { x: child.lastEvent.beforeTranslate[0], y: child.lastEvent.beforeTranslate[1], mode: computed.flexDirection.startsWith('column') ? 'Column' : 'Row' });
+            const reorder = endDrag(next, (child.target as HTMLElement).dataset.dcId!, { x: delta[0]!, y: delta[1]!, mode: computed.flexDirection.startsWith('column') ? 'Column' : 'Row' });
             const replacement = reorder[0]; if (replacement?.type === 'artboard.replace') next = replacement.artboard;
           } else operations.push(operation);
         }
