@@ -2,6 +2,7 @@ import grapesjs from 'grapesjs';
 import type { Editor, Component, CssRule } from 'grapesjs';
 import type { ArtboardDocumentV1 } from '@designcanvas/core';
 import { canonicalToGrapes, grapesToCanonical, captureAdapterMetadata, sessionRuleIdentity } from './adapter.js';
+import { createStylesheetParser } from './stylesheets.js';
 import { recordRenderedFrame } from '../annotations/rendered-frame.js';
 export function createEditor(container: HTMLElement, document: ArtboardDocumentV1) {
   const editor: Editor = grapesjs.init({
@@ -19,15 +20,16 @@ export function createEditor(container: HTMLElement, document: ArtboardDocumentV
   const project = canonicalToGrapes(document);
   const rawCss = typeof project.styles === 'string' ? project.styles : undefined;
   if (rawCss !== undefined) project.styles = [];
+  const parseStylesheet = createStylesheetParser(editor, container.ownerDocument);
   editor.loadProjectData(project);
-  if (rawCss !== undefined) editor.setStyle(rawCss);
+  if (rawCss !== undefined) editor.setStyle(parseStylesheet(rawCss));
   const adapterProject = () => ({
     ...editor.getProjectData(),
     // CSS models contain selector collections. Use their JSON serialization, then add a transport-only
     // live identity to distinguish repeated-selector cascade rules through deletes and reorders.
     styles: editor.Css.getAll().map((rule: CssRule) => ({ ...JSON.parse(JSON.stringify(rule.toJSON())), [sessionRuleIdentity]: rule.cid })),
   });
-  const metadata = captureAdapterMetadata(document, adapterProject(), css => editor.Parser.parseCss(css));
+  const metadata = captureAdapterMetadata(document, adapterProject(), parseStylesheet);
   editor.on('component:add', (component: Component) => {
     if (component.get('type') === 'textnode' || component.is('wrapper')) return;
     const id = component.getAttributes()['data-dc-id'];

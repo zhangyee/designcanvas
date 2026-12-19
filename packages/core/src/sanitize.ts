@@ -60,6 +60,46 @@ export function sanitizeDesignCss(input: string, context: 'stylesheet' | 'declar
   // A style element is HTML raw text; CSS strings must never close it.
   return generate(ast).replaceAll('<', '\\3c ');
 }
+
+export interface CssDeclaration {
+  property: string;
+  value: string;
+  important: boolean;
+}
+
+/** Tag selected declaration blocks in sanitized CSS so a consumer can match them after CSSOM parsing. */
+export function markCssDeclarationBlocks(
+  input: string,
+  prefix: string,
+  shouldMark: (declarations: CssDeclaration[]) => boolean,
+): { css: string; blocks: Map<string, CssDeclaration[]> } {
+  const ast = parseCss(input, { parseCustomProperty: true });
+  const blocks = new Map<string, CssDeclaration[]>();
+  walk(ast, {
+    visit: 'Block',
+    enter(block) {
+      const declarations: CssDeclaration[] = [];
+      for (const node of block.children) {
+        // The CSSOM exposes declarations following a nested rule as a separate CSSNestedDeclarations rule.
+        if (node.type === 'Rule' || node.type === 'Atrule') break;
+        if (node.type !== 'Declaration') continue;
+        const property = ident.decode(node.property);
+        declarations.push({
+          property: ident.encode(property.startsWith('--') ? property : property.toLowerCase()),
+          value: generate(node.value),
+          important: !!node.important,
+        });
+      }
+      if (!shouldMark(declarations)) return;
+      const marker = `${prefix}${blocks.size}`;
+      blocks.set(marker, declarations);
+      block.children.prependData({ type: 'Declaration', property: marker, value: { type: 'Raw', value: '1' }, important: false });
+    },
+  });
+  const css = blocks.size > 0 ? generate(ast).replaceAll('<', '\\3c ') : input;
+  return { css, blocks };
+}
+
 /** Copy a stylesheet without retaining selector identities or leaking rules to
  * unrelated destination nodes. Media/state rules and font dependencies survive. */
 export interface CopiedSelectorIdentity { before: { id?: string; class?: string }; after: { id?: string; class?: string }; stableId?: string }
