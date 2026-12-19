@@ -9,6 +9,7 @@ import type { Session } from './auth.js';
 import { Events } from './events.js';
 import { executeCommand } from './routes/tasks.js';
 import { issueOpen } from './routes/open.js';
+import { BrowserConnections, ClaimInput, ConnectInput, connectionClient, connectionPage } from './routes/connect.js';
 import { authorizedAsset } from './routes/assets.js';
 import { Readable } from 'node:stream';
 import { eventStream } from './routes/events.js';
@@ -21,6 +22,7 @@ import { chooseExportDirectory } from '../../cli/src/export/directory-chooser.js
 export interface AppOptions { chooseExportDirectory?: typeof chooseExportDirectory; token: string; origin: () => string; stop: () => void; activity: () => void; busy: (delta: number) => void; log: (event: { command: string; durationMs: number; code: string; revision?: number }) => Promise<void>; healthIdentity?: () => Record<string, unknown>; browserTokenMs?: number; sessionMs?: number }
 export function createApp(project: ProjectContext, options: AppOptions) {
   const auth = new Auth(options.browserTokenMs, options.sessionMs, `dc-session-${project.projectHash}`); const events = new Events(project);
+  const connections = new BrowserConnections(options.browserTokenMs);
   const context = { viewState: createViewState() };
   events.subscribe(event => { void options.log({ command: 'commit', durationMs: 0, code: 'OK', revision: event.revision }); });
   const app = new Hono<{ Variables: { session: Session } }>();
@@ -29,16 +31,17 @@ export function createApp(project: ProjectContext, options: AppOptions) {
     c.header('Content-Security-Policy', "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'");
     if (c.req.header('host') !== new URL(options.origin()).host) return c.json({ error: 'Forbidden host' }, 403);
     const path = c.req.path;
+    const publicOpen = path === '/open' || path === '/connect' || path === '/connect/client.js' || path === '/connect/redeem';
     if (path.startsWith('/internal/') || path === '/health') {
       if (!equalSecret(c.req.header('authorization'), `Bearer ${options.token}`) || c.req.header('origin') !== undefined) return c.json({ error: 'Unauthorized' }, 401);
-    } else if (path !== '/open') {
+    } else if (!publicOpen) {
       const session = auth.session(c.req.header('cookie'));
       const write = !['GET', 'HEAD'].includes(c.req.method);
       if (!session) return c.json({ error: 'Unauthorized' }, write ? 403 : 401);
       if (write && (c.req.header('origin') !== options.origin() || !equalSecret(c.req.header('x-csrf-token'), session.csrf))) return c.json({ error: 'Forbidden' }, 403);
       c.set('session', session);
     }
-    if (path === '/open') return next();
+    if (publicOpen) return next();
     options.activity(); options.busy(1);
     try { await next(); } finally { options.busy(-1); options.activity(); }
   });
@@ -53,6 +56,16 @@ export function createApp(project: ProjectContext, options: AppOptions) {
   app.onError((error, c) => c.json(toEnvelope(error), error instanceof DesignCanvasError && error.code === 'FORBIDDEN' ? 403 : 400));
   app.get('/health', c => c.json({ projectHash: project.projectHash, ...options.healthIdentity?.() }));
   app.post('/internal/open', async c => c.json(await issueOpen(project, auth, await c.req.json(), options.origin())));
+  app.post('/internal/connect', async c => {
+    const parsed = ClaimInput.safeParse(await c.req.json());
+    if (!parsed.success) throw new DesignCanvasError('INVALID_INPUT', 'Invalid Studio browser connection request');
+    const { taskId, connectionId } = parsed.data;
+    await readTaskView(project, taskId, 'none');
+    const claim = connections.claim(connectionId, taskId);
+    if (claim.status === 'expired') return c.json({ error: 'Studio browser connection expired' }, 404);
+    if (claim.status === 'conflict') return c.json({ error: 'Studio browser connection is already assigned' }, 409);
+    return c.json({ opened: claim.opened });
+  });
   app.post('/internal/stop', c => { setTimeout(options.stop, 10); return c.json({ stopped: true }); });
   app.get('/open', c => {
     const redeemed = auth.redeem(c.req.query('t') ?? ''); if (!redeemed) return c.json({ error: 'Invalid or expired token' }, 401);
@@ -60,9 +73,37 @@ export function createApp(project: ProjectContext, options: AppOptions) {
     c.header('Set-Cookie', `${auth.cookieName}=${redeemed.id}; Path=/; HttpOnly; SameSite=Strict`);
     return c.redirect(`/studio?taskId=${redeemed.session.taskId}`, 303);
   });
-  app.get('/session', c => c.json({ csrf: c.get('session').csrf, taskId: c.get('session').taskId, projectHash: project.projectHash }));
+  app.get('/connect', c => {
+    if (c.req.header('sec-fetch-site') === 'cross-site') return c.json({ error: 'Forbidden browser connection' }, 403);
+    const connection = connections.create();
+    c.header('Set-Cookie', connection.cookie);
+    c.header('Content-Security-Policy', "default-src 'none'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'");
+    return c.html(connectionPage(connection.id, project.projectHash));
+  });
+  app.get('/connect/client.js', c => c.body(connectionClient, 200, { 'content-type': 'application/javascript; charset=utf-8' }));
+  app.post('/connect/redeem', async c => {
+    if (c.req.header('origin') !== options.origin() || c.req.header('content-type') !== 'application/json') return c.json({ error: 'Forbidden browser connection' }, 403);
+    const parsed = ConnectInput.safeParse(await c.req.json());
+    if (!parsed.success) throw new DesignCanvasError('INVALID_INPUT', 'Invalid Studio browser connection');
+    const { connectionId } = parsed.data;
+    const redeemed = connections.redeem(connectionId, c.req.header('cookie'));
+    if (redeemed.status === 'denied') return c.json({ error: 'Forbidden browser connection' }, 403);
+    if (redeemed.status === 'pending') return c.json({ pending: true }, 202);
+    const { id } = auth.createSession(redeemed.taskId, connectionId);
+    c.header('Set-Cookie', connections.expiredCookie(connectionId));
+    c.header('Set-Cookie', `${auth.cookieName}=${id}; Path=/; HttpOnly; SameSite=Strict`, { append: true });
+    return c.json({ taskId: redeemed.taskId });
+  });
+  app.get('/session', c => {
+    const { csrf, taskId, connectionId } = c.get('session');
+    if (c.req.queries('taskId')?.some(requested => requested !== taskId)) return c.json({ error: 'Forbidden task' }, 403);
+    if (connectionId) connections.opened(connectionId);
+    return c.json({ csrf, taskId, projectHash: project.projectHash });
+  });
   const studioRoot = async () => pathToFileURL(dirname((await studioAssets()).path) + '/');
   app.get('/studio', async c => {
+    const requestedTasks = c.req.queries('taskId');
+    if (requestedTasks?.some(taskId => taskId !== c.get('session').taskId)) return c.json({ error: 'Forbidden task' }, 403);
     c.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'");
     return c.html(await readFile(new URL('index.html', await studioRoot()), 'utf8'));
   });

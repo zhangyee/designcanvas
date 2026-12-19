@@ -48,8 +48,10 @@ export function taskTable(tasks: TaskReadView[], terminalColumns = 100): string 
 }
 export function humanOpen(opened: OpenResult): string {
   const task = `«${terminalText(opened.taskName)}»`;
+  if ('browser' in opened && !opened.opened) return `Studio is ready for the browser to connect to ${task}.\n`;
+  const host = 'browser' in opened ? { codex: 'Codex', claude: 'Claude' }[opened.browser] : 'Orca';
   const version = opened.designVersion ? ` · ${terminalText(opened.designVersion.label)}` : '';
-  return `Opened ${task}${version} in Orca.\n`;
+  return `Opened ${task}${version} in ${host}.\n`;
 }
 export function humanFailure(error: unknown): string {
   const { error: failure } = toEnvelope(error);

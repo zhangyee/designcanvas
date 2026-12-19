@@ -1,6 +1,6 @@
 # designcanvas-cli — pre-release Alpha 0.2.0
 
-Local-first DOM/CSS design tasks hosted in the Orca per-worktree browser. Current target: macOS 14+, Apple Silicon/Intel, Node.js 22.12+. Minimum macOS and physical Intel smoke remain UNRUN; Windows/Linux are unproven and unsupported by the system filesystem/process-identity bridges. This work does not publish a release.
+Local-first DOM/CSS design tasks for macOS 14 or later, Apple Silicon or Intel, and Node.js 22.12 or later. The current release evidence for minimum macOS and physical Intel remains UNRUN.
 
 The primary user entry is the complete `design` Skill. Copy the entire audited `designcanvas/` directory (or unzip `designcanvas-0.2.0.zip`) and load it in your agent. From the target project, Pi uses `pi --skill /absolute/path/to/designcanvas`, then `/skill:design`; Claude uses `/design`, and Codex selects its `design` Skill. The agent automatically prepares `.designcanvas/` and uses the bundled runtime. No user manual init, project Skill link, application npm dependency, npm/npx, global CLI or source checkout is required by the complete copy. Keep its runtime, scripts, references, manifest and license files together. Missing/damaged files fail closed.
 
@@ -10,7 +10,7 @@ Legacy direct CLI installation remains available with `npm install /absolute/pat
 
 Confirm the exact displayed brief before creating artboards and choose network search, ImageGen or a labeled placeholder before acquiring missing assets. The agent reads `design.md` and its referenced design tokens. Application source changes require an explicit implementation request naming the task/snapshot.
 
-A running Orca application and CLI are required for Studio, live state and exports. Orca 1.4.232 is the tested capability baseline; features `--page`, viewport `--scale` and base64 `full-screenshot` are checked. Missing capabilities return `ORCA_UNSUPPORTED_VERSION`; configure `ORCA_CLI_COMMAND` if needed. The package bundles Studio, skill and PDF composer with zero external runtime/optional/peer npm dependencies. No compiled exporter or downloaded browser is included. Secure filesystem/ACL publication uses the built-in macOS fixed-API `/usr/bin/osascript` bridge.
+The `design` Skill opens Studio in the active local Orca workspace or in the current Codex or Claude Desktop browser when it can reach the service. Exports require a running Orca application and CLI. The package bundles Studio, skill and PDF composer with zero external runtime/optional/peer npm dependencies.
 
 Run `doctor --json`: `orca-cli`, `orca-runtime`, `orca-export-capability` and `platform` report requirements without leaking paths or credentials. `skip` is not `pass`; `healthy:true` only means no check failed. `CANONICAL_CHECK_LIMIT` with `skip` and `readOnly:true` means diagnostic memory is insufficient; retry with more Node memory. This is not corruption or proof of validity.
 

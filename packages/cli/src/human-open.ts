@@ -1,5 +1,5 @@
 import { DesignCanvasError, UuidSchema, type TaskReadView } from '@designcanvas/core';
-import { CommandInput, TaskInput } from './commands/schema.js';
+import { CommandInput, OpenInput } from './commands/schema.js';
 import { emptyTasks } from './human-output.js';
 import { parseInput, withTaskArgument, type Arguments } from './io.js';
 import { executeOffline } from './offline-client.js';
@@ -22,19 +22,19 @@ export async function resolveOpenInput(args: Arguments, input: unknown): Promise
       throw new DesignCanvasError('INVALID_ARGUMENTS', 'open task ID and --task must identify the same task UUID.');
     }
     const selected = withTaskArgument(input, taskId);
-    parseInput(TaskInput, selected);
+    parseInput(OpenInput, selected);
     // A prefix match deleted after listing must fail before service or browser work.
     if (tasks !== undefined) await executeOffline('task show', selected, args.projectRoot);
     return selected;
   }
   if (args.input !== undefined) {
-    parseInput(TaskInput, input);
+    parseInput(OpenInput, input);
     return input;
   }
   parseInput(CommandInput, input);
   if (args.json || !interactiveTerminal(process.stdin, process.stdout, process.env)) {
     // Preserve the established error code and details, adding explicit usage guidance.
-    try { parseInput(TaskInput, input); }
+    try { parseInput(OpenInput, input); }
     catch (error) {
       if (error instanceof DesignCanvasError) throw new DesignCanvasError(error.code, 'A task UUID is required. Use designcanvas-cli open --task <task-uuid> (find UUIDs with task list --json; use /design to prepare a project).', { retryable: error.retryable, ...(error.details === undefined ? {} : { details: error.details }) });
       throw error;

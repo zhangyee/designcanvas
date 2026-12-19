@@ -5,7 +5,13 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { DesignCanvasError, isFsError, UuidSchema, withTaskLock } from '@designcanvas/core';
 import type { ProjectContext } from '@designcanvas/core';
-const sessionSchema = z.object({ taskId: UuidSchema, browserPageId: z.string().min(1), port: z.number().int().min(1).max(65535), openedAt: z.string().datetime() }).strict();
+import { BrowserPageId, EmbeddedBrowser } from '../commands/schema.js';
+const sessionFields = z.object({ taskId: UuidSchema, port: z.number().int().min(1).max(65535), openedAt: z.string().datetime() });
+// Records from earlier versions describe Orca tabs, without a browser field.
+const sessionSchema = z.union([
+  sessionFields.extend({ browserPageId: z.string().min(1) }).strict(),
+  sessionFields.extend({ browser: EmbeddedBrowser, browserPageId: BrowserPageId.optional() }).strict(),
+]);
 export type OpenSession = z.infer<typeof sessionSchema>;
 // Separate from runtime lifecycle and all canonical task locks.
 const sessionLock = '00000000-0000-4000-8000-000000000001';
@@ -39,7 +45,13 @@ export async function readOpenSessions(project: ProjectContext): Promise<OpenSes
 export async function writeOpenSession(project: ProjectContext, session: OpenSession): Promise<void> {
   const parsed = sessionSchema.safeParse(session); if (!parsed.success) throw unsafe();
   await withTaskLock(project, sessionLock, async () => {
-    const sessions = (await read(project)).filter(item => item.taskId !== session.taskId);
+    const browser = 'browser' in parsed.data ? parsed.data.browser : 'orca';
+    const retainedPort = parsed.data.port;
+    const sessions = (await read(project)).filter(item => {
+      if (item.port !== retainedPort) return false;
+      if (('browser' in item ? item.browser : 'orca') !== browser) return true;
+      return item.taskId !== session.taskId && (session.browserPageId === undefined || item.browserPageId !== session.browserPageId);
+    });
     sessions.push(parsed.data); await store(project, sessions);
   });
 }

@@ -18,13 +18,15 @@ Resolve `SKILL_ROOT` from the absolute path of the loaded SKILL.md. Use `node "$
 | `snapshot create` | `taskId`, `baseTaskRevision`, `name`, optional `designScope` |
 | `snapshot restore` | `taskId`, `baseTaskRevision`, `snapshotId` |
 | `transaction apply` | `taskId`, `baseTaskRevision`, `operations` |
-| `open` | `taskId` |
+| `open` | `taskId`, optional `browser`, `connectionId`, and `browserPageId` (see [opening Studio](#opening-studio)) |
 | `skill install`, `skill upgrade`, `skill unlink` | none; target is `--project` |
 | `skill link` | `targetProject`: explicit absolute external test-project path |
 
 An HTML artboard contains `name`, `semanticSlot`, `width`, `height`, `html`, and optional `id`. Provide static local content and exact dimensions from the confirmed brief. `task create` returns `data.taskId` and `data.taskRevision`; `variant create` returns `data.id`; transaction commits and `artboard create` return `data.revision`. Read `task show` when a command does not return a revision. Never assume revision increments across mixed operations.
 
 HTML artboard input also accepts `canvasGroup`, a short feature or flow name such as `"Checkout"`. Within a variant, Studio and canvas PDF place artboards of the same group together. Groups start on separate rows, and long groups wrap. HTML replacement preserves saved positions and keeps the group when `canvasGroup` is omitted.
+
+`snapshot create` with `designScope:"canvas"|"artboard"|"element"` requires a descriptive `name` and the revision of the verified design. A version snapshot runs in its own transaction. The CLI adds the version and scope to the name, for example `v1.0.1 · Element · Clarify the checkout button label`. Reserve the full `vMAJOR.MINOR.PATCH · Scope · Description` format for design versions. Numbering is local to the task and starts at `v1.0.0`. Canvas advances the first number and resets both following numbers. Artboard advances the second number and resets the third. Element advances the third number. Without `designScope`, the command keeps ordinary manual snapshot behavior. The returned `data.name` is the full version name. The snapshot's `taskRevision` identifies the content saved in it. Use `task show` to get the current revision for the next write.
 
 `variant rename` changes only the existing variant name and returns `{taskId,revision,changedArtboards:[]}`. Names accept Chinese, English, and Unicode punctuation, including `极简 · Minimal`; empty or all-whitespace names fail validation. The equivalent transaction operation is `{type:"variant.rename",variantId:"UUID",name:"极简 · Minimal"}`. Both require the current `baseTaskRevision` and reject every stale base, including after unrelated edits. Variant and artboard identities, numbers, board revisions, objects, interactions, assets, comments, and retained snapshots stay intact. Rename creates no automatic snapshot. On conflict, read `task show` or `variant list` and resolve the name before submitting another edit. Never delete and recreate a variant to rename it.
 
@@ -42,7 +44,23 @@ For a new design, display the actual `brief show` result as readable Markdown in
 
 The loaded Skill's `open` returns `DESIGN_NOT_READY` for a task with no saved artboards or canvas text/notes, before export cleanup, server startup, token issuance, or Orca calls. Stay in conversation and complete brief review, confirmation, or generation. Do not bypass through a direct/global CLI, raw navigation, or throwaway brief HTML. Saved design content can reopen even after an unconfirmed brief edit. Future-schema tasks can reopen read-only. This sequencing check is specific to the loaded Skill workflow; the low-level CLI remains available and does not prove conversational authorization.
 
-`open` opens Studio automatically in the Orca per-worktree browser and prints no URL. Its result identifies the task, port, browser page, and reuse state. Never print or persist one-time URLs or browser tokens. `status` lists open task sessions; it does not select a current task. Exports support PNG 1×/2×/3× and PDF, using the current task/artboard revisions. Each artboard first uses a passive same-size/same-scale Orca capture calibration. `CAPTURE_FIDELITY_UNVERIFIED` fails that artboard explicitly without publishing its image; current oversized host captures may fail until Orca is repaired separately. Calibration does not certify arbitrary artboard rendering correctness.
+## Opening Studio
+
+Open the verified task automatically using the active local workspace or conversation:
+
+- In an Orca workspace, run the loaded script with `open --task <taskId> --json`. The CLI verifies the local workspace and opens or reuses its Studio tab. A terminal outside Orca can explicitly select a registered local Orca workspace with `browser:"orca"` in the input.
+- In an independent Codex desktop conversation with a callable in-app browser, use the current conversation's built-in browser tools and set `browser:"codex"` in the open input. In an independent local Claude Desktop session with a callable Browser pane, use its live local-page tools and set `browser:"claude"`. Confirm the host from available tools and their documented scope. The agent name or environment variables alone do not prove a usable local tab.
+- If the session exposes neither an Orca workspace nor a matching local built-in browser, report that Studio could not open. A terminal, remote shell, or CI job cannot supply a current built-in browser on its own. Keep the saved design available for reopening. Do not switch to a user's system browser, start an unrelated app, expose a port or write project preview configuration.
+
+For Codex or Claude, complete both calls during the same interaction:
+
+1. Run `open --task <taskId> --json --input -` with `{"schemaVersion":1,"browser":"codex"}` (or `"claude"`). Require `opened:false` and the expected `taskId` in the response. Use its port to construct the local connection page `http://127.0.0.1:<port>/connect` only in the current built-in browser tool. Reuse a tab only if the current conversation's browser identifies it as this exact loopback Studio origin. Otherwise create a visible tab in that browser.
+2. Read the visible Connection ID from the page you just opened. Send it as `connectionId` with the same `browser` and task to the same CLI command. Include `browserPageId` when the active tool exposes a stable page ID containing only letters, digits, underscore, dot, colon, or hyphen. Omit it when unavailable. The Connection ID is public correlation metadata. The browser keeps its HttpOnly proof locally.
+3. Require `opened:true` for the intended task and check the same tab has loaded Studio. After an expired connection, restart at step 1. After a timeout or unknown outcome, inspect the intended tab before retrying. Keep URLs and credentials out of user replies, logs, and files. Use the host's normal tool confirmation if it requires one.
+
+`status` lists confirmed open sessions without selecting a current task. `stop` stops the local service and closes any managed Orca tabs it can still verify. Codex and Claude own their conversation tabs.
+
+Exports support PNG 1×/2×/3× and PDF, using the current task/artboard revisions. Each artboard first uses a passive same-size/same-scale Orca capture calibration. `CAPTURE_FIDELITY_UNVERIFIED` fails that artboard explicitly without publishing its image; current oversized host captures may fail until Orca is repaired separately. Calibration does not certify arbitrary artboard rendering correctness.
 
 The task-scoped feedback contract uses an explicit `--task <taskId>` on every `comments` and `view` command; there is no implicit current task:
 

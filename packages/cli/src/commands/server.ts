@@ -2,14 +2,19 @@ import { sweepExportStaging } from '../export/staging-area.js';
 import { DesignCanvasError, readComments, readTaskView, type ProjectContext, type TaskReadView } from '@designcanvas/core';
 import { getRuntime, stopServer } from '../../../server/src/index.js';
 import { ensureServer, internalRequest } from '../server-client.js';
-import { closeOrcaTabs, openInOrca } from '../hosts/orca.js';
+import { closeOrcaTabs, openInOrca, OrcaHostError, selectLocalWorktree } from '../hosts/orca.js';
 import { pruneOpenSessions, takeOpenSessions, writeOpenSession } from '../hosts/open-sessions.js';
 import type { OpenSession } from '../hosts/open-sessions.js';
+import { connectEmbeddedBrowser } from '../hosts/embedded.js';
 import { parseInput } from '../io.js';
-import { CommandInput, TaskInput } from './schema.js';
+import { CommandInput, OpenInput } from './schema.js';
 import type { Command } from './index.js';
+type EmbeddedBrowser = 'codex' | 'claude';
 type OpenTaskDetails = { taskName: string; designVersion?: NonNullable<TaskReadView['designVersion']> };
-export interface OpenResult extends OpenTaskDetails { schemaVersion: 1; taskId: string; browserPageId: string; port: number; reused: boolean }
+export type OpenResult = OpenTaskDetails & (
+  | { schemaVersion: 1; taskId: string; browserPageId: string; port: number; reused: boolean }
+  | { schemaVersion: 1; taskId: string; port: number; browser: EmbeddedBrowser; projectHash: string; opened: boolean; browserPageId?: string }
+);
 export interface StatusResult { schemaVersion: 1; running: boolean; port: number | null; tasks: (OpenSession & { commentsOpen: number })[] }
 function openTaskDetails(task: TaskReadView): OpenTaskDetails {
   return { taskName: task.name, ...(task.designVersion ? { designVersion: task.designVersion } : {}) };
@@ -22,9 +27,23 @@ async function openedTaskDetails(project: ProjectContext, task: TaskReadView): P
     throw error;
   }
 }
+export function hasOrcaContext(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.ORCA_TERMINAL_HANDLE || env.ORCA_WORKTREE_ID || env.ORCA_CLI_COMMAND);
+}
+async function canOpenInLocalOrca(projectRoot: string, env = process.env): Promise<boolean> {
+  if (hasOrcaContext(env)) return true;
+  if (['DESIGNCANVAS_SKILL_ENTRY', 'CI', 'CONTINUOUS_INTEGRATION', 'GITHUB_ACTIONS', 'SSH_CLIENT', 'SSH_CONNECTION', 'SSH_TTY'].some(key => Boolean(env[key]))) return false;
+  try {
+    await selectLocalWorktree(projectRoot);
+    return true;
+  } catch (error) {
+    if (!(error instanceof OrcaHostError)) throw error;
+    return false;
+  }
+}
 export const serverCommands: Record<string, Command> = {
   open: { async execute(project, input): Promise<OpenResult> {
-    const { taskId } = parseInput(TaskInput, input);
+    const { taskId, browser, connectionId, browserPageId } = parseInput(OpenInput, input);
     const task = await readTaskView(project, taskId, 'current');
     // The loaded Skill opens saved design content after conversation review.
     // Future-schema read views may have content this client cannot interpret.
@@ -32,6 +51,21 @@ export const serverCommands: Record<string, Command> = {
       if (!task.readOnly && !task.variants.some(variant => variant.artboards.length > 0) && !task.canvasItems?.length) {
         throw new DesignCanvasError('DESIGN_NOT_READY', 'Review the brief as Markdown in this conversation, obtain explicit confirmation of that exact revision, then generate and verify saved artboards before opening Studio. If already confirmed, complete generation in this conversation.');
       }
+    }
+    if (browser === 'codex' || browser === 'claude') {
+      if (!connectionId) {
+        const runtime = await ensureServer(project);
+        return { schemaVersion: 1, taskId, port: runtime.port, browser, projectHash: project.projectHash, opened: false, ...openTaskDetails(task) };
+      }
+      const runtime = await getRuntime(project);
+      if (!runtime) throw new DesignCanvasError('SERVER_OFFLINE', 'The Studio service stopped before the browser connected. Open the task again.', { retryable: true });
+      await connectEmbeddedBrowser(project, runtime, { taskId, connectionId });
+      const page = browserPageId === undefined ? {} : { browserPageId };
+      await writeOpenSession(project, { taskId, ...page, browser, port: runtime.port, openedAt: new Date().toISOString() });
+      return { schemaVersion: 1, taskId, ...page, port: runtime.port, browser, projectHash: project.projectHash, opened: true, ...await openedTaskDetails(project, task) };
+    }
+    if (browser !== 'orca' && !await canOpenInLocalOrca(project.root)) {
+      throw new DesignCanvasError('BROWSER_HOST_UNAVAILABLE', 'No active Studio browser is available. Run /design in a local browser-equipped agent session or select a registered local Orca workspace.');
     }
     await sweepExportStaging();
     const runtime = await ensureServer(project);
@@ -61,7 +95,7 @@ export const serverCommands: Record<string, Command> = {
     parseInput(CommandInput, input);
     await stopServer(project);
     const sessions = await takeOpenSessions(project);
-    await closeOrcaTabs(project.root, sessions);
+    await closeOrcaTabs(project.root, sessions.filter(session => !('browser' in session)));
     return { stopped: true };
   } },
 };

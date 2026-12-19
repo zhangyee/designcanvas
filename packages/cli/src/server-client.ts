@@ -7,11 +7,11 @@ import type { RuntimeDescriptor } from '../../server/src/index.js';
 import { assertExecutionIdentity, executionIdentity } from './distribution/runtime-identity.js';
 import { executeOffline } from './offline-client.js';
 import type { ErrorEnvelope, SuccessEnvelope } from './envelope.js';
-export async function internalRequest(project: ProjectContext, path: string, body: unknown, runtime?: RuntimeDescriptor): Promise<Response> {
+export async function internalRequest(project: ProjectContext, path: string, body: unknown, runtime?: RuntimeDescriptor, signal?: AbortSignal): Promise<Response> {
   const descriptor = runtime ?? await getRuntime(project);
   if (!descriptor) throw new DesignCanvasError('SERVER_OFFLINE', 'Local service is not running', { retryable: true });
   try {
-    const options = { method: 'POST', headers: { authorization: `Bearer ${await runtimeToken(project)}`, 'content-type': 'application/json' }, body: Readable.toWeb(Readable.from(encodeJsonStream(body, project))) as ReadableStream<Uint8Array>, redirect: 'error', duplex: 'half' } as RequestInit & { duplex: 'half' };
+    const options = { method: 'POST', headers: { authorization: `Bearer ${await runtimeToken(project)}`, 'content-type': 'application/json' }, body: Readable.toWeb(Readable.from(encodeJsonStream(body, project))) as ReadableStream<Uint8Array>, redirect: 'error', duplex: 'half', ...(signal ? { signal } : {}) } as RequestInit & { duplex: 'half' };
     return await fetch(`http://127.0.0.1:${descriptor.port}${path}`, options);
   } catch { throw new DesignCanvasError('SERVER_CONNECTION_LOST', 'Local service disconnected; inspect current state before retrying', { retryable: false }); }
 }

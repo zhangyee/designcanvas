@@ -1,8 +1,10 @@
 import type { ArtboardDocumentV1, TaskReadView } from '@designcanvas/core';
 interface StudioSession { taskId: string; csrf: string; projectHash?: string }
-export function createStudioClient(fetcher: typeof fetch = fetch) {
+export function createStudioClient(fetcher: typeof fetch = fetch, expectedTaskId?: string) {
   let session: StudioSession | undefined;
+  const sessionPath = expectedTaskId === undefined ? '/session' : `/session?taskId=${encodeURIComponent(expectedTaskId)}`;
   const connectionLost = () => Object.assign(new Error('Cannot reach the local DesignCanvas service. Check the connection before retrying.'), { code: 'NETWORK_ERROR' });
+  const sessionChanged = () => Object.assign(new Error('The browser session changed. Reopen this design task through your agent.'), { code: 'SESSION_CHANGED' });
   async function responseText(response: Response): Promise<string> {
     try { return await response.text(); } catch { throw connectionLost(); }
   }
@@ -37,14 +39,19 @@ export function createStudioClient(fetcher: typeof fetch = fetch) {
   return {
     async probeConnection() {
       const current = authenticated();
-      const result = await request<StudioSession>('/session', { signal: AbortSignal.timeout(3000) });
-      if (result.taskId !== current.taskId || result.csrf !== current.csrf || result.projectHash !== current.projectHash) throw Object.assign(new Error('The browser session changed. Reopen this design task through your agent.'), { code: 'SESSION_CHANGED' });
+      const result = await request<StudioSession>(sessionPath, { signal: AbortSignal.timeout(3000) });
+      if (result.taskId !== current.taskId || result.csrf !== current.csrf || result.projectHash !== current.projectHash) throw sessionChanged();
     },
     async chooseExportDirectory() {
       const current = authenticated();
       return request<{ directory: string | null }>(`/tasks/${encodeURIComponent(current.taskId)}/export-directory`, { method: 'POST', headers: { 'x-csrf-token': current.csrf } });
     },
-    async bootstrap() { session = await request<StudioSession>('/session'); return session; },
+    async bootstrap() {
+      const next = await request<StudioSession>(sessionPath);
+      if (expectedTaskId !== undefined && next.taskId !== expectedTaskId) throw sessionChanged();
+      session = next;
+      return session;
+    },
     async manifest() { return request<TaskReadView>(`/tasks/${encodeURIComponent(authenticated().taskId)}/manifest`); },
     async artboard(id: string) { return (await command<{ artboard: ArtboardDocumentV1 }>('context', { artboardId: id })).artboard; },
     projectionUrl(id: string) { return `/tasks/${encodeURIComponent(authenticated().taskId)}/artboards/${encodeURIComponent(id)}/projection`; },
