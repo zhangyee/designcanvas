@@ -25,7 +25,7 @@ export function evaluate(input) {
   if (!object(brief) || brief.written !== true || brief.shown !== true || !text(input.taskId) || brief.taskId !== input.taskId || !Number.isSafeInteger(brief.revision) || brief.revision < 0) return result('write-brief', { cliCalls: ['brief set', 'brief show'], assetActions });
   const confirmation = input.confirmation;
   if (!object(confirmation) || confirmation.taskId !== input.taskId || confirmation.briefRevision !== brief.revision || !evidence(confirmation.evidence)) return result('confirm-brief');
-  return result('generate', { cliCalls: ['brief set', 'variant create', 'artboard create', 'open'] });
+  return result('generate', { cliCalls: ['brief set', 'variant create', 'artboard create', 'artboard list', 'task show', 'snapshot create', 'open'] });
 }
 
 try { process.stdout.write(`${JSON.stringify(evaluate(JSON.parse(readFileSync(0, 'utf8'))))}\n`); }

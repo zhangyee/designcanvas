@@ -1,5 +1,6 @@
 import { stripVTControlCharacters } from 'node:util';
 import type { TaskReadView } from '@designcanvas/core';
+import type { OpenResult } from './commands/server.js';
 import { toEnvelope } from './envelope.js';
 
 /** Stored names are data, never terminal instructions or extra rows. */
@@ -33,11 +34,22 @@ export const emptyTasks = 'No tasks yet. Use /design in your agent conversation 
 export function taskTable(tasks: TaskReadView[], terminalColumns = 100): string {
   if (!tasks.length) return emptyTasks;
   const labels = taskLabels(tasks);
-  const rows = tasks.map((task, index) => [labels[index]!, String(task.variants.length), String(task.variants.reduce((sum, variant) => sum + variant.artboards.length, 0)), String(task.taskRevision), terminalText(task.name)]);
-  const headers = ['ID', 'VARIANTS', 'ARTBOARDS', 'REV', 'NAME'];
+  const rows = tasks.map((task, index) => [
+    labels[index]!,
+    String(task.variants.length),
+    String(task.variants.reduce((sum, variant) => sum + variant.artboards.length, 0)),
+    terminalText(task.designVersion?.label ?? (task.readOnly ? '—' : 'Unversioned')),
+    terminalText(task.name),
+  ]);
+  const headers = ['ID', 'VARIANTS', 'ARTBOARDS', 'VERSION', 'NAME'];
   const widths = headers.slice(0, 4).map((header, index) => Math.max(header.length, ...rows.map(row => columns(row[index]!))));
   const nameWidth = Math.max(8, Math.min(60, terminalColumns - widths.reduce((a, b) => a + b, 0) - 8));
   return [headers, ...rows].map(row => row.map((cell, index) => index < 4 ? cell + ' '.repeat(widths[index]! - columns(cell)) : clipped(cell, nameWidth)).join('  ')).join('\n') + '\n';
+}
+export function humanOpen(opened: OpenResult): string {
+  const task = `«${terminalText(opened.taskName)}»`;
+  const version = opened.designVersion ? ` · ${terminalText(opened.designVersion.label)}` : '';
+  return `Opened ${task}${version} in Orca.\n`;
 }
 export function humanFailure(error: unknown): string {
   const { error: failure } = toEnvelope(error);

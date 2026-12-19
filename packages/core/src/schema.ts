@@ -10,6 +10,7 @@ export const JsonValueSchema: z.ZodType<JsonValue> = z.lazy(() => z.union([
 ]));
 export const UuidSchema = z.string().uuid();
 export const Sha256Schema = z.string().regex(/^[a-f0-9]{64}$/);
+export const DesignScopeSchema = z.enum(['canvas', 'artboard', 'element']);
 const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const text = z.string().min(1);
 const size = z.number().finite().positive();
@@ -131,6 +132,7 @@ export const TaskManifestV1Schema = z.object({
   assets: z.array(AssetReferenceV1Schema).optional(),
   // Optional V1 extension. Old strict clients must reject these manifests, never strip/write them.
   canvasItems: z.array(CanvasItemV1Schema).optional(),
+  designVersionBaseId: UuidSchema.nullable().optional(),
   nextVariantNumber: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   artboardNumbers: z.record(UuidSchema, z.number().int().positive().max(Number.MAX_SAFE_INTEGER)).optional(),
   variants: z.array(VariantV1Schema),
@@ -202,7 +204,8 @@ export const TransactionOperationV1Schema = z.union([z.object({
   z.object({ type: z.literal('artboard.reorder'), variantId: UuidSchema, artboardIds: z.array(UuidSchema).max(30) }).strict(),
   z.object({ type: z.literal('artboard.replace'), artboard: ArtboardDocumentV1Schema }).strict(),
   z.object({ type: z.literal('artboard.delete'), artboardId: UuidSchema }).strict(),
-  z.object({ type: z.literal('snapshot.create'), snapshotId: UuidSchema, name: text }).strict(),
+  z.object({ type: z.literal('snapshot.create'), snapshotId: UuidSchema, name: text, designScope: DesignScopeSchema.optional() }).strict()
+    .refine(({ name, designScope }) => designScope === undefined || name.trim().length > 0, { path: ['name'], message: 'Design checkpoint name must not be blank' }),
   z.object({ type: z.literal('snapshot.restore'), snapshotId: UuidSchema }).strict(),
   z.object({ type: z.literal('snapshot.pin'), snapshotId: UuidSchema, pinned: z.boolean() }).strict(),
 ]);
@@ -223,11 +226,37 @@ export type ArtboardDocumentV1 = z.infer<typeof ArtboardDocumentV1Schema>;
 export type BriefV1 = z.infer<typeof BriefV1Schema>;
 export type TransactionV1 = z.infer<typeof TransactionV1Schema>;
 export type SnapshotV1 = z.infer<typeof SnapshotV1Schema>;
+export type DesignScope = z.infer<typeof DesignScopeSchema>;
 export type PrototypeInteractionV1 = z.infer<typeof PrototypeInteractionV1Schema>;
+
+export interface DesignVersionEntry {
+  snapshotId: string;
+  version: string;
+  title: string;
+  scope: DesignScope;
+  capturedTaskRevision: number;
+  createdAt: string;
+  artboards?: number;
+}
+export interface DesignVersionSummary {
+  status: 'unversioned' | 'version' | 'draft';
+  label: string;
+  version: string | null;
+  snapshotId: string | null;
+  title?: string;
+  scope?: DesignScope;
+  capturedTaskRevision?: number;
+}
 
 /** A presentation DTO, never accepted by the transaction engine. Newer bytes
  * are read through a separate common-field schema, not the writable V1 parser. */
-export type TaskReadView = Omit<TaskManifestV1, 'schemaVersion'> & { schemaVersion: number; readOnly?: true; upgradeNotice?: string };
+export type TaskReadView = Omit<TaskManifestV1, 'schemaVersion'> & {
+  schemaVersion: number;
+  readOnly?: true;
+  upgradeNotice?: string;
+  designVersion?: DesignVersionSummary;
+  designVersions?: DesignVersionEntry[];
+};
 // Presentation-only nested records tolerate future metadata. The writable V1
 // schemas stay strict; these parsers never normalize or write canonical bytes.
 const AssetCommonReadSchema = z.object({ object: Sha256Schema, mediaType: AssetMediaTypeV1Schema, byteLength: z.number().int().positive().max(500_000_000) });

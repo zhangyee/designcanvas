@@ -70,7 +70,7 @@ it('opens the copied human list ID in positional and flag forms with strict stdi
     }
     const human = await f.cli(['open', copied], undefined, false, false);
     expect(human.exitCode, human.stderr).toBe(0);
-    expect(human.stdout).toBe(`Opened task ${firstId} in Orca.\n`);
+    expect(human.stdout).toBe('Opened «Short task 1» · Unversioned in Orca.\n');
     const state = JSON.parse(await readFile(join(f.root, 'orca.jsonl.state'), 'utf8'));
     expect(new URL(state.url).searchParams.get('taskId')).toBe(firstId);
     expect(await readFile(manifest, 'utf8')).toBe(before);

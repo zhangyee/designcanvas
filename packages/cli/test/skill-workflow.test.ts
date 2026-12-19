@@ -37,11 +37,24 @@ it('waits after writing/showing a specific brief, then permits its confirmed art
   expect(gate({ ...design, taskId, brief: briefState })).toMatchObject({ next: 'confirm-brief', cliCalls: [] });
   expect((await cli(['artboard', 'list'], { schemaVersion: 1, taskId })).envelope.data).toEqual([]);
   const confirmed = gate({ ...design, taskId, brief: briefState, confirmation: { taskId, briefRevision: 1, evidence: statement('I confirm the checkout brief displayed above') } });
-  expect(confirmed).toMatchObject({ next: 'generate', cliCalls: ['brief set', 'variant create', 'artboard create', 'open'], applicationAuthorized: false });
+  expect(confirmed).toMatchObject({
+    next: 'generate',
+    cliCalls: ['brief set', 'variant create', 'artboard create', 'artboard list', 'task show', 'snapshot create', 'open'],
+    applicationAuthorized: false,
+  });
   await cli(['brief', 'set'], { schemaVersion: 1, taskId, baseTaskRevision: 1, brief: { ...brief, confirmed: true } });
   const variant = (await cli(['variant', 'create'], { schemaVersion: 1, taskId, baseTaskRevision: 2 })).envelope.data;
-  expect((await cli(['artboard', 'create'], { schemaVersion: 1, taskId, baseTaskRevision: 3, variantId: variant.id, artboards: [artboard()] })).exitCode).toBe(0);
+  const created = await cli(['artboard', 'create'], {
+    schemaVersion: 1, taskId, baseTaskRevision: 3, variantId: variant.id,
+    artboards: [{ ...artboard(), canvasGroup: 'Checkout' }],
+  });
+  expect(created.exitCode).toBe(0);
   expect((await cli(['artboard', 'list'], { schemaVersion: 1, taskId })).envelope.data).toHaveLength(1);
+  const revision = created.envelope.data.revision;
+  const saved = await cli(['snapshot', 'create'], {
+    schemaVersion: 1, taskId, baseTaskRevision: revision, designScope: 'canvas', name: 'Initial checkout design',
+  });
+  expect(saved.envelope).toMatchObject({ ok: true, data: { name: 'v1.0.0 · Canvas · Initial checkout design', taskRevision: revision } });
 });
 
 it('stale, unshown, or future brief confirmation never generates', () => {

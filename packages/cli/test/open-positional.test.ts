@@ -71,7 +71,7 @@ it('opens the same real compiled CLI task through positional, flag and explicit 
   try {
     const flagged = await f.cli(['open', '--task', id]);
     expect(flagged.exitCode, flagged.stdout + flagged.stderr).toBe(0);
-    expect(flagged.envelope.data).toEqual({ schemaVersion: 1, taskId: id, browserPageId: 'page-1', port: expect.any(Number), reused: false });
+    expect(flagged.envelope.data).toMatchObject({ schemaVersion: 1, taskId: id, browserPageId: 'page-1', port: expect.any(Number), reused: false });
     for (const [args, input, file] of [
       [['--json', 'open', '--project', f.project, id], undefined, false],
       [['open', id, '--task', id], undefined, false],
@@ -88,7 +88,7 @@ it('opens the same real compiled CLI task through positional, flag and explicit 
     }
     const human = await f.cli(['open', id, '--project', f.project], undefined, false, false);
     expect(human.exitCode, human.stderr).toBe(0);
-    expect(human.stdout).toBe(`Opened task ${id} in Orca.\n`);
+    expect(human.stdout).toBe('Opened «Positional open» · Unversioned in Orca.\n');
     expect(human.stderr).toBe('');
     const state = JSON.parse(await readFile(f.log + '.state', 'utf8'));
     const studio = new URL(state.url);

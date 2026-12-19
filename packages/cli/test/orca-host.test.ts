@@ -88,7 +88,7 @@ it('opens and reuses a real CLI daemon through Orca without returning or logging
   try {
     const first = await f.cli(['open'], { schemaVersion: 1, taskId });
     expect(first.exitCode, first.stdout + first.stderr).toBe(0);
-    expect(first.envelope.data).toEqual({ schemaVersion: 1, taskId, browserPageId: 'page-1', port: expect.any(Number), reused: false });
+    expect(first.envelope.data).toMatchObject({ schemaVersion: 1, taskId, browserPageId: 'page-1', port: expect.any(Number), reused: false });
     const second = await f.cli(['open'], { schemaVersion: 1, taskId }); expect(second.envelope.data).toEqual({ ...first.envelope.data, reused: true });
     const status = await f.cli(['status']); expect(status.envelope.data).toEqual({ schemaVersion: 1, running: true, port: first.envelope.data.port, tasks: [{ taskId, browserPageId: 'page-1', port: first.envelope.data.port, openedAt: expect.any(String), commentsOpen: 0 }] });
     const browser = JSON.parse(await readFile(f.log + '.state', 'utf8'));
@@ -201,7 +201,7 @@ it.each([
   try {
     const first = await f.cli(['open'], { schemaVersion: 1, taskId });
     expect(first.exitCode, first.stdout + first.stderr).toBe(0);
-    expect(first.envelope.data).toEqual({ schemaVersion: 1, taskId, browserPageId: 'page-1', port: expect.any(Number), reused: false });
+    expect(first.envelope.data).toMatchObject({ schemaVersion: 1, taskId, browserPageId: 'page-1', port: expect.any(Number), reused: false });
     const second = await f.cli(['open'], { schemaVersion: 1, taskId });
     expect(second.exitCode, second.stdout + second.stderr).toBe(0);
     expect(second.envelope.data).toEqual({ ...first.envelope.data, reused: true });

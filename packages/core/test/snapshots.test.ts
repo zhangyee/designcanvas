@@ -37,3 +37,70 @@ it('snapshots before multi-artboard patches and deletion', async () => {
   await core.applyTransaction(project, { schemaVersion: 1, taskId, baseTaskRevision: 3, operations: [{ type: 'artboard.delete', artboardId: artboard.id }] });
   expect((await core.listSnapshots(project, taskId)).map(item => item.taskRevision)).toEqual([0, 2, 3]);
 });
+
+it('versions design checkpoints by scope and keeps ordinary snapshot names', async () => {
+  const { project, taskId, patch } = await setup();
+  const checkpoint = (revision: number, scope: 'canvas' | 'artboard' | 'element', name: string) =>
+    core.createSnapshot(project, taskId, name, revision, scope);
+
+  await expect(checkpoint(1, 'canvas', 'Initial dashboard')).resolves.toMatchObject({
+    name: 'v1.0.0 · Canvas · Initial dashboard', taskRevision: 1, kind: 'manual',
+  });
+  await expect(core.createSnapshot(project, taskId, 'v90.1.1 · Elemental · Legacy label', 2)).resolves.toMatchObject({
+    name: 'v90.1.1 · Elemental · Legacy label',
+  });
+  await core.applyTransaction(project, patch(3, 'color', 'red'));
+  await expect(checkpoint(4, 'element', 'Adjust overview title contrast')).resolves.toMatchObject({
+    name: 'v1.0.1 · Element · Adjust overview title contrast', taskRevision: 4,
+  });
+  await expect(checkpoint(5, 'artboard', 'Redesign account menu')).resolves.toMatchObject({
+    name: 'v1.1.0 · Artboard · Redesign account menu',
+  });
+  await expect(checkpoint(6, 'element', 'Adjust menu spacing')).resolves.toMatchObject({
+    name: 'v1.1.1 · Element · Adjust menu spacing',
+  });
+  await expect(checkpoint(7, 'canvas', 'Redesign dashboard')).resolves.toMatchObject({
+    name: 'v2.0.0 · Canvas · Redesign dashboard',
+  });
+});
+
+it('seeds each task independently and keeps newer design versions after restoring an older checkpoint', async () => {
+  const { project, taskId } = await setup();
+  await core.createSnapshot(project, taskId, 'v3.1', 1);
+  const first = await core.createSnapshot(project, taskId, 'Redesign account menu', 2, 'artboard');
+  expect(first.name).toBe('v1.0.0 · Artboard · Redesign account menu');
+  await core.createSnapshot(project, taskId, 'Redesign dashboard', 3, 'canvas');
+  await core.restoreSnapshot(project, taskId, first.id, 4);
+  await expect(core.createSnapshot(project, taskId, 'Adjust menu spacing', 5, 'element')).resolves.toMatchObject({
+    name: 'v2.0.1 · Element · Adjust menu spacing',
+  });
+
+  const another = await core.createTask(project, { name: 'Another task' });
+  await expect(core.createSnapshot(project, another.taskId, 'Add focus ring', 0, 'element')).resolves.toMatchObject({
+    name: 'v1.0.0 · Element · Add focus ring',
+  });
+});
+
+it('gives concurrent design checkpoints with the same base revision one committed version', async () => {
+  const { project, taskId } = await setup();
+  await core.createSnapshot(project, taskId, 'Initial dashboard', 1, 'canvas');
+  const attempts = await Promise.allSettled([
+    core.createSnapshot(project, taskId, 'Adjust spacing', 2, 'element'),
+    core.createSnapshot(project, taskId, 'Adjust contrast', 2, 'element'),
+  ]);
+  expect(attempts).toContainEqual(expect.objectContaining({ status: 'fulfilled', value: expect.objectContaining({ name: expect.stringMatching(/^v1\.0\.1 · Element · /) }) }));
+  expect(attempts).toContainEqual(expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({ code: 'REVISION_CONFLICT' }) }));
+  await expect(core.createSnapshot(project, taskId, 'Adjust focus', 3, 'element')).resolves.toMatchObject({
+    name: 'v1.0.2 · Element · Adjust focus',
+  });
+});
+
+it('rejects a version snapshot bundled with uncommitted design changes', async () => {
+  const { project, taskId, patch } = await setup();
+  const before = await core.readTask(project, taskId);
+  const transaction = patch(before.taskRevision, 'color', 'red');
+  transaction.operations.push({ type: 'snapshot.create', snapshotId: randomUUID(), name: 'Adjust contrast', designScope: 'element' });
+
+  await expect(core.applyTransaction(project, transaction)).rejects.toMatchObject({ code: 'INVALID_TRANSACTION' });
+  expect(await core.readTask(project, taskId)).toEqual(before);
+});

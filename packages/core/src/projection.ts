@@ -50,7 +50,7 @@ export function projectArtboard(input: ArtboardDocumentV1): string {
 export async function ensureArtboardProjection(project: ProjectContext, taskId: string, artboardId: string): Promise<string> {
   UuidSchema.parse(artboardId);
   return withTaskLock(project, taskId, async () => {
-    const manifest = await readTaskView(project, taskId);
+    const manifest = await readTaskView(project, taskId, 'none');
     const reference = manifest.variants.flatMap(variant => variant.artboards).find(artboard => artboard.id === artboardId);
     if (!reference) throw new DesignCanvasError('ARTBOARD_NOT_FOUND', 'Artboard does not exist in the current manifest');
     const task = openTask(project, taskId);

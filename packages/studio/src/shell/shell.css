@@ -22,6 +22,26 @@
 
 /* Retained export UI owns its request lifetime, but closed menus own no pixels or focus. */
 .studio-popover[hidden],.studio-popover [hidden]{display:none!important}
+.studio-title-capsule:has(.studio-design-version) .studio-task-title{flex:1 0 0;overflow:hidden}
+.studio-title-capsule .studio-design-version{
+  flex:0 1 auto;min-width:0;max-width:145px;height:22px;margin:0 2px;padding:0 7px;
+  background:var(--shell-control);border-color:var(--shell-border);color:var(--shell-label);
+  font-size:11px;font-variant-numeric:tabular-nums
+}
+.studio-design-version>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.studio-title-capsule .studio-design-version:hover,
+.studio-title-capsule .studio-design-version[aria-expanded=true]{background:var(--shell-selected);color:var(--shell-ink)}
+.snapshot-list{list-style:none;margin:0;padding:0}
+.snapshot-row{padding:9px 4px;border-top:1px solid var(--shell-border);overflow-wrap:anywhere}
+.snapshot-row[aria-current=true]{background:var(--shell-control)}
+.snapshot-title{display:flex;align-items:baseline;gap:8px;margin-bottom:3px}
+.snapshot-title>strong{font-variant-numeric:tabular-nums}
+.snapshot-title>span{color:var(--shell-label);font-size:10px}
+.snapshot-description{display:block;line-height:1.4}
+.snapshot-row .snapshot-metadata{display:block;color:var(--shell-muted);font-size:10px;line-height:1.5}
+.snapshot-scope{text-transform:capitalize}
+.snapshot-actions{display:flex;gap:4px;margin-top:5px}
+.studio-popover .snapshot-actions>button{padding:2px 6px;border-color:var(--shell-border);font-size:11px}
 @media(max-width:850px){
   .studio-dock-open .dc-canvas .canvas-tools{right:316px}
   .studio-dock-open .studio-chrome{max-width:calc(100% - 326px)}

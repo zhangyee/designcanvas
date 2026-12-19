@@ -10,7 +10,7 @@ it('persists an empty task and finds it after reopening the project', async () =
   const task = await core.createTask(project, { name: 'Checkout' });
   expect(task).toMatchObject({ schemaVersion: 1, name: 'Checkout', taskRevision: 0, briefObject: null, nextVariantNumber: 1, variants: [], snapshots: [] });
   expect(core.UuidSchema.safeParse(task.taskId).success).toBe(true);
-  expect(await core.listTasks(core.openProject(project.root))).toEqual([task]);
+  expect(await core.listTasks(core.openProject(project.root))).toEqual([{ ...task, designVersion: { status: 'unversioned', label: 'Unversioned', snapshotId: null, version: null } }]);
   expect(await core.readTask(project, task.taskId)).toEqual(task);
 });
 it('renames atomically with a forward revision and rejects stale rename requests', async () => {

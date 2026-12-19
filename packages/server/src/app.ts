@@ -90,7 +90,7 @@ export function createApp(project: ProjectContext, options: AppOptions) {
   app.post('/tasks/:taskId/export-directory', async c => {
     const taskId = c.req.param('taskId');
     if (taskId !== c.get('session').taskId) throw new DesignCanvasError('FORBIDDEN', 'Folder selection is outside this browser task');
-    const task = await readTaskView(project, taskId);
+    const task = await readTaskView(project, taskId, 'none');
     if (task.readOnly) throw new DesignCanvasError('SCHEMA_TOO_NEW', 'Upgrade DesignCanvas before exporting this newer task');
     return c.json(await (options.chooseExportDirectory ?? chooseExportDirectory)(c.req.raw.signal));
   });

@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { expect, it, vi } from 'vitest';
 vi.setConfig({ testTimeout: 30_000 });
 import { createTask, initializeProject } from '@designcanvas/core';
+import { document } from '../../core/test/transaction-fixture.js';
 import { fixture } from './cli-fixture.js';
 
 async function setup(names: string[]) {
@@ -28,18 +30,57 @@ async function noOpen(s: Awaited<ReturnType<typeof setup>>) {
   expect((await readdir(s.runtime, { recursive: true })).filter(path => !path.includes('/locks/00000000-0000-4000-8000-000000000000'))).toEqual(s.runtimeBefore);
   await expect(readFile(join(s.root, 'orca.log'))).rejects.toMatchObject({ code: 'ENOENT' });
 }
-it('renders a compact human task table and leaves the full JSON task payload unchanged', async () => {
+it('renders a compact human task table and keeps the technical task revision in JSON', async () => {
   const s = await setup(['中文·收银台', 'Second task']);
   const json = await s.cli(['task', 'list']);
   expect(json.stdout.trim().split('\n')).toHaveLength(1);
   expect(json.envelope.data).toHaveLength(2);
   expect(json.envelope.data[0]).toHaveProperty('variants');
+  expect(json.envelope.data[0].taskRevision).toBe(0);
   const human = await s.cli(['task', 'list'], undefined, false, false);
-  expect(human.stdout).toMatch(/ID\s+VARIANTS\s+ARTBOARDS\s+REV\s+NAME/);
+  expect(human.stdout).toMatch(/ID\s+VARIANTS\s+ARTBOARDS\s+VERSION\s+NAME/);
+  expect(human.stdout).toContain('Unversioned');
   expect(human.stdout).toContain('中文·收银台'); expect(human.stdout).toContain('Second task');
   expect(human.stdout).not.toMatch(/"schemaVersion"|"variants"|"assets"|"createdAt"/);
   expect(human.stdout.trim().split('\n')).toHaveLength(3);
   await noOpen(s);
+});
+it('prints the same saved, draft and restored version in task list and open', async () => {
+  const name = '中文·版本';
+  const s = await setup([name]);
+  const taskId = s.tasks[0]!.taskId;
+  const base = { schemaVersion: 1, taskId };
+  const artboard = document();
+  const input = async (args: string[], fields = {}) => {
+    const result = await s.cli(args, { ...base, ...fields });
+    expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+    return result.envelope.data;
+  };
+  const expectVersion = async (label: string, taskRevision: number, snapshotId: string) => {
+    const listed = await s.cli(['task', 'list'], undefined, false, false);
+    expect(listed.exitCode, listed.stderr).toBe(0);
+    expect(listed.stdout).toContain(label);
+    const shown = await input(['task', 'show']);
+    expect(shown).toMatchObject({ taskRevision, designVersion: { label, snapshotId } });
+    const opened = await terminal(s, ['--task', taskId, '--json']);
+    expect(opened.exitCode, opened.output).toBe(0);
+    expect(JSON.parse(opened.output).data).toMatchObject({ taskId, taskName: name, designVersion: shown.designVersion });
+    const human = await terminal(s, ['--task', taskId]);
+    expect(human.exitCode, human.output).toBe(0);
+    expect(human.output.trim()).toBe(`Opened «${name}» · ${label} in Orca.`);
+  };
+  try {
+    await input(['variant', 'create'], { baseTaskRevision: 0, variantId: randomUUID(), artboards: [artboard] });
+    const saved = await input(['snapshot', 'create'], { baseTaskRevision: 1, name: 'Checkout', designScope: 'canvas' });
+    await expectVersion('v1.0.0', 2, saved.id);
+    await input(['transaction', 'apply'], { baseTaskRevision: 2, operations: [
+      { type: 'node.patch', artboardId: artboard.id, nodeId: artboard.nodes[0]!.id, path: ['style', 'color'], value: 'red' },
+    ] });
+    await expectVersion('v1.0.0 · Draft', 3, saved.id);
+    await input(['snapshot', 'create'], { baseTaskRevision: 3, name: 'Change text color', designScope: 'element' });
+    await input(['snapshot', 'restore'], { baseTaskRevision: 4, snapshotId: saved.id });
+    await expectVersion('v1.0.0', 5, saved.id);
+  } finally { await s.cli(['stop']); }
 });
 it('shows empty and uninitialized human guidance without creating project data', async () => {
   const s = await setup([]);
@@ -73,7 +114,7 @@ it('opens the single TTY task and displays a readable success without browser cr
   const s = await setup(['中文·Only']);
   try {
     const result = await terminal(s);
-    expect(result.exitCode).toBe(0); expect(result.output).toContain(`Opened task ${s.tasks[0]!.taskId}`);
+    expect(result.exitCode).toBe(0); expect(result.output).toContain('Opened «中文·Only» · Unversioned in Orca.');
     expect(result.output).not.toMatch(/https?:|"port"|"browserPageId"|[?&]t=/);
     const url = new URL(JSON.parse(await readFile(join(s.root, 'orca.log.state'), 'utf8')).url);
     expect(url.pathname).toBe('/studio'); expect(url.searchParams.get('taskId')).toBe(s.tasks[0]!.taskId);
@@ -85,7 +126,7 @@ it('uses arrow/Enter to choose exactly one task and preserves task ordering', as
   try {
     const result = await terminal(s, [], '\x1b[B\r');
     expect(result.exitCode).toBe(0); expect(result.sent).toBe(true); expect(result.restored).toBe(true);
-    expect(result.output).toContain(`Opened task ${ordered[1].taskId}`);
+    expect(result.output).toContain(`Opened «${ordered[1].name}» · Unversioned in Orca.`);
     const status = await s.cli(['status']); expect(status.envelope.data.tasks.map((t: any) => t.taskId)).toEqual([ordered[1].taskId]);
   } finally { await s.cli(['stop']); }
 });

@@ -3,8 +3,9 @@ import { presentComments } from './commands/comments.js';
 import { execute } from './server-client.js';
 import { disposePreparedAssets, openProject, type TaskReadView } from '@designcanvas/core';
 import { startServer, stopServer } from '../../server/src/index.js';
-import { humanFailure, taskTable } from './human-output.js';
+import { humanFailure, humanOpen, taskTable } from './human-output.js';
 import { resolveOpenInput } from './human-open.js';
+import type { OpenResult } from './commands/server.js';
 
 // Retain readable errors even when malformed flags prevent argument parsing.
 let humanCommand = process.argv[2] === 'open' || process.argv[2] === 'task' && process.argv[3] === 'list';
@@ -23,7 +24,7 @@ if (process.argv[2] === '__serve' && process.send) {
     if (args.command !== 'open' || commandInput !== null) {
       const result = presentComments(args.command, await execute(args.command, commandInput, args.projectRoot), json);
       if (!json && args.command === 'task list') process.stdout.write(taskTable(result as TaskReadView[], process.stdout.columns));
-      else if (!json && args.command === 'open') process.stdout.write(`Opened task ${(result as { taskId: string }).taskId} in Orca.\n`);
+      else if (!json && args.command === 'open') process.stdout.write(humanOpen(result as OpenResult));
       else emitSuccess(result, json);
     }
   } finally { await disposePreparedAssets(input); }

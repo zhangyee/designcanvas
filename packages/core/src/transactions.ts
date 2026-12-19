@@ -17,6 +17,7 @@ import { readTask } from './tasks.js';
 import { projectArtboard } from './projection.js';
 import { publishCommit } from './commit-events.js';
 import { componentHtml, sanitizeDesignHtml } from './sanitize.js';
+import { designSnapshotName, designVersionEntry, resolveDesignVersions } from './design-versions.js';
 
 export interface CommitResult {
   taskId: string;
@@ -179,6 +180,10 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
     validateBase(current, transaction, history);
     const revision = current.taskRevision + 1;
     if (!Number.isSafeInteger(revision)) throw new DesignCanvasError('REVISION_EXHAUSTED', 'Task revision capacity reached');
+    if (current.designVersionBaseId === undefined && current.snapshots.some(designVersionEntry)) {
+      const { designVersion } = await resolveDesignVersions(task, current, current.snapshots);
+      if (designVersion.snapshotId !== null) current.designVersionBaseId = designVersion.snapshotId;
+    }
     let next = structuredClone(current);
     const documents = new Map<string, ArtboardDocumentV1>();
     const changed = new Set<string>();
@@ -223,6 +228,9 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
     };
     let automatic = transaction.operations.some(operation => ['artboard.replace', 'artboard.delete', 'variant.create', 'variant.delete', 'snapshot.restore'].includes(operation.type));
     if (transaction.operations.some(operation => operation.type === 'snapshot.restore') && transaction.operations.length !== 1) throw new DesignCanvasError('INVALID_TRANSACTION', 'Snapshot restore must be a standalone transaction');
+    if (transaction.operations.length !== 1 && transaction.operations.some(operation => operation.type === 'snapshot.create' && operation.designScope !== undefined)) {
+      throw new DesignCanvasError('INVALID_TRANSACTION', 'Save the design before creating a design version in its own transaction');
+    }
     for (const operation of transaction.operations) {
       switch (operation.type) {
         case 'canvas.item.create': {
@@ -323,8 +331,13 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
           documents.delete(operation.artboardId);
           changed.add(operation.artboardId); structural.add(operation.artboardId); break;
         }
-        case 'snapshot.create':
-          next.snapshots.push(await snapshot(task, current, 'manual', operation.snapshotId, operation.name)); break;
+        case 'snapshot.create': {
+          const name = operation.designScope ? designSnapshotName(next.snapshots, operation.designScope, operation.name) : operation.name;
+          const saved = await snapshot(task, current, 'manual', operation.snapshotId, name);
+          next.snapshots.push(saved);
+          if (designVersionEntry(saved)) next.designVersionBaseId = saved.id;
+          break;
+        }
         case 'snapshot.pin': {
           const target = next.snapshots.find(candidate => candidate.id === operation.snapshotId);
           if (!target) throw new DesignCanvasError('SNAPSHOT_NOT_FOUND', 'Snapshot does not exist');
@@ -337,6 +350,11 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
           if (restored.taskId !== current.taskId) throw new DesignCanvasError('INVALID_SNAPSHOT', 'Snapshot belongs to a different task');
           for (const reference of refs()) changed.add(reference.id);
           next = { ...restored, artboardNumbers: { ...restored.artboardNumbers, ...next.artboardNumbers }, nextVariantNumber: Math.max(current.nextVariantNumber, restored.nextVariantNumber), snapshots: next.snapshots };
+          if (designVersionEntry(target)) next.designVersionBaseId = target.id;
+          else if (next.designVersionBaseId === undefined && current.snapshots.some(designVersionEntry)) {
+            const { designVersion } = await resolveDesignVersions(task, restored, current.snapshots);
+            next.designVersionBaseId = designVersion.snapshotId;
+          }
           numberArtboards();
           for (const reference of refs()) {
             const restoredDocument = await load(reference.id);
