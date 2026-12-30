@@ -151,7 +151,10 @@ it.each(['create', 'reuse', 'timeout'])('never persists a real one-time credenti
     if (mode === 'reuse') await writeFile(f.log + '.state', JSON.stringify({ url: `http://127.0.0.1:${runtime.port}/studio` }), { mode: 0o600 });
     const response = await internalRequest(f.context, '/internal/open', { taskId });
     const { url } = await response.json() as { url: string }; const token = new URL(url).searchParams.get('t')!;
-    const outcome = await openInOrca({ url, worktree: f.project, port: runtime.port, timeoutMs: mode === 'timeout' ? 100 : undefined }).catch(error => ({ code: error.code, message: error.message }));
+    const outcome = await openInOrca({
+      url, worktree: f.project, port: runtime.port,
+      ...(mode === 'timeout' ? { timeoutMs: 100 } : {}),
+    }).catch(error => ({ code: error.code, message: error.message }));
     expect(JSON.stringify(outcome).includes(token) || JSON.stringify(outcome).includes(url)).toBe(false);
     if (mode === 'timeout') expect(outcome).toMatchObject({ code: 'OPEN_TIMEOUT' });
     else expect(outcome).toEqual({ browserPageId: 'page-1', reused: mode === 'reuse' });
