@@ -121,8 +121,12 @@ for (const cancel of ['pointercancel', 'blur']) test(`${cancel} cancels item and
 });
 test('SSE refresh keeps a local text draft and stale submission reports conflict without replacing remote text', async ({ page, design }) => {
   await design.open({ properties: false }); await create(page, 'Text', 'Initial'); const item = (await core.readTask(design.project, design.taskId)).canvasItems![0]!;
+  await page.getByRole('button', { name: 'Save status details' }).click();
+  const revision = page.locator('.studio-status').getByText(/layers · revision/);
+  await expect(revision).toContainText('revision 2');
   await page.locator('[data-canvas-item]').dblclick(); const editor = page.getByRole('textbox', { name: 'Canvas item text' }); await editor.fill('Unsaved local');
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 2, operations: [{ type: 'canvas.item.patch', itemId: item.id, path: ['text'], value: 'Remote wins' }] });
+  await expect(revision).toContainText('revision 3');
   await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
   await expect(editor).toHaveValue('Unsaved local'); await editor.press('Control+Enter');
   await expect(page.getByRole('alert')).toContainText(/canonical design changed|conflict/i); await expect(page.locator('[data-canvas-item]')).toHaveText('Remote wins');
