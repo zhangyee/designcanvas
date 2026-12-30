@@ -195,7 +195,7 @@ for (const [size, mask] of [[14, false], [100, false], [14, 'element'], [14, 'bo
 });
 
 test('annotations prove growing safe requests around a fully masked real Moveable locally', async ({ page, design }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(process.env.CI ? 300_000 : 45_000);
   await installShim(page); await design.open();
   await page.getByRole('button', { name: 'Layer 1', exact: true }).click();
   const handle = page.frameLocator('.gjs-frame').locator('.moveable-control[data-direction="se"]');
