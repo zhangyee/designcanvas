@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { expect, it, vi } from 'vitest';
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: process.env.CI ? 90_000 : 30_000 });
 import { createTask, initializeProject } from '@designcanvas/core';
 import { document } from '../../core/test/transaction-fixture.js';
 import { fixture } from './cli-fixture.js';

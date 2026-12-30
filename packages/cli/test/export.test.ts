@@ -9,6 +9,8 @@ import { openProject } from '@designcanvas/core';
 import { exportPng } from '../src/export/png.js';
 import { startServer, stopServer } from '../../server/src/index.js';
 
+const exportTimeout = process.env.CI ? 90_000 : 30_000;
+
 it.each([[1, 800, 600], [2, 1600, 1200], [3, 2400, 1800]])('exports scale %ix at %ix%i from refreshed canonical projections', async (scale, width, height) => {
   const f = await exportFixture();
   const manifest = join(f.project, '.designcanvas/tasks', f.taskId, 'task.json');
@@ -22,7 +24,7 @@ it.each([[1, 800, 600], [2, 1600, 1200], [3, 2400, 1800]])('exports scale %ix at
   expect(JSON.parse(await readFile(join(output, 'manifest.json'), 'utf8')).results[0].taskRevision).toBe(3);
   expect(await readFile(manifest)).toEqual(before);
   expect(result.stdout.trim().split('\n')).toHaveLength(1);
-}, 30000);
+}, exportTimeout);
 
 it('reports ordered partial output and preserves successful files', async () => {
   const f = await exportFixture(); const outputDirectory = join(f.root, 'exports');
@@ -31,7 +33,7 @@ it('reports ordered partial output and preserves successful files', async () => 
   const result = await f.cli(['export', 'png'], { schemaVersion: 1, taskId: f.taskId, outputDirectory });
   expect(result.envelope).toMatchObject({ ok: false, error: { code: 'PARTIAL_FAILURE', details: { results: [{ ok: false }, { ok: true }] } } });
   expect((await readFile(join(outputDirectory, `${f.boards[1].id}.png`))).length).toBeGreaterThan(100);
-}, 30000);
+}, exportTimeout);
 
 it('reports the publisher rollback outcome after output permissions change during a batch', async () => {
   const f = await exportFixture(); const outputDirectory = join(f.root, 'rollback');
@@ -62,7 +64,7 @@ it('reports the publisher rollback outcome after output permissions change durin
     bridge.mockRestore();
     vi.unstubAllEnvs();
   }
-}, 30000);
+}, exportTimeout);
 
 it('rejects invalid scale without creating exports', async () => {
   const f = await exportFixture();
@@ -78,7 +80,7 @@ it('isolates a missing canonical asset between successful artboards', async () =
   const result = await f.cli(['export', 'png'], { schemaVersion: 1, taskId: f.taskId, artboardIds: [f.boards[0].id, bad, f.boards[1].id], outputDirectory });
   expect(result.envelope, result.stdout).toMatchObject({ ok: false, error: { code: 'PARTIAL_FAILURE', details: { results: [{ ok: true }, { ok: false, error: { code: 'OBJECT_NOT_FOUND' } }, { ok: true }] } } });
   expect(JSON.parse(await readFile(join(outputDirectory, 'manifest.json'), 'utf8')).results.map((r: any) => r.ok)).toEqual([true, false, true]);
-}, 30000);
+}, exportTimeout);
 
 it('rejects output symlinks without following them', async () => {
   const f = await exportFixture();
@@ -124,14 +126,14 @@ it('retains a revision-tagged manifest around unrepresentable artboard pixels', 
   expect(manifest.results.map((r: any) => r.ok)).toEqual([true, false, true]);
   expect(manifest.results[1].pixelSize ?? null).toBeNull();
   expect((await readFile(join(outputDirectory, `${f.boards[1].id}.png`))).readUInt32BE(16)).toBe(1170);
-}, 30000);
+}, exportTimeout);
 
 it('does not interpret plain design text as an asset reference', async () => {
   const f = await exportFixture();
   await f.cli(['artboard', 'replace'], { schemaVersion: 1, taskId: f.taskId, baseTaskRevision: 3, artboard: { id: f.boards[0].id, name: 'Documentation', semanticSlot: 'desktop', width: 800, height: 600, html: `<p>Example asset path: /assets/${'b'.repeat(64)}</p>` } });
   const result = await f.cli(['export', 'png'], { schemaVersion: 1, taskId: f.taskId, artboardIds: [f.boards[0].id], outputDirectory: join(f.root, 'text') });
   expect(result.envelope, result.stdout).toMatchObject({ ok: true, data: { results: [{ ok: true }] } });
-}, 30000);
+}, exportTimeout);
 
 it.each(['not json', '{}', '{"schemaVersion":1,"taskId":"private-secret"}'])('keeps malformed export requests machine-clean without publishing output (%s)', async input => {
   const f = await exportFixture(); const before = await readdir(f.root, { recursive: true });
@@ -155,7 +157,7 @@ it('exports PDF through the online command route with a clean CLI envelope', asy
     expect((await readFile(join(outputDirectory, 'export.pdf'))).subarray(0, 5).toString()).toBe('%PDF-');
     expect(result.stdout.trim().split('\n')).toHaveLength(1);
   } finally { try { await stopServer(project); } finally { vi.unstubAllEnvs(); } }
-}, 30000);
+}, exportTimeout);
 
 it('accepts named Save As and explicit replacement in compiled offline commands', async () => {
  const f = await exportFixture(); const outputDirectory = join(await realpath(f.root), 'named'); const input = { schemaVersion: 1, taskId: f.taskId, outputDirectory, exportName: 'Review', overwrite: false };
@@ -164,7 +166,7 @@ it('accepts named Save As and explicit replacement in compiled offline commands'
  const replacement = await f.cli(['export', 'png'], { ...input, overwrite: true }); expect(replacement.envelope, replacement.stdout).toMatchObject({ ok: true, data: { results: [{ ok: true }, { ok: true }] } });
  expect(JSON.parse(await readFile(join(outputDirectory, 'Review.png.manifest.json'), 'utf8')).results.map((row: any) => row.destination)).toEqual(f.boards.map((board: any) => join(outputDirectory, `Review-${board.id}.png`)));
  for (const reply of [first, collision, replacement]) { expect(reply.stdout.trim().split('\n')).toHaveLength(1); expect(reply.stdout + reply.stderr).not.toMatch(/csrf|127\.0\.0\.1|sessionToken|\/e\//); }
-}, 30000);
+}, exportTimeout);
 it.each(['../escape', ' untrimmed', 'x'.repeat(201)])('rejects malformed named export in the compiled boundary (%s)', async exportName => {
  const f = await exportFixture(); const outputDirectory = join(f.root, 'invalid');
  const reply = await f.cli(['export', 'pdf'], { schemaVersion: 1, taskId: f.taskId, outputDirectory, exportName, overwrite: true });
@@ -179,4 +181,4 @@ it('carries explicit names and overwrite through the authenticated online export
   const again = await f.cli(['export', 'pdf'], { ...input, overwrite: true }); expect(again.envelope, again.stdout).toMatchObject({ ok: true, data: { results: [{ destination: join(outputDirectory, 'Online.pdf'), ok: true }, { ok: true }] } });
   expect(again.stdout.trim().split('\n')).toHaveLength(1); expect(again.stdout + again.stderr).not.toMatch(/csrf|127\.0\.0\.1|sessionToken|\/e\//);
  } finally { await stopServer(project); vi.unstubAllEnvs(); }
-}, 30000);
+}, exportTimeout);

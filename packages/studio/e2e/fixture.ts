@@ -72,7 +72,13 @@ export const test = base.extend<{ nativeExport: boolean; design: { project: core
       }
     };
     try { await use({ project, taskId: task.taskId, artboard, origin, open }); expect(browserErrors).toEqual([]); }
-    finally { try { await page.close(); await stopServer(project); await rm(root, { recursive: true, force: true }); } finally { restoreEnv(); } }
+    finally {
+      try {
+        await page.close();
+        await stopServer(project);
+        await rm(root, { recursive: true, force: true, maxRetries: 5 });
+      } finally { restoreEnv(); }
+    }
   },
 });
 

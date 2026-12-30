@@ -8,7 +8,7 @@ import type { BriefV1 } from '@designcanvas/core';
 
 const bin = resolve('packages/cli/dist/bin.js');
 const roots: string[] = [];
-afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
+afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true, maxRetries: 5 }))); });
 
 export const brief: BriefV1 = { schemaVersion: 1, goal: 'Clear checkout', audience: 'Customers', designType: 'web', target: { width: 800, height: 600 }, artboards: [{ name: 'Checkout', semanticSlot: 'checkout', width: 800, height: 600 }], designSystem: [], assets: [], preserve: [], mayChange: [], contentAssumptions: [], navigation: [], missingAssets: [], confirmed: false };
 export function artboard(name = 'Checkout') { return { name, semanticSlot: name.toLowerCase(), width: 800, height: 600, html: '<main><h1>Pay securely</h1><p>Order summary</p><button>Pay now</button></main>' }; }

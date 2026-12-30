@@ -26,7 +26,7 @@ it('renames an existing variant through the compiled CLI and persists Unicode ac
     const invalid = await cli(['variant', 'rename'], { ...input, baseTaskRevision: 3, name });
     expect(invalid.envelope).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } }); expect(await readFile(path)).toEqual(bytes);
   }
-}, 15_000);
+}, process.env.CI ? 60_000 : 15_000);
 
 it('exposes the stable browser command only within its authenticated task session and revision', async () => {
   const s = await service(); const browser = await s.browser();
