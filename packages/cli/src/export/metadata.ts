@@ -8,7 +8,6 @@ type Output = Awaited<ReturnType<typeof openPublisher>>;
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const revision = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0;
 const size = (value: unknown) => value === null || object(value) && typeof value.width === 'number' && Number.isFinite(value.width) && value.width > 0 && typeof value.height === 'number' && Number.isFinite(value.height) && value.height > 0;
-/** Only the held sidecar for this exact export set grants metadata replacement. */
 export async function validateExportMetadata(output: Output, name: string, artifacts: string[], format: 'pdf' | 'png'): Promise<void> {
   try {
     const value: unknown = JSON.parse((await output.readInspected(name, 1024 * 1024)).toString('utf8'));
@@ -24,7 +23,6 @@ export async function validateExportMetadata(output: Output, name: string, artif
     throw new DesignCanvasError('EXPORT_METADATA_CONFLICT', 'Existing metadata does not describe this export; choose Save As');
   }
 }
-/** Replacement keeps the artifact/metadata bundle reversible until this point. */
 export async function finishExport(output: Output, report: ExportReport, name: string, overwrite: boolean, existing: string[]): Promise<ExportReport> {
   if (report.manifest !== undefined) {
     if (overwrite && !report.results.some(row => row.ok) && existing.includes(name)) {

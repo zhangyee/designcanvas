@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -118,6 +118,32 @@ it.each(['source', 'copied'])('cold starts %s loaded Skill without a project pac
   expect((await readdir(f.project)).sort()).toEqual(['.designcanvas']);
   expect(await readFile(join(f.skill, 'references/cli-contract.md'), 'utf8')).toContain('schemaVersion');
 });
+it('prepares the GitHub Skill with the pinned npm package in a clean project', async () => {
+  const f = await fixture();
+  const skill = join(f.root, 'home/.agents/skills/design');
+  await cp('skills/design', skill, { recursive: true });
+  const packed = JSON.parse(execFileSync('npm', ['pack', '--workspace', 'designcanvas-cli', '--ignore-scripts', '--json', '--pack-destination', f.root], { encoding: 'utf8' }));
+  const tarball = join(f.root, packed[0].filename);
+  const bin = join(f.root, 'bin');
+  await mkdir(bin);
+  await writeFile(join(bin, 'npm'), `#!${process.execPath}
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+const pin = args.indexOf('--package=designcanvas-cli@' + ${JSON.stringify(packed[0].version)});
+if (pin < 0 || !args.includes('--ignore-scripts')) process.exit(1);
+args[pin] = '--package=' + ${JSON.stringify(tarball)};
+process.exit(spawnSync('npm', args, { stdio: 'inherit', env: { ...process.env, PATH: ${JSON.stringify(process.env.PATH)}, npm_config_cache: ${JSON.stringify(join(f.root, 'npm-cache'))} } }).status ?? 1);
+`, { mode: 0o700 });
+  const env = { PATH: `${bin}:${process.env.PATH}` };
+  const script = join(skill, 'scripts/designcanvas.mjs');
+  const prepared = await run(script, f.project, f.root, ['prepare'], undefined, env);
+  expect(prepared.code, prepared.stdout + prepared.stderr).toBe(0);
+  expect(JSON.parse(prepared.stdout)).toMatchObject({ ok: true, data: { prepared: true, releaseVersion: packed[0].version } });
+  const created = await run(script, f.project, f.root, ['task', 'create', '--input', '-'], '{"schemaVersion":1,"name":"GitHub install"}', env);
+  expect(created.code, created.stdout + created.stderr).toBe(0);
+  expect(JSON.parse(created.stdout).data.taskId).toMatch(/^[a-f0-9-]{36}$/);
+  expect(await readdir(f.project)).toEqual(['.designcanvas']);
+}, 30_000);
 it('refuses changed helper before importing it and never falls back from incomplete copied payload', async () => {
   const f = await fixture(); const helper = join(f.skill, 'runtime/cli/dist/bootstrap.mjs');
   await writeFile(helper, 'process.stdout.write("UNVERIFIED_HELPER_EXECUTED");');

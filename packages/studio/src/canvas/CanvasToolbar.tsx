@@ -4,7 +4,7 @@ import { StatusBar } from '../panels/StatusBar.js';
 import { Icon } from './Icons.js';
 import { useDismiss } from './useDismiss.js';
 export type CanvasTheme = 'dark' | 'light' | 'warm';
-export function CanvasToolbar({ zoom, onZoom, onFit, theme, onTheme, state, dockOpen, selected, onProperties, onPreview }: { selected?: boolean; dockOpen?: boolean; onProperties?: (() => void) | undefined; onPreview?: ((id: string, mode: 'canvas' | 'fullscreen') => void) | undefined; zoom: number; onZoom: (zoom: number) => void; onFit: (all: boolean) => void; state: StudioState; theme: CanvasTheme; onTheme: (theme: CanvasTheme) => void }) {
+export function CanvasToolbar({ zoom, onZoom, onFit, theme, onTheme, state, dockOpen, selected, onProperties, onPreview }: { selected?: boolean; dockOpen?: boolean; onProperties?: (() => void) | undefined; onPreview?: ((id: string) => void) | undefined; zoom: number; onZoom: (zoom: number) => void; onFit: (all: boolean) => void; state: StudioState; theme: CanvasTheme; onTheme: (theme: CanvasTheme) => void }) {
   const [open, setOpen] = useState(false); const panel = useRef<HTMLDivElement>(null); const invoker = useRef<HTMLButtonElement>(null);
   useDismiss(open, panel, invoker, () => setOpen(false));
   const [draft, setDraft] = useState(String(Math.round(zoom * 100)));
@@ -12,7 +12,7 @@ export function CanvasToolbar({ zoom, onZoom, onFit, theme, onTheme, state, dock
   const apply = () => { const value = Number(draft); if (Number.isFinite(value) && value > 0) { const bounded = Math.max(10, Math.min(800, value)); setDraft(String(bounded)); onZoom(bounded / 100); } else setDraft(String(Math.round(zoom * 100))); };
   return <div className="canvas-tools" aria-label="Canvas view controls">
     <StatusBar state={state} />
-    <button aria-label="Preview prototype" title="Play" disabled={!state.active || state.pending || !!state.manifest?.readOnly} onClick={() => { setOpen(false); if (state.active) onPreview?.(state.active.id, 'fullscreen'); }}><Icon name="play" /></button>
+    <button aria-label="Preview prototype" title="Play" disabled={!state.active || state.pending || !!state.manifest?.readOnly} onClick={() => { setOpen(false); if (state.active) onPreview?.(state.active.id); }}><Icon name="play" /></button>
     {(dockOpen || selected) && <button aria-label="Properties" title="Properties" aria-expanded={dockOpen} onClick={onProperties}><Icon name="properties" /></button>}
     <button ref={invoker} className="canvas-zoom-trigger" aria-label={`Zoom: ${Math.round(zoom * 100)}%`} aria-expanded={open} onClick={() => setOpen(!open)}><span>{Math.round(zoom * 100)}%</span><Icon name="down" /></button>
     {open && <div ref={panel} className="canvas-view-menu" role="dialog" aria-label="View options">

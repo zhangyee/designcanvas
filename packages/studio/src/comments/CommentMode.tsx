@@ -1,21 +1,20 @@
 import { createContext, useEffect, useState, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
 import type { CSSProperties } from 'react';
 import type { CommentAnchorV1, CommentV1 } from '@designcanvas/core';
 import type { CommentHost } from './CommentHost.js';
 import type { CommentTargetContext } from './attach-comment-targets.js';
 import { CommentTray } from './CommentTray.js';
 import { renderedFrame } from '../annotations/rendered-frame.js';
-import type { Region } from '../annotations/hit-test.js';
-import { visibleFrameRect } from '../annotations/hit-test.js';
 import { Icon } from '../canvas/Icons.js';
 export const CommentTargets = createContext<(CommentTargetContext & { onAnchor: (anchor: CommentAnchorV1) => void }) | undefined>(undefined);
-export function CommentMode({ enabled, host, taskId, onClose, context, anchor, baseRevision, hover, notice, onClearAnchor }: {
+export function CommentMode({ enabled, host, taskId, onClose, context, anchor, baseRevision, notice, onClearAnchor }: {
   enabled: boolean; host: CommentHost; taskId: string; onClose: () => void;
-  context: CommentTargetContext; baseRevision: number; hover: Region | undefined; notice: string; anchor: CommentAnchorV1 | undefined; onClearAnchor: () => void;
+  context: CommentTargetContext; baseRevision: number; notice: string; anchor: CommentAnchorV1 | undefined; onClearAnchor: () => void;
 }) {
   const snapshot = useSyncExternalStore(host.onChange, host.snapshot); const [body, setBody] = useState('');
   const [busy, setBusy] = useState(false); const [error, setError] = useState('');
-  const [markers, setMarkers] = useState<{ id: string; x: number; y: number; number: number }[]>([]);
+  const [markers, setMarkers] = useState<{ id: string; board: HTMLElement; x: number; y: number; number: number }[]>([]);
   useEffect(() => { if (anchor) { setBody(''); setError(''); } }, [anchor, host]);
   // Poll independently of canonical SSE; a design-only change also recomputes staleness.
   const state = context.state();
@@ -31,37 +30,67 @@ export function CommentMode({ enabled, host, taskId, onClose, context, anchor, b
   }, [host, taskId, revision]);
   useEffect(() => {
     if (!enabled) { setMarkers([]); return; }
+    const world = context.shell.querySelector('.canvas-world');
+    if (!world) return;
+    const openComments = snapshot.comments.filter(comment => comment.status === 'open');
+    let animation = 0;
+    const schedule = () => { if (!animation) animation = requestAnimationFrame(update); };
+    const documents = new Set<Document>();
     const update = () => {
-      const state = context.state(); const next: typeof markers = [];
-      if (!state.pending && !state.textDraftDirty) snapshot.comments.forEach((comment, index) => {
-        if (comment.status !== 'open' || snapshot.staleIds.includes(comment.id) || comment.anchor.baseTaskRevision !== state.manifest?.taskRevision) return;
-        const board = state.artboards[comment.anchor.artboardId];
-        const frame = [...context.shell.querySelectorAll('iframe')].find(item => item.closest('[data-dc-artboard]')?.getAttribute('data-dc-artboard') === comment.anchor.artboardId);
-        if (!board || !frame || !renderedFrame(frame, board) || !visibleFrameRect(frame)) return;
-        const rect = frame.getBoundingClientRect(); const node = comment.anchor.nodeId ? frame.contentDocument?.querySelector(`[data-dc-id="${comment.anchor.nodeId}"]`) : undefined;
-        if (comment.anchor.nodeId && !node) return;
-        const local = node?.getBoundingClientRect() ?? comment.anchor.region ?? { x: 12, y: 12 };
-        const x = rect.x + local.x * rect.width / board.width; const y = rect.y + local.y * rect.height / board.height;
-        const clip = visibleFrameRect(frame)!; if (x < clip.x || y < clip.y || x >= clip.x + clip.width || y >= clip.y + clip.height) return;
-        next.push({ id: comment.id, x, y, number: index + 1 });
+      animation = 0;
+      for (const doc of documents) doc.removeEventListener('scroll', schedule, true);
+      documents.clear();
+      const next: typeof markers = [];
+      const current = context.state();
+      if (!current.pending && !current.textDraftDirty) openComments.forEach((comment, index) => {
+        const { artboardId, nodeId, region } = comment.anchor;
+        const status = snapshot.anchorStates[comment.id];
+        if (snapshot.taskRevision !== current.manifest?.taskRevision || (status !== 'current' && status !== 'changed')) return;
+        const board = world.querySelector<HTMLElement>(`article[data-dc-artboard="${artboardId}"]`);
+        const frame = board?.querySelector('iframe');
+        const model = current.artboards[artboardId];
+        if (!board || !frame || !model || !renderedFrame(frame, model)) return;
+        const doc = frame.contentDocument!;
+        const node = nodeId ? doc.querySelector(`[data-dc-id="${nodeId}"]`) : undefined;
+        if (nodeId && !node) return;
+        if (node) documents.add(doc);
+        const { x, y } = node?.getBoundingClientRect() ?? region ?? { x: 12, y: 12 };
+        if (x < 0 || y < 0 || x >= model.width || y >= model.height) return;
+        next.push({ id: comment.id, board, x, y, number: index + 1 });
       });
-      setMarkers(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
-    }; update(); const timer = setInterval(update, 200); return () => clearInterval(timer);
-  }, [enabled, context, snapshot]);
+      for (const doc of documents) doc.addEventListener('scroll', schedule, true);
+      setMarkers(next);
+    };
+    const observer = new MutationObserver(records => {
+      if (records.some(record => [...record.addedNodes, ...record.removedNodes].some(node =>
+        node instanceof Element && (node.matches('iframe') || node.querySelector('iframe'))))) schedule();
+    });
+    observer.observe(world, { childList: true, subtree: true });
+    world.addEventListener('load', schedule, true);
+    window.addEventListener('resize', schedule);
+    schedule();
+    return () => {
+      observer.disconnect();
+      world.removeEventListener('load', schedule, true);
+      window.removeEventListener('resize', schedule);
+      for (const doc of documents) doc.removeEventListener('scroll', schedule, true);
+      cancelAnimationFrame(animation);
+    };
+  }, [enabled, context, snapshot, revision, state.pending, state.textDraftDirty, state.artboards]);
   const mutate = async (action: () => Promise<unknown>) => { if (busy) return false; setBusy(true); setError(''); try { await action(); return true; } catch { setError('Comments changed or could not be saved. Review the current comments and retry explicitly.'); return false; } finally { setBusy(false); } };
-  const copy = async (comments: CommentV1[]) => {
+  const copy = async (comments: CommentV1[], note: string) => {
+    const quote = (value: string) => value.split(/\r\n|\r|\n/).map(line => `> ${line}`).join('\n');
     const sections = comments.map(comment => {
       const { artboardId, nodeId, region, baseTaskRevision, baseArtboardRevision } = comment.anchor;
-      const stale = snapshot.staleIds.includes(comment.id) || baseTaskRevision !== revision;
+      const status = snapshot.taskRevision === revision ? snapshot.anchorStates[comment.id] : 'unverified';
       const target = [`Comment ${comment.id}`, `artboard ${artboardId}`];
       if (nodeId) target.push(`node ${nodeId}`);
       if (region) target.push(`region ${JSON.stringify(region)}`);
       target.push(`task revision ${baseTaskRevision}`, `artboard revision ${baseArtboardRevision}`);
-      if (stale) target.push('Stale anchor');
-      const body = comment.body.split(/\r\n|\r|\n/).map(line => `> ${line}`).join('\n');
-      return `${target.join(' · ')}\n${body}`;
+      if (status !== 'current') target.push(`anchor: ${status ?? 'unverified'}`);
+      return `${target.join(' · ')}\n${quote(comment.body)}`;
     });
-    const prompt = [`Design task ${taskId}`, 'Address only the Studio comments listed below. Check each anchor against the current design first. If a stale anchor cannot be verified, report the conflict. Resolve only comments you address.', ...sections].join('\n\n');
+    const prompt = [`Design task ${taskId}`, 'Address only the Studio comments listed below for this request. Read the current task comments and verify each listed body, status and target before editing. Leave conflicts open. Resolve only addressed IDs. Then re-read all task comments and report how many you addressed, conflicts and the total still open, including unselected comments.', ...(note ? [`Batch note\n${quote(note)}`] : []), ...sections].join('\n\n');
     try { await navigator.clipboard.writeText(prompt); }
     catch { return prompt; }
   };
@@ -76,9 +105,8 @@ export function CommentMode({ enabled, host, taskId, onClose, context, anchor, b
   const invalid = baseRevision !== snapshot.revision || anchor?.baseTaskRevision !== revision;
   return <div hidden={!enabled} className="comment-mode" data-dc-comment-chrome="">
     {(error || notice) && <p className="comment-error" role="alert">{error || notice}</p>}
-    {hover && !anchor && <div className="comment-hover" style={{ left: hover.x, top: hover.y, width: hover.width, height: hover.height }} />}
-    {markers.map(marker => <button type="button" key={marker.id} onClick={() => context.shell.querySelector(`[data-comment-id="${marker.id}"]`)?.scrollIntoView({ block: 'nearest' })} className="comment-marker" style={{ left: marker.x, top: marker.y }} aria-label={`Comment ${marker.number}`}>{marker.number}</button>)}
-    <CommentTray onClose={onClose} comments={snapshot.comments} staleIds={snapshot.staleIds} artboardNames={artboardNames} revision={snapshot.revision} busy={busy} onCopy={copy}
+    {enabled && markers.map(marker => createPortal(<button type="button" data-dc-comment-chrome="" onClick={() => context.shell.querySelector(`[data-comment-id="${marker.id}"]`)?.scrollIntoView({ block: 'nearest' })} className="comment-marker" style={{ left: marker.x, top: marker.y }} aria-label={`Comment ${marker.number}`}>{marker.number}</button>, marker.board, marker.id))}
+    <CommentTray resetHistory={!enabled || !!anchor} onClose={onClose} comments={snapshot.comments} anchorStates={snapshot.anchorStates} artboardNames={artboardNames} revision={snapshot.revision} busy={busy} onCopy={copy}
       onResolve={(commentId, baseRevision, status) => { void mutate(() => host.update(taskId, { commentId, baseRevision, status, resolvedBy: 'user' })); }}
       onDelete={(commentId, baseRevision) => { void mutate(() => host.remove(taskId, { commentId, baseRevision })); }}
       onEdit={(commentId, body, baseRevision) => mutate(() => host.update(taskId, { commentId, body, baseRevision }))} />

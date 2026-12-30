@@ -62,7 +62,7 @@ it('updates and resolves without changing anchors, keeps no-op timestamps, and r
   const edited = await core.updateComment(project, taskId, { baseRevision: 1, commentId: comment.id, body: 'B', status: 'resolved' });
   expect(edited).toMatchObject({ revision: 2, comment: { anchor, body: 'B', status: 'resolved', resolvedBy: 'user' } });
   expect(edited.comment.resolvedAt).toBe(edited.comment.updatedAt);
-  expect(await core.resolveComments(project, taskId, { baseRevision: 2, all: true })).toEqual({ revision: 2, comments: [edited.comment] });
+  expect(await core.resolveComments(project, taskId, { baseRevision: 2, all: true })).toEqual({ revision: 2, comments: [edited.comment], openCount: 0, openIds: [] });
   const reopened = await core.updateComment(project, taskId, { baseRevision: 2, commentId: comment.id, status: 'open' });
   expect(reopened).toMatchObject({ revision: 3, comment: { status: 'open', anchor } });
   expect(reopened.comment).not.toHaveProperty('resolvedAt');
@@ -81,7 +81,7 @@ it('resolves a selected set atomically, clears only resolved comments, and remov
   await expect(core.removeComment(project, taskId, { baseRevision: 4, commentId: '*' })).rejects.toMatchObject({ code: 'INVALID_COMMENT_INPUT' });
   expect(await core.removeComment(project, taskId, { baseRevision: 4, commentId: b.comment.id })).toEqual({ revision: 5 });
   await expect(core.removeComment(project, taskId, { baseRevision: 5, commentId: b.comment.id })).rejects.toMatchObject({ code: 'COMMENT_NOT_FOUND' });
-  expect(await core.resolveComments(project, taskId, { baseRevision: 5, all: true })).toEqual({ revision: 5, comments: [] });
+  expect(await core.resolveComments(project, taskId, { baseRevision: 5, all: true })).toEqual({ revision: 5, comments: [], openCount: 0, openIds: [] });
 });
 it('validates new anchors and logical region bounds before persisting', async () => {
   const { project, taskId, anchor } = await fixture();
@@ -108,14 +108,12 @@ it('marks stale targets without mutating and keeps them editable, resolvable and
   const { project, taskId, anchor, artboard } = await fixture();
   const { comment } = await core.createComment(project, taskId, { baseRevision: 0, anchor, body: 'A' });
   const sidecar = await core.readComments(project, taskId);
-  const current = { taskRevision: 1, artboards: new Map([[anchor.artboardId, { artboardRevision: anchor.baseArtboardRevision, nodeIds: new Set([anchor.nodeId]) }]]) };
-  expect(core.commentStaleness(sidecar, current).get(comment.id)).toBe(false);
-  expect(core.commentStaleness(sidecar, { ...current, taskRevision: 2 }).get(comment.id)).toBe(true);
-  expect(core.commentStaleness(sidecar, { ...current, artboards: new Map([[anchor.artboardId, { artboardRevision: 2, nodeIds: new Set([anchor.nodeId]) }]]) }).get(comment.id)).toBe(true);
-  expect(core.commentStaleness(sidecar, { ...current, artboards: new Map([[anchor.artboardId, { artboardRevision: anchor.baseArtboardRevision, nodeIds: new Set<string>() }]]) }).get(comment.id)).toBe(true);
-  expect(core.commentStaleness(sidecar, { ...current, artboards: new Map() }).get(comment.id)).toBe(true);
+  expect((await core.readCommentList(project, taskId)).anchorStates[comment.id]).toBe('current');
+  await core.applyTransaction(project, { schemaVersion: 1, taskId, baseTaskRevision: 1, operations: [{ type: 'task.rename', name: 'Renamed' }] });
+  expect((await core.readCommentList(project, taskId)).anchorStates[comment.id]).toBe('current');
   expect(await core.readComments(project, taskId)).toEqual(sidecar);
-  await core.applyTransaction(project, { schemaVersion: 1, taskId, baseTaskRevision: 1, operations: [{ type: 'artboard.delete', artboardId: artboard.id }] });
+  await core.applyTransaction(project, { schemaVersion: 1, taskId, baseTaskRevision: 2, operations: [{ type: 'artboard.delete', artboardId: artboard.id }] });
+  expect((await core.readCommentList(project, taskId)).anchorStates[comment.id]).toBe('missing');
   await core.updateComment(project, taskId, { baseRevision: 1, commentId: comment.id, body: 'still editable' });
   await core.resolveComments(project, taskId, { baseRevision: 2, all: true });
   await core.removeComment(project, taskId, { baseRevision: 3, commentId: comment.id });
@@ -171,4 +169,15 @@ it('preserves a live comment owner on timeout and releases its claim after error
   finally { owner.process.send('release'); await owner.exited; }
   await expect(core.withCommentsLock(project, taskId, async () => { throw new Error('test failure'); })).rejects.toThrow('test failure');
   await expect(core.createComment(project, taskId, { baseRevision: 0, anchor, body: 'after release' })).resolves.toMatchObject({ revision: 1 });
+});
+
+it('checks node patches without a snapshot and treats unverifiable regions conservatively', async () => {
+  const { project, taskId, anchor, patch } = await fixture();
+  const element = await core.createComment(project, taskId, { baseRevision: 0, anchor, body: 'Accent' });
+  const { nodeId, ...area } = anchor;
+  const region = await core.createComment(project, taskId, { baseRevision: 1, anchor: { ...area, region: { x: 1, y: 1, width: 20, height: 10 } }, body: 'Layout' });
+  await core.applyTransaction(project, patch(1, 'color', 'red'));
+  expect(await core.readCommentList(project, taskId)).toMatchObject({
+    revision: 2, openCount: 2, anchorStates: { [element.comment.id]: 'changed', [region.comment.id]: 'unverified' },
+  });
 });

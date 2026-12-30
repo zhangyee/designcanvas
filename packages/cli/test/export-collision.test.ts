@@ -8,7 +8,6 @@ import { exportFixture } from './fixtures/export-artboards.js';
 import { interceptPublisherBridge } from './fixtures/publisher-bridge.js';
 import { BridgeError } from '../src/export/filesystem-bridge.js';
 import { exportNames } from '../src/export/naming.js';
-// Native filesystem owners and fake-host subprocesses share the test host.
 vi.setConfig({ testTimeout: 30_000 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 async function setup() {
@@ -49,6 +48,14 @@ it.each(['pdf', 'png'] as const)('keeps the old %s bundle when every capture fai
  const f = await setup(); const run = format === 'pdf' ? exportPdf : exportPng; const old = await run(f.context, f.input); const paths = [...new Set(old.results.map(row => row.destination)), old.manifest]; const before = await Promise.all(paths.map(path => readFile(path)));
  vi.stubEnv('FAKE_ORCA_MODE', 'export-timeout'); const report = await run(f.context, { ...f.input, overwrite: true });
  expect(report.results.every(row => !row.ok)).toBe(true); expect(report.manifestError?.code).toBe('MANIFEST_RETAINED'); expect(await Promise.all(paths.map(path => readFile(path)))).toEqual(before);
+});
+it('keeps the existing PDF and metadata when just one artboard cannot be exported', async () => {
+ const f = await setup(); const old = await exportPdf(f.context, f.input);
+ const paths = [old.results[0]!.destination, old.manifest]; const before = await Promise.all(paths.map(path => readFile(path)));
+ await f.cli(['artboard', 'replace'], { schemaVersion: 1, taskId: f.taskId, baseTaskRevision: 3, artboard: { id: f.boards[0].id, name: 'Missing', semanticSlot: 'desktop', width: 800, height: 600, html: `<img src='/assets/${'a'.repeat(64)}'>` } });
+ const report = await exportPdf(f.context, { ...f.input, overwrite: true });
+ expect(report).toMatchObject({ pageCount: 0, results: [{ ok: false, error: { code: 'OBJECT_NOT_FOUND' } }, { ok: false, error: { code: 'PDF_RETAINED' } }], manifestError: { code: 'MANIFEST_RETAINED' } });
+ expect(await Promise.all(paths.map(path => readFile(path)))).toEqual(before);
 });
 it('skips only colliding PNGs, keeps selected order, and names the successful batch', async () => {
  const f = await setup(); await mkdir(f.outputDirectory); const name = `Review-${f.boards[0].id}.png`; await writeFile(join(f.outputDirectory, name), 'old');

@@ -1,4 +1,5 @@
 import { openProject } from '@designcanvas/core';
+import { randomUUID } from 'node:crypto';
 import { mkdir, symlink } from 'node:fs/promises';
 import { delimiter, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -16,6 +17,9 @@ it.each(['codex', 'claude'])('opens %s Studio through the local service without 
   const taskId = (await f.cli(['task', 'create'], { schemaVersion: 1, name: 'Host handoff' })).envelope.data.taskId;
   const variant = await f.cli(['variant', 'create'], { schemaVersion: 1, taskId, baseTaskRevision: 0, artboards: [document()] });
   expect(variant.exitCode, variant.stdout + variant.stderr).toBe(0);
+  const threadId = randomUUID();
+  vi.stubEnv('DESIGNCANVAS_SKILL_ENTRY', '1');
+  vi.stubEnv('CODEX_THREAD_ID', threadId);
   const input = { schemaVersion: 1, taskId, browser };
   try {
     const ready = await f.cli(['open', '--task', taskId], input);
@@ -34,9 +38,8 @@ it.each(['codex', 'claude'])('opens %s Studio through the local service without 
       if (redeemed.status === 202) await delay(50);
     } while (redeemed.status === 202 && Date.now() < deadline);
     expect(redeemed.status).toBe(200);
+    expect(await redeemed.json()).toEqual({ taskId });
     const cookie = redeemed.headers.getSetCookie().find(value => value.startsWith('dc-session-'))!.split(';')[0]!;
-    // Redemption confirms that the completion command is already running. Save
-    // a version before the page opens to exercise that command's fresh read.
     const saved = await f.cli(['snapshot', 'create'], { schemaVersion: 1, taskId, baseTaskRevision: 1, designScope: 'canvas', name: 'Host handoff' });
     expect(saved.exitCode, saved.stdout + saved.stderr).toBe(0);
     expect((await fetch(origin + '/studio', { headers: { cookie } })).status).toBe(200);
@@ -51,7 +54,7 @@ it.each(['codex', 'claude'])('opens %s Studio through the local service without 
     expect(status.envelope.data.tasks).toEqual([expect.objectContaining({ taskId, browser, browserPageId })]);
     const output = [ready.stdout, ready.stderr, opened.stdout, opened.stderr, status.stdout].join('');
     expect(output).not.toMatch(/https?:|\?t=/);
-    for (const privateValue of [connectionId, cookie, connectionCookie]) expect(output).not.toContain(privateValue);
+    for (const privateValue of [connectionId, cookie, connectionCookie, threadId]) expect(output).not.toContain(privateValue);
   } finally {
     const stopped = await f.cli(['stop']);
     expect(stopped.exitCode, stopped.stderr).toBe(0);
@@ -73,7 +76,7 @@ it('leaves Studio stopped when bare CLI has neither an active Orca session nor a
 });
 
 it('discovers a registered local Orca workspace from a standalone shell through PATH', async () => {
-  for (const key of ['ORCA_CLI_COMMAND', 'ORCA_WORKTREE_ID', 'ORCA_TERMINAL_HANDLE', 'DESIGNCANVAS_SKILL_ENTRY', 'CI', 'CONTINUOUS_INTEGRATION', 'GITHUB_ACTIONS', 'SSH_CLIENT', 'SSH_CONNECTION', 'SSH_TTY']) vi.stubEnv(key, undefined);
+  for (const key of ['ORCA_CLI_COMMAND', 'ORCA_WORKTREE_ID', 'ORCA_TERMINAL_HANDLE', 'DESIGNCANVAS_SKILL_ENTRY', 'CI', 'CONTINUOUS_INTEGRATION', 'GITHUB_ACTIONS', 'BUILD_NUMBER', 'TF_BUILD', 'BUILDKITE', 'JENKINS_URL', 'CODEX_CI', 'SSH_CLIENT', 'SSH_CONNECTION', 'SSH_TTY']) vi.stubEnv(key, undefined);
   const f = await fixture();
   const bin = join(f.root, 'path');
   await mkdir(bin);

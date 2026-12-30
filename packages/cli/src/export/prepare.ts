@@ -29,8 +29,6 @@ export async function prepareExport(project: ProjectContext, value: ExportInput,
   const preparationErrors = new Map<string, ItemResult>();
   const documents: Record<string, ArtboardDocumentV1> = {};
   const documentErrors = new Map<string, unknown>();
-  // Canvas placement includes unselected boards and the geometry of boards whose
-  // assets cannot be prepared. Read each frozen canonical document only once.
   for (const reference of references.filter(board => value.pdfLayout === 'canvas' || ids.includes(board.id))) {
     try { documents[reference.id] = ArtboardDocumentV1Schema.parse(JSON.parse(Buffer.from(await getObject(openTask(project, value.taskId), reference.object)).toString())); }
     catch (error) { documentErrors.set(reference.id, error); }

@@ -1,5 +1,4 @@
 // Deterministic classic ZIP, STORE (no compression), UTF-8 names, 1980-01-01,
-// regular files only, 0644 except the CLI and WebKit helper at 0755.
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';

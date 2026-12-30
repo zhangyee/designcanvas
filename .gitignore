@@ -1,5 +1,5 @@
-# 草稿文件夹不进git
-scratchpad/
+# 个人想法和规格草稿，不存放临时文件
+IDEAS/
 
 # coding-agents draft documents
 .codex/

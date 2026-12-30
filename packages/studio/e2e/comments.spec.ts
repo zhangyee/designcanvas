@@ -21,7 +21,7 @@ test('production comments create node, blank and region anchors on active and pa
   await page.getByRole('button', { name: 'Resolve comment', exact: true }).first().click(); await expect.poll(async () => (await core.readComments(design.project, design.taskId)).comments[0]!.status).toBe('resolved');
   const live = await view(page); expect(live.activeArtboardId).toBe(design.artboard.id); expect(live.visibleArtboardIds).toHaveLength(2); expect(live.dirty).toBe(false);
 });
-test('external comment edits invalidate open drafts and canonical-only changes hide stale markers', async ({ page, design }) => {
+test('external comment edits invalidate open drafts and a rename preserves markers', async ({ page, design }) => {
   const made = await core.createComment(design.project, design.taskId, { baseRevision: 0, anchor: { artboardId: design.artboard.id, nodeId: design.artboard.nodes[0]!.id, baseTaskRevision: 1, baseArtboardRevision: 1 }, body: 'Original comment' });
   await design.open({ properties: false }); await page.getByRole('button', { name: 'Comments', exact: true }).click();
   await page.getByRole('button', { name: 'Edit comment', exact: true }).click(); await page.getByRole('textbox', { name: 'Edit comment body' }).fill('Local unsaved draft');
@@ -30,8 +30,12 @@ test('external comment edits invalidate open drafts and canonical-only changes h
   expect((await core.readComments(design.project, design.taskId)).comments[0]!.body).toBe('External body');
   await page.getByRole('button', { name: 'Cancel edit' }).click(); await expect(page.locator('.comment-marker')).toHaveCount(1);
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1, operations: [{ type: 'task.rename', name: 'External rename' }] });
-  await expect(page.getByText('Stale anchor', { exact: true })).toBeVisible(); await expect(page.locator('.comment-marker')).toHaveCount(0);
-  await core.updateComment(design.project, design.taskId, { baseRevision: 2, commentId: made.comment.id, status: 'resolved', resolvedBy: 'agent' }); await expect(page.getByText('Resolved', { exact: true })).toBeVisible();
+  await expect(page.locator('.dc-title')).toContainText('External rename');
+  await expect(page.locator('.comment-marker')).toHaveCount(1);
+  await expect(page.locator('.comment-stale')).toHaveCount(0);
+  await core.updateComment(design.project, design.taskId, { baseRevision: 2, commentId: made.comment.id, status: 'resolved', resolvedBy: 'agent' }); await expect(page.getByRole('button', { name: 'Resolved (1)' })).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('.comment-marker')).toHaveCount(0);
+  await expect(page.getByText('External body')).toHaveCount(0);
 });
 test('view includes local text draft dirty and actual viewport visibility', async ({ page, design }) => {
   const firstView = page.waitForResponse(response => response.url().endsWith('/commands') && response.request().postDataJSON()?.command === 'view set');
@@ -51,7 +55,7 @@ test('hover identifies authored pixels and active region, outer blank and modal 
   const anchor = (await core.readComments(design.project, design.taskId)).comments[0]!.anchor;
   expect(anchor.region!.x).toBeCloseTo(320, -1); expect(anchor.region!.width).toBeCloseTo(120, -1);
   await page.mouse.click(400, 150); await expect(page.getByRole('dialog', { name: 'New comment' })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Focus Page', exact: true }).click(); const focus = page.getByRole('dialog', { name: 'Artboard focus preview' }); await focus.locator('iframe').contentFrame().getByText('Layer 1', { exact: true }).click();
+  await page.getByRole('button', { name: 'Focus Page', exact: true }).click(); const focus = page.getByRole('dialog', { name: 'Prototype preview' }); await focus.locator('iframe').contentFrame().getByText('Layer 1', { exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'New comment' })).toHaveCount(0); expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
 });
 test('unchanged board captures latest task revision and stale passive pixels cannot create comments', async ({ page, design }) => {
@@ -81,7 +85,7 @@ test('body edits survive tray close, copy is local, and delete preserves canonic
   await page.getByRole('button', { name: 'Close comments', exact: true }).click(); await page.getByRole('button', { name: 'Comments', exact: true }).click();
   await expect(page.getByRole('textbox', { name: 'Edit comment body' })).toHaveValue('Edited local comment'); await page.getByRole('button', { name: 'Save edited comment' }).click();
   await expect(page.locator('.comment-body')).toHaveText('Edited local comment');
-  await page.getByRole('button', { name: 'Copy comment prompt' }).click(); expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(`Design task ${design.taskId}`);
+  await page.getByRole('button', { name: 'Copy for sending' }).click(); expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(`Design task ${design.taskId}`);
   await page.getByRole('button', { name: 'Delete comment', exact: true }).click(); await expect.poll(async () => (await core.readComments(design.project, design.taskId)).comments).toEqual([]);
   expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
 });
@@ -105,9 +109,10 @@ test('copies selected open comments together with their saved anchors and leaves
   await page.getByRole('button', { name: 'Comments', exact: true }).click();
   const tray = page.getByRole('complementary', { name: 'Comments tray' });
   const copy = tray.getByRole('button', { name: 'Copy for sending', exact: true });
-  await expect(copy).toBeDisabled({ timeout: 2000 });
+  await expect(copy).toBeEnabled();
   await expect(tray.getByRole('checkbox')).toHaveCount(3);
-  await tray.getByRole('button', { name: 'Select all', exact: true }).click();
+  await expect(tray.getByRole('checkbox', { checked: true })).toHaveCount(3);
+  await expect(tray.locator('.comment-stale')).toHaveCount(0);
   await tray.getByRole('article').filter({ hasText: 'Unselected comment' }).getByRole('checkbox').uncheck();
   const selected = tray.locator(`[data-comment-id="${region.comment.id}"]`);
   await selected.getByRole('button', { name: 'Edit comment', exact: true }).click();
@@ -119,10 +124,10 @@ test('copies selected open comments together with their saved anchors and leaves
   await tray.getByRole('article').filter({ hasText: 'Unselected comment' }).getByRole('button', { name: 'Edit comment', exact: true }).click();
   await expect(copy).toBeEnabled();
   await copy.click();
-  await expect(tray.getByRole('status')).toContainText('Paste into the original design conversation');
+  await expect(tray.getByRole('status')).toContainText('Paste into your agent chat');
   const copied = await page.evaluate(() => navigator.clipboard.readText());
   expect(copied).toContain(`Design task ${taskId}`);
-  for (const value of [first.comment.id, region.comment.id, artboard.id, anchor.nodeId, 'Review the old navigation', 'Review this area', 'Stale anchor', 'task revision 1', 'task revision 2', 'artboard revision 1', '"width":40']) expect(copied).toContain(value);
+  for (const value of [first.comment.id, region.comment.id, artboard.id, anchor.nodeId, 'Review the old navigation', 'Review this area', 'Address only the Studio comments listed below for this request', 'total still open', 'task revision 1', 'task revision 2', 'artboard revision 1', '"width":40']) expect(copied).toContain(value);
   expect(copied).not.toContain('Unselected comment');
   expect(copied).not.toContain('Resolved comment');
   expect(await core.readComments(project, taskId)).toEqual(saved);
@@ -140,7 +145,7 @@ test('keeps the full selected prompt available when clipboard access is refused'
   await design.open({ properties: false, view: 'initial' });
   await page.getByRole('button', { name: 'Comments', exact: true }).click();
   const tray = page.getByRole('complementary', { name: 'Comments tray' });
-  await tray.getByRole('button', { name: 'Select all', exact: true }).click();
+  await tray.getByRole('textbox', { name: 'Batch note' }).fill('Keep both headers');
   await tray.getByRole('button', { name: 'Copy for sending' }).press('Enter');
   await expect(tray.getByRole('alert')).toContainText('Clipboard access is unavailable');
   const prepared = tray.getByRole('textbox', { name: 'Prepared comment prompt' });
@@ -149,7 +154,7 @@ test('keeps the full selected prompt available when clipboard access is refused'
   await expect(prepared).toBeFocused();
   await expect(prepared).toHaveAttribute('readonly', '');
   const prompt = await prepared.inputValue();
-  for (const value of [taskId, artboard.id, anchor.nodeId, first.comment.id, second.comment.id, 'First selected comment', 'Second selected comment']) expect(prompt).toContain(value);
+  for (const value of [taskId, artboard.id, anchor.nodeId, first.comment.id, second.comment.id, 'Keep both headers', 'First selected comment', 'Second selected comment']) expect(prompt).toContain(value);
   await expect(tray.getByRole('status')).toHaveCount(0);
   expect((await core.readComments(project, taskId)).revision).toBe(2);
 });
@@ -185,4 +190,216 @@ test('a transient failed view clear recovers automatically without another gestu
   await page.route('**/commands', async route => { const packet = route.request().postDataJSON(); if (packet.command === 'view set' && packet.input.selectedNodeIds.length === 0) { attempts++; if (!failed) { failed = true; await route.fulfill({ status: 503, json: { error: { message: 'Synthetic temporary view outage' } } }); return; } } await route.continue(); });
   await page.mouse.click(500, 150); await expect.poll(() => failed).toBe(true);
   await expect.poll(async () => (await view(page))?.selectedNodeIds).toEqual([]); expect(attempts).toBe(2);
+});
+
+test('edits and copies one selection with a batch note in Comments without agent delivery', async ({ page, design, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const commands: string[] = [];
+  page.on('request', request => {
+    if (request.url().endsWith('/commands')) commands.push(request.postDataJSON().command);
+  });
+  const { project, taskId, artboard } = design;
+  const anchor = { artboardId: artboard.id, baseTaskRevision: 1, baseArtboardRevision: 1 };
+  await core.createComment(project, taskId, { baseRevision: 0, anchor, body: 'First comment' });
+  await design.open({ properties: false, view: 'initial' });
+  const toggle = page.getByRole('button', { name: 'Comments', exact: true });
+  await toggle.click();
+  const tray = page.getByRole('complementary', { name: 'Comments tray' });
+  await expect(page.getByRole('button', { name: /Pending edits|Review edits|Send .* to Codex|Queue .* in Codex|Copy comment prompt/ })).toHaveCount(0);
+  const copy = tray.getByRole('button', { name: 'Copy for sending' });
+  await tray.getByRole('button', { name: 'Clear selection' }).click();
+  await expect(copy).toBeDisabled();
+  await page.locator('.gjs-frame').contentFrame().getByText('Layer 1', { exact: true }).click();
+  await saveComment(page, 'Second comment');
+  await expect(tray.getByRole('checkbox', { checked: true })).toHaveCount(1);
+  const second = tray.getByRole('article').last();
+  await second.getByRole('button', { name: 'Edit comment' }).click();
+  await second.getByRole('textbox').fill('Adjust heading');
+  await second.getByRole('button', { name: 'Save edited comment' }).click();
+  await expect(second).toContainText('Adjust heading');
+  const note = tray.getByRole('textbox', { name: 'Batch note' });
+  await note.fill('Keep layout\nKeep colors');
+  await tray.getByRole('button', { name: 'Close comments' }).click();
+  await toggle.click();
+  await expect(note).toHaveValue('Keep layout\nKeep colors');
+  const before = await core.readComments(project, taskId);
+  await copy.click();
+  await expect(tray.getByRole('status')).toContainText('Copied 1 comment');
+  const prompt = await page.evaluate(() => navigator.clipboard.readText());
+  expect(prompt).toContain('Adjust heading');
+  expect(prompt).toContain('Keep layout\n> Keep colors');
+  expect(prompt).not.toContain('First comment');
+  expect(await core.readComments(project, taskId)).toEqual(before);
+  await second.getByRole('button', { name: 'Resolve comment' }).click();
+  const history = tray.getByRole('button', { name: 'Resolved (1)' });
+  await expect(history).toHaveAttribute('aria-expanded', 'false');
+  await expect(tray.getByText('Adjust heading')).toHaveCount(0);
+  await history.click();
+  await expect(second).toContainText('Resolved');
+  await expect(second.getByRole('checkbox')).toHaveCount(0);
+  await expect(copy).toBeDisabled();
+  await expect(tray.getByRole('status')).toHaveCount(0);
+  expect(commands.filter(command => command.startsWith('feedback '))).toEqual([]);
+});
+
+test('comment mode pans across preview and active frames exactly once and zooms at the pointer', async ({ page, design }) => {
+  await design.open({ properties: false });
+  const passive = page.locator('iframe[title="Preview: Second"]');
+  const active = page.locator('.gjs-frame');
+  const toggle = page.getByRole('button', { name: 'Comments', exact: true });
+  await toggle.click();
+  await toggle.click();
+  await toggle.click();
+  for (const frame of [passive, active]) {
+    await expect(frame.contentFrame().getByText('Layer 1', { exact: true })).toBeVisible();
+    const box = (await frame.boundingBox())!;
+    await page.mouse.move(box.x + 100, box.y + 150);
+    await page.mouse.wheel(0, 18);
+    await expect.poll(async () => (await frame.boundingBox())!.y, { timeout: 1500 }).toBeCloseTo(box.y - 18, 0);
+  }
+  const before = (await passive.boundingBox())!;
+  await passive.evaluate(element => {
+    const body = (element as HTMLIFrameElement).contentDocument!.body;
+    body.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -10, clientX: 100, clientY: 150 }));
+  });
+  await expect(page.getByRole('button', { name: 'Zoom: 111%' })).toBeVisible();
+  const after = (await passive.boundingBox())!;
+  expect(after.x + 100 * Math.exp(.1)).toBeCloseTo(before.x + 100, 0);
+  expect(after.y + 150 * Math.exp(.1)).toBeCloseTo(before.y + 150, 0);
+  expect((await core.readComments(design.project, design.taskId)).comments).toHaveLength(0);
+});
+
+test('pins follow each pan frame and keep their screen size while zooming', async ({ page, design }) => {
+  await core.createComment(design.project, design.taskId, { baseRevision: 0, anchor: {
+    artboardId: design.artboard.id, baseTaskRevision: 1, baseArtboardRevision: 1,
+    region: { x: 200, y: 150, width: 50, height: 40 },
+  }, body: 'Track this region' });
+  await design.open({ properties: false });
+  await page.getByRole('button', { name: 'Comments', exact: true }).click();
+  const pin = page.getByRole('button', { name: 'Comment 1', exact: true });
+  await expect(pin).toBeVisible();
+  const drift = await pin.evaluate(async marker => {
+    const viewport = document.querySelector('.canvas-viewport')!;
+    const frame = document.querySelector('.gjs-frame')!;
+    const offset = () => marker.getBoundingClientRect().top - frame.getBoundingClientRect().top;
+    const start = offset();
+    const errors = [];
+    for (let i = 0; i < 12; i++) {
+      viewport.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 7 }));
+      await new Promise(requestAnimationFrame);
+      errors.push(Math.abs(offset() - start));
+    }
+    return Math.max(...errors);
+  });
+  expect(drift).toBeLessThan(1);
+  const before = (await pin.boundingBox())!;
+  await page.locator('.canvas-viewport').dispatchEvent('wheel', { ctrlKey: true, deltaY: -20, clientX: 260, clientY: 250 });
+  await expect(page.getByRole('button', { name: 'Zoom: 122%' })).toBeVisible();
+  const after = (await pin.boundingBox())!;
+  expect(after.width).toBeCloseTo(before.width, 1);
+  expect(after.y).toBeCloseTo(before.y, 0);
+});
+
+test('preview node pins and gestures reattach when scrolling an artboard back into view', async ({ page, design }) => {
+  const task = await core.readTask(design.project, design.taskId);
+  const second = task.variants[0]!.artboards[1]!;
+  await core.createComment(design.project, design.taskId, { baseRevision: 0, anchor: {
+    artboardId: second.id, nodeId: design.artboard.nodes[0]!.id, baseTaskRevision: 1, baseArtboardRevision: 1,
+  }, body: 'Check this layer' });
+  await design.open({ properties: false });
+  await page.getByRole('button', { name: 'Comments', exact: true }).click();
+  const pin = page.getByRole('button', { name: 'Comment 1', exact: true });
+  const viewport = page.locator('.canvas-viewport');
+  const preview = page.locator('iframe[title="Preview: Second"]');
+  await expect(pin).toBeVisible();
+  await viewport.dispatchEvent('wheel', { deltaY: 2000 });
+  await expect(preview).toHaveCount(0);
+  await expect(pin).toHaveCount(0);
+  await viewport.dispatchEvent('wheel', { deltaY: -2000 });
+  await expect(pin).toBeVisible();
+  const before = (await pin.boundingBox())!;
+  const frame = (await preview.boundingBox())!;
+  await page.mouse.move(frame.x + 110, frame.y + 120);
+  await page.mouse.wheel(0, 65);
+  await expect.poll(async () => (await pin.boundingBox())?.y).toBeCloseTo(before.y - 65, 0);
+  await preview.evaluate(element => {
+    const body = (element as HTMLIFrameElement).contentDocument!.body;
+    for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.assign(event, { clientX: 110, clientY: 120, scale: type === 'gesturestart' ? 1 : 1.2 });
+      body.dispatchEvent(event);
+      if (type === 'gesturechange') body.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -10 }));
+    }
+  });
+  await expect(page.getByRole('button', { name: 'Zoom: 120%' })).toBeVisible();
+  expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
+});
+
+test('an edited element keeps its pin, its sibling stays current and a removed target stays in the tray', async ({ page, design }) => {
+  const { project, taskId, artboard } = design;
+  for (const [index, node] of artboard.nodes.slice(0, 2).entries()) {
+    await core.createComment(project, taskId, { baseRevision: index, body: 'Review ' + index,
+      anchor: { nodeId: node.id, artboardId: artboard.id, baseTaskRevision: 1, baseArtboardRevision: 1 } });
+  }
+  const updated = structuredClone(artboard);
+  const children = (updated.projectData.pages as { component: { components: { components: { content: string }[] }[] } }[])[0]!.component.components;
+  children[0]!.components[0]!.content = 'Revised text';
+  const replace = (baseTaskRevision: number) => core.applyTransaction(project, { schemaVersion: 1, taskId, baseTaskRevision, operations: [{ type: 'artboard.replace', artboard: updated }] });
+  await replace(1);
+  await design.open({ properties: false, view: 'initial' });
+  await page.getByRole('button', { name: 'Comments', exact: true }).click();
+  await expect(page.locator('.comment-stale')).toHaveText(['Target changed']);
+  await expect(page.locator('.comment-marker')).toHaveCount(2);
+  children.splice(0, 1);
+  updated.nodes.splice(0, 1);
+  await replace(2);
+  await expect(page.locator('.comment-stale')).toHaveText(['Target missing']);
+  await expect(page.locator('.comment-marker')).toHaveCount(1);
+  await expect(page.getByText('1 of 2 selected')).toBeVisible();
+  await expect(page.getByText('2 open')).toBeVisible();
+});
+
+test('four resolved comments stay out of new feedback and reopening checks the latest target', async ({ page, design, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const { project, taskId, artboard } = design;
+  const anchor = { artboardId: artboard.id, nodeId: artboard.nodes[0]!.id, baseTaskRevision: 1, baseArtboardRevision: 1 };
+  for (let i = 0; i < 4; i++) await core.createComment(project, taskId, { baseRevision: i, anchor, body: 'Old feedback ' + i });
+  await core.resolveComments(project, taskId, { baseRevision: 4, all: true });
+  await design.open({ properties: false, view: 'initial' });
+  const toggle = page.getByRole('button', { name: 'Comments', exact: true });
+  await toggle.click();
+  const tray = page.getByRole('complementary', { name: 'Comments tray' });
+  const history = tray.getByRole('button', { name: 'Resolved (4)' });
+  await expect(history).toHaveAttribute('aria-expanded', 'false');
+  await expect(tray.getByRole('article')).toHaveCount(0);
+  await expect(tray.getByRole('button', { name: 'Copy for sending' })).toHaveCount(0);
+  await history.click();
+  await expect(tray.getByRole('article')).toHaveCount(4);
+  await tray.getByRole('button', { name: 'Close comments' }).click();
+  await toggle.click();
+  await expect(history).toHaveAttribute('aria-expanded', 'false');
+  await history.click();
+  await page.locator('.gjs-frame').contentFrame().getByText('Layer 2', { exact: true }).click();
+  await saveComment(page, 'New feedback');
+  await expect(history).toHaveAttribute('aria-expanded', 'false');
+  await expect(tray.getByRole('article')).toHaveCount(1);
+  await expect(page.locator('.comment-marker')).toHaveText('1');
+  await expect(tray.getByRole('checkbox', { name: 'Select comment 1' })).toBeChecked();
+  await history.click();
+  await tray.getByRole('button', { name: 'Copy for sending' }).click();
+  await expect(tray.getByRole('status')).toContainText('Copied 1 comment');
+  const prompt = await page.evaluate(() => navigator.clipboard.readText());
+  expect(prompt).toContain('New feedback');
+  expect(prompt).not.toContain('Old feedback');
+  await core.applyTransaction(project, { schemaVersion: 1, taskId, baseTaskRevision: 1, operations: [
+    { type: 'node.patch', artboardId: artboard.id, nodeId: anchor.nodeId, path: ['style', 'color'], value: 'blue' },
+  ] });
+  await expect(tray.locator('.comment-stale')).toHaveCount(0);
+  await tray.getByRole('button', { name: 'Reopen comment' }).first().click();
+  await expect(tray.getByText('2 open')).toBeVisible();
+  await expect(tray.getByRole('button', { name: 'Resolved (3)' })).toBeVisible();
+  await expect(tray.locator('.comment-stale')).toHaveText(['Target changed']);
+  await expect(tray.getByRole('article').first()).toContainText('Old feedback 0');
+  await expect(page.locator('.comment-marker')).toHaveCount(2);
+  expect((await core.readCommentList(project, taskId)).openCount).toBe(2);
 });

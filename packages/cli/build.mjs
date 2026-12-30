@@ -31,7 +31,10 @@ await build({
   },
 });
 
-await cp(`${root}../../skills/design`, `${root}dist/managed`, { recursive: true, errorOnExist: true });
+await cp(`${root}../../skills/design`, `${root}dist/managed`, {
+  recursive: true, errorOnExist: true,
+  filter: source => !source.endsWith('/scripts/npm-runtime'),
+});
 await cp(`${root}../studio/dist`, `${root}dist/studio`, { recursive: true, errorOnExist: true });
 await cp(`${root}../../LICENSE`, `${root}LICENSE`);
 const licenses = auditRuntime();

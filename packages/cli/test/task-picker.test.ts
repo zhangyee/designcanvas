@@ -36,8 +36,6 @@ it.each(['end', 'close', 'error'] as const)('restores raw mode, idle input, curs
   expect(s.text()).toContain('\x1b[?25h');
 });
 
-// This oracle covers these exact fixtures: ASCII plus flag/keycap graphemes.
-// Count terminal cells rather than Unicode code points or the production width helper.
 function emojiFixtureCells(line: string): number {
   const emoji = line.match(/🇨🇳|1️⃣/g) ?? [];
   return line.replace(/🇨🇳|1️⃣/g, '').length + emoji.length * 2;
@@ -61,7 +59,6 @@ it('refuses a narrow terminal before offering indistinguishable long UUID prefix
   const s = streams(); Object.assign(s.output, { columns: 30 });
   const beforeListeners = s.input.eventNames();
   const outcome = pickTask(tasks.slice(0, 2), s.input, s.output).catch(error => error);
-  // If the old implementation starts a chooser, cancel so a failing test cannot leak listeners.
   if (s.input.isRaw) s.input.emit('data', Buffer.from('\x03'));
   expect(await outcome).toMatchObject({ code: 'TERMINAL_TOO_NARROW', message: expect.stringMatching(/Resize.*open --task <task-uuid>/) });
   expect(s.text()).toBe(''); expect(s.input.isRaw).toBe(false);
@@ -80,10 +77,8 @@ it.each([
   expect(s.input.isRaw).toBe(true);
   Object.assign(s.output, { columns: 30 });
   try {
-    // Errors from data callbacks must reject the picker, never escape EventEmitter.
     expect(() => s.input.emit('data', Buffer.from(key))).not.toThrow();
   } finally {
-    // Keep RED safe if the old picker redraws and waits for another key.
     if (s.input.isRaw) s.input.emit('data', Buffer.from('\x03'));
   }
   expect(await outcome).toMatchObject({ code: 'TERMINAL_TOO_NARROW', message: expect.stringMatching(/Resize.*open --task <task-uuid>/) });

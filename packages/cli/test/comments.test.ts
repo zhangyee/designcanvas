@@ -8,8 +8,8 @@ import { startServer, stopServer } from '../../server/src/index.js';
 import { readOpenSessions, writeOpenSession } from '../src/hosts/open-sessions.js';
 import { assetOperation } from '../../../test/fixtures/assets.js';
 
-async function setup() {
-  const f = await fixture();
+async function setup(options: { fakeOrca?: boolean } = {}) {
+  const f = await fixture(false, options);
   const project = await initializeProject(f.project, { runtimeRoot: f.runtime });
   const { taskId } = await createTask(project, { name: 'Comments' });
   const board = importArtboardHtml(artboard());
@@ -24,7 +24,7 @@ it('requires an explicit task, accepts --task or JSON identity and rejects disag
     [['comments', 'list', '--task', s.taskId], undefined],
     [['comments', 'list'], { schemaVersion: 1, taskId: s.taskId }],
     [['comments', 'list', '--task', s.taskId], { schemaVersion: 1, taskId: s.taskId }],
-  ] as const) expect((await s.cli([...args], input)).envelope.data).toEqual({ revision: 0, comments: [], staleIds: [] });
+  ] as const) expect((await s.cli([...args], input)).envelope.data).toEqual({ revision: 0, comments: [], staleIds: [], taskRevision: 1, anchorStates: {}, openCount: 0, openIds: [] });
   expect((await s.cli(['comments', 'list', '--task', randomUUID()], { schemaVersion: 1, taskId: s.taskId })).envelope.error.code).toBe('INVALID_INPUT');
   expect((await s.cli(['comments', 'list', '--task', 'invalid'])).envelope.error.code).toBe('INVALID_ARGUMENTS');
 });
@@ -88,7 +88,7 @@ it('serializes competing CLI writers and keeps malformed sidecars and input erro
   }
 });
 it('redacts real online CLI mutation responses and reports body-free status and diagnostic errors', async () => {
-  const s = await setup(); const base = { schemaVersion: 1, taskId: s.taskId };
+  const s = await setup({ fakeOrca: true }); const base = { schemaVersion: 1, taskId: s.taskId };
   const runtime = await startServer(s.coreProject);
   try {
     await writeOpenSession(s.coreProject, { taskId: s.taskId, browserPageId: 'test', port: runtime.port, openedAt: new Date().toISOString() });
@@ -141,4 +141,31 @@ it('keeps healthy sessions in status after task deletion without removing tracke
     const corrupt = await s.cli(['status']); expect(corrupt.envelope.error.code).toBe('COMMENTS_CORRUPT');
     expect(corrupt.stdout + corrupt.stderr).not.toContain(secret);
   } finally { await stopServer(s.coreProject); }
+});
+
+it('keeps task-wide counts across a selected pair, an unrelated design edit and a new request', async () => {
+  const s = await setup();
+  const { taskId, coreProject, board } = s;
+  const base = { schemaVersion: 1 as const, taskId };
+  const ids: string[] = [];
+  for (const [i, node] of board.nodes.entries()) {
+    const { comment } = await createComment(coreProject, taskId, { baseRevision: i, anchor: { ...s.anchor, nodeId: node.id }, body: 'Review ' + i });
+    ids.push(comment.id);
+  }
+  expect(ids).toHaveLength(4);
+  const list = async () => (await s.cli(['comments', 'list'], base)).envelope.data;
+  expect(await list()).toMatchObject({ openCount: 4, openIds: ids, staleIds: [] });
+  const resolve = async (baseRevision: number, commentIds: string[]) => (await s.cli(['comments', 'resolve'], { ...base, baseRevision, commentIds })).envelope.data;
+  expect(await resolve(4, ids.slice(0, 2))).toMatchObject({ revision: 5, openCount: 2, openIds: ids.slice(2) });
+  expect(await resolve(5, ids.slice(0, 2))).toMatchObject({ revision: 5, openCount: 2, openIds: ids.slice(2) });
+  const replacement = structuredClone(board);
+  replacement.nodes[1]!.hidden = true;
+  await applyTransaction(coreProject, { ...base, baseTaskRevision: 1, operations: [{ type: 'artboard.replace', artboard: replacement }] });
+  await applyTransaction(coreProject, { ...base, baseTaskRevision: 2, operations: [{ type: 'task.rename', name: 'Another version' }] });
+  const live = await list();
+  expect(live.comments).toHaveLength(4);
+  expect(live.openIds).toEqual(ids.slice(2));
+  expect(ids.map(id => live.anchorStates[id])).toEqual(['changed', 'changed', 'current', 'current']);
+  expect(await resolve(live.revision, live.openIds)).toMatchObject({ revision: 6, openCount: 0, openIds: [] });
+  expect(await list()).toMatchObject({ revision: 6, openCount: 0, openIds: [] });
 });

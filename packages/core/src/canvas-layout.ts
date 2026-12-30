@@ -13,7 +13,6 @@ const GROUP_GAP = 144;
 const MAX_ROW_WIDTH = 4600;
 const MAX_ROW_BOARDS = 4;
 
-// 28px title line (34), 6px title margin, 19px subtitle, 36px header padding.
 export const SECTION_HEADER = 95;
 
 export function canvasArtboardPlacement(document: ArtboardDocumentV1 | undefined): CanvasPlacement {

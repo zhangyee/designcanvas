@@ -14,7 +14,7 @@ export function readViewportPreference(raw: string | null): Preference | undefin
   } catch { return; }
 }
 /** UI-only preferences and source input kinetics; canonical writes never enter here. */
-export function useViewport(host: RefObject<HTMLDivElement | null>, world: RefObject<HTMLDivElement | null>, key: string | undefined, onBackground: () => void, hand = false) {
+export function useViewport(host: RefObject<HTMLDivElement | null>, world: RefObject<HTMLDivElement | null>, key: string | undefined, onBackground: () => void, hand = false, commenting = false) {
   const current = useRef<CanvasTransform>({ ...initial }); const restored = useRef(false);
   const [revision, render] = useState(0); const themeRef = useRef<CanvasTheme>('dark');
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -60,12 +60,13 @@ export function useViewport(host: RefObject<HTMLDivElement | null>, world: RefOb
   useLayoutEffect(() => {
     const element = host.current; if (!element) return;
     let gestureOwner: EventTarget | null = null; let startScale = 1;
-    const wheel = (event: WheelEvent) => {
+    const wheel = (event: WheelEvent, frame?: HTMLIFrameElement) => {
       event.preventDefault(); if (gestureOwner) return;
-      const notched = event.deltaMode !== 0 || (event.deltaX === 0 && Number.isInteger(event.deltaY) && Math.abs(event.deltaY) >= 40);
+      // A fast trackpad swipe can emit any integer pixel delta, including 120.
+      const notched = event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL;
       if (notched || event.ctrlKey || event.metaKey) {
         const factor = Math.exp(notched ? -Math.sign(event.deltaY) * .18 : -event.deltaY * .01);
-        zoom(event.clientX, event.clientY, current.current.zoom * factor, event.target instanceof HTMLIFrameElement ? event.target : undefined);
+        zoom(event.clientX, event.clientY, current.current.zoom * factor, frame ?? (event.target instanceof HTMLIFrameElement ? event.target : undefined));
       } else setView(value => ({ ...value, x: value.x - event.deltaX, y: value.y - event.deltaY }));
     };
     const start = (event: Event) => { event.preventDefault(); gestureOwner = event.currentTarget; startScale = current.current.zoom; };
@@ -73,28 +74,36 @@ export function useViewport(host: RefObject<HTMLDivElement | null>, world: RefOb
     const parentChange = (event: Event) => change(event);
     const end = (event: Event) => { event.preventDefault(); if (gestureOwner === event.currentTarget) gestureOwner = null; };
     element.addEventListener('wheel', wheel, { passive: false }); element.addEventListener('gesturestart', start, { passive: false }); element.addEventListener('gesturechange', parentChange, { passive: false }); element.addEventListener('gestureend', end, { passive: false });
-    // GrapesJS already forwards wheel/pointer events. Safari gesture* is the
-    // exception: listen from the parent on its owned active editor document.
-    // Passive projections stay script-free and receive no installed listeners.
+    // GrapesJS forwards wheel events itself. Preview documents only receive
+    // pointer input in comment mode, and their wheel events never bubble out.
+    const selector = commenting ? 'iframe.gjs-frame, .virtual-artboard iframe' : 'iframe.gjs-frame';
     const frames = new Map<HTMLIFrameElement, { load: () => void; detach: () => void }>();
     const observeFrames = () => {
       for (const [frame, entry] of frames) if (!element.contains(frame)) { frame.removeEventListener('load', entry.load); entry.detach(); frames.delete(frame); }
-      for (const frame of element.querySelectorAll<HTMLIFrameElement>('iframe.gjs-frame')) {
+      for (const frame of element.querySelectorAll<HTMLIFrameElement>(selector)) {
         if (frames.has(frame)) continue;
         let document: Document | null = null; let detach = () => {};
         const load = () => {
           let next: Document | null; try { next = frame.contentDocument; } catch { return; }
           if (!next || next === document) return; detach(); document = next;
+          const frameWheel = (event: WheelEvent) => wheel(event, frame);
+          if (frame.closest('.virtual-artboard')) next.addEventListener('wheel', frameWheel, { passive: false });
           const frameChange = (event: Event) => change(event, frame);
           next.addEventListener('gesturestart', start, { passive: false }); next.addEventListener('gesturechange', frameChange, { passive: false }); next.addEventListener('gestureend', end, { passive: false });
-          detach = () => { if (gestureOwner === next) gestureOwner = null; next.removeEventListener('gesturestart', start); next.removeEventListener('gesturechange', frameChange); next.removeEventListener('gestureend', end); };
+          detach = () => {
+            if (gestureOwner === next) gestureOwner = null;
+            next.removeEventListener('wheel', frameWheel);
+            next.removeEventListener('gesturestart', start);
+            next.removeEventListener('gesturechange', frameChange);
+            next.removeEventListener('gestureend', end);
+          };
         };
         frames.set(frame, { load, detach: () => detach() }); frame.addEventListener('load', load); load();
       }
     };
     const observer = new MutationObserver(observeFrames); observer.observe(element, { childList: true, subtree: true }); observeFrames();
     return () => { observer.disconnect(); for (const [frame, entry] of frames) { frame.removeEventListener('load', entry.load); entry.detach(); } element.removeEventListener('wheel', wheel); element.removeEventListener('gesturestart', start); element.removeEventListener('gesturechange', parentChange); element.removeEventListener('gestureend', end); };
-  }, [host, zoom, setView]);
+  }, [host, zoom, setView, commenting]);
   const pointers = useRef(new Map<number, { x: number; y: number }>()); const drag = useRef<{ x: number; y: number } | undefined>(undefined);
   const backgroundClick = useRef<{ id: number; x: number; y: number } | undefined>(undefined);
   const pinch = useRef<{ distance: number; center: { x: number; y: number }; view: CanvasTransform } | undefined>(undefined);

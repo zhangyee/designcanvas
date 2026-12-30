@@ -6,6 +6,7 @@ import type { ProjectContext } from '@designcanvas/core';
 import { successEnvelope, toEnvelope } from '../../cli/src/envelope.js';
 import { Auth, equalSecret } from './auth.js';
 import type { Session } from './auth.js';
+import { Drawings } from './drawing.js';
 import { Events } from './events.js';
 import { executeCommand } from './routes/tasks.js';
 import { issueOpen } from './routes/open.js';
@@ -22,6 +23,8 @@ import { chooseExportDirectory } from '../../cli/src/export/directory-chooser.js
 export interface AppOptions { chooseExportDirectory?: typeof chooseExportDirectory; token: string; origin: () => string; stop: () => void; activity: () => void; busy: (delta: number) => void; log: (event: { command: string; durationMs: number; code: string; revision?: number }) => Promise<void>; healthIdentity?: () => Record<string, unknown>; browserTokenMs?: number; sessionMs?: number }
 export function createApp(project: ProjectContext, options: AppOptions) {
   const auth = new Auth(options.browserTokenMs, options.sessionMs, `dc-session-${project.projectHash}`); const events = new Events(project);
+  const drawings = new Drawings();
+  events.subscribe(event => drawings.invalidate(event.taskId, event.revision));
   const connections = new BrowserConnections(options.browserTokenMs);
   const context = { viewState: createViewState() };
   events.subscribe(event => { void options.log({ command: 'commit', durationMs: 0, code: 'OK', revision: event.revision }); });
@@ -55,7 +58,8 @@ export function createApp(project: ProjectContext, options: AppOptions) {
   });
   app.onError((error, c) => c.json(toEnvelope(error), error instanceof DesignCanvasError && error.code === 'FORBIDDEN' ? 403 : 400));
   app.get('/health', c => c.json({ projectHash: project.projectHash, ...options.healthIdentity?.() }));
-  app.post('/internal/open', async c => c.json(await issueOpen(project, auth, await c.req.json(), options.origin())));
+  app.post('/internal/draw', async c => c.json(successEnvelope(await drawings.process(project, await c.req.json()))));
+  app.post('/internal/open', async c => c.json(await issueOpen(project, auth, connections, await c.req.json(), options.origin())));
   app.post('/internal/connect', async c => {
     const parsed = ClaimInput.safeParse(await c.req.json());
     if (!parsed.success) throw new DesignCanvasError('INVALID_INPUT', 'Invalid Studio browser connection request');
@@ -145,13 +149,18 @@ export function createApp(project: ProjectContext, options: AppOptions) {
     return c.html(await ensureArtboardProjection(project, c.req.param('taskId'), c.req.param('artboardId')));
   });
   app.get('/assets/:sha', async c => {
-    const asset = await authorizedAsset(project, c.get('session').taskId, c.req.param('sha'));
+    const asset = await authorizedAsset(project, c.get('session').taskId, c.req.param('sha'), drawings);
     c.header('Content-Type', asset.mediaType); c.header('Content-Length', String(asset.byteLength)); c.header('Content-Security-Policy', "default-src 'none'; sandbox"); c.header('Cross-Origin-Resource-Policy', 'same-origin');
     return c.body(Readable.toWeb(Readable.from(asset.chunks)) as ReadableStream<Uint8Array>);
   });
+  app.post('/drawing/cancel', async c => c.json({ cancelled: drawings.cancel(c.get('session').taskId, await c.req.json()) }));
+  app.post('/drawing/seen', async c => {
+    drawings.acknowledge(c.get('session').taskId, await c.req.json());
+    return c.json({ ok: true });
+  });
   app.get('/events', c => {
     if (c.req.query('taskId') !== c.get('session').taskId) return c.json({ error: 'Forbidden' }, 403);
-    return eventStream(c, project, c.get('session'), events, options.activity);
+    return eventStream(c, project, c.get('session'), events, options.activity, drawings);
   });
-  return { app, dispose: () => { context.viewState.dispose(); events.dispose(); } };
+  return { app, dispose: () => { context.viewState.dispose(); drawings.dispose(); events.dispose(); } };
 }

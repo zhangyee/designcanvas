@@ -22,11 +22,6 @@ export function attachGestures(editor: Editor, document: ArtboardDocumentV1, sto
     // replacing its canonical document or editor. Retire old document listeners
     // and tool ownership, then bind only to the newly rendered body.
     cleanup(); mountedBody = body;
-    editor.getWrapper()?.onAll(component => component.set({ draggable: false, droppable: false, selectable: false, hoverable: false, editable: false, resizable: false }));
-    for (const node of document.nodes) {
-      const element = body.querySelector<HTMLElement>(`[data-dc-id="${node.id}"]`);
-      if (element && node.hidden) element.style.display = 'none';
-    }
     // Capture only nodes these synchronous tool constructors append, not similarly
     // named canonical design elements. Selecto has no public element getter.
     const existingChildren = new Set(body.children);

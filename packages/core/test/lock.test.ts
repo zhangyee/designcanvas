@@ -1,3 +1,5 @@
+import { once } from 'node:events';
+import { child } from './transaction-process.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -93,4 +95,67 @@ it('rejects malformed probe output before publishing an owner claim', async () =
   const probe: core.ProcessIdentityProbe = async pids => new Map(pids.map(pid => [pid, { bootId: randomUUID(), startedAt: '100:1', unexpected: true }]));
   await expect(core.withTaskLock(project, taskId, async () => 'must not run', 30, probe)).rejects.toMatchObject({ code: 'LOCK_IDENTITY_UNAVAILABLE' });
   expect(await readdir(await core.taskLockDirectory(project, taskId))).toEqual([]);
+});
+
+it.each(['restricted owner', 'restricted observer', 'both restricted'] as const)('keeps live claims and recovers PID reuse with %s', async mode => {
+  const { project, taskId } = await setup();
+  const directory = await core.taskLockDirectory(project, taskId);
+  const name = `${process.ppid}-${randomUUID()}.json`;
+  const bootId = randomUUID();
+  const claim = { schemaVersion: mode === 'restricted observer' ? 1 : 2, bootId: mode === 'restricted observer' ? bootId : null, pid: process.ppid, startedAt: '100:1', ticket: 1 };
+  await writeFile(join(directory, name), JSON.stringify(claim), { mode: 0o600 });
+  let startedAt = claim.startedAt;
+  const probe: core.ProcessIdentityProbe = async pids => new Map(pids.map(pid => [pid, { bootId: mode === 'restricted owner' ? bootId : null, startedAt }]));
+  await expect(core.withTaskLock(project, taskId, async () => 'must not run', 10, probe)).rejects.toMatchObject({ code: 'LOCK_BUSY' });
+  expect(await readdir(directory)).toEqual([name]);
+  startedAt = '100:2';
+  await core.withTaskLock(project, taskId, async () => {
+    const names = await readdir(directory);
+    expect(names).toHaveLength(1);
+    expect(JSON.parse(await readFile(join(directory, names[0]!), 'utf8'))).toMatchObject({
+      schemaVersion: mode === 'restricted owner' ? 1 : 2, pid: process.pid, startedAt,
+    });
+  }, 30, probe);
+  expect(await readdir(directory)).toEqual([]);
+});
+
+it('does not delete a restricted live claim when the peer probe returns no identity', async () => {
+  const { project, taskId } = await setup();
+  const directory = await core.taskLockDirectory(project, taskId);
+  const name = `${process.ppid}-${randomUUID()}.json`;
+  await writeFile(join(directory, name), JSON.stringify({ schemaVersion: 2, bootId: null, pid: process.ppid, startedAt: '100:1', ticket: 1 }));
+  const probe: core.ProcessIdentityProbe = async pids => new Map(pids.map(pid => [pid, pid === process.pid ? { bootId: randomUUID(), startedAt: '101:1' } : null]));
+  await expect(core.withTaskLock(project, taskId, async () => 'must not run', 10, probe)).rejects.toMatchObject({ code: 'LOCK_IDENTITY_UNAVAILABLE' });
+  expect(await readdir(directory)).toEqual([name]);
+});
+
+it.runIf(process.platform === 'darwin')('waits for a suspended sandbox owner and recovers its lock and staged asset only after death', async () => {
+  const { project, taskId } = await setup();
+  const directory = await core.taskLockDirectory(project, taskId);
+  const owner = child(project, `
+    const sink = (await core.assetSinkFactory(project))();
+    await core.withTaskLock(project, '${taskId}', async () => {
+      process.send('held');
+      await new Promise(resolve => process.once('message', resolve));
+    });
+  `, true);
+  const staging = async () => (await readdir(project.dataRoot)).filter(name => name.startsWith('.asset-import-'));
+  try {
+    await Promise.race([once(owner.process, 'message'), owner.exited.then(result => { throw new Error(result.stderr); })]);
+    owner.process.kill('SIGSTOP');
+    const names = await readdir(directory);
+    expect(names).toHaveLength(1);
+    expect(JSON.parse(await readFile(join(directory, names[0]!), 'utf8'))).toMatchObject({ schemaVersion: 2, bootId: null, pid: owner.process.pid });
+    await expect(core.withTaskLock(project, taskId, async () => 'must not run', 30)).rejects.toMatchObject({ code: 'LOCK_BUSY' });
+    expect(await readdir(directory)).toEqual(names);
+    await core.cleanupAssetInputs(project);
+    expect(await staging()).toHaveLength(1);
+  } finally {
+    owner.process.kill('SIGKILL');
+    await owner.exited;
+  }
+  await expect(core.withTaskLock(project, taskId, async () => 'acquired', 100)).resolves.toBe('acquired');
+  expect(await readdir(directory)).toEqual([]);
+  await core.cleanupAssetInputs(project);
+  expect(await staging()).toEqual([]);
 });

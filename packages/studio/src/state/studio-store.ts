@@ -1,9 +1,12 @@
-import type { ArtboardDocumentV1, TaskReadView, BriefV1, CanvasItemV1 } from '@designcanvas/core';
+import type { DrawingMode, DrawingPart, DrawingRegion, ArtboardDocumentV1, TaskReadView, BriefV1, CanvasItemV1 } from '@designcanvas/core';
 import type { StudioClient } from '../api/client.js';
 import type { Operation } from '../editor/commands.js';
 import { TransactionQueue } from '../sync/transaction-queue.js';
 import type { RevisionEvent, SaveStatus } from '../sync/transaction-queue.js';
+export interface Drawing { mode?: DrawingMode; regions?: DrawingRegion[]; expectedCount?: number; saving?: boolean; committedRevision?: number; drawingId: string; artboardId: string; artboardRevision: number; baseTaskRevision: number; parts: DrawingPart[] }
 export interface StudioState {
+  drawing?: Drawing | undefined;
+  completedDrawings?: Record<string, number>;
   manifest?: TaskReadView; active?: ArtboardDocumentV1 | undefined; selected: string[]; selectedCanvasItemIds: string[]; status: SaveStatus;
   /** Canonical refresh outcome; transport status and diagnostic text are independent. */
   refreshFailed?: boolean;
@@ -142,6 +145,23 @@ export class StudioStore {
     if (this.state.pending || !operations.length) return false;
     if (!this.state.briefConfirmed && operations.some(op => op.type === 'artboard.create')) { this.fail(new Error('BRIEF_CONFIRMATION_REQUIRED')); return false; }
     try { this.begin(); return await this.end(operations, remember); } catch (error) { this.fail(error); return false; }
+  }
+  draw(delta: Drawing & { offset: number } | null) {
+    if (!delta) { if (this.state.drawing) this.update({ drawing: undefined }); return; }
+    const prior = this.state.drawing;
+    if (delta.offset && (prior?.drawingId !== delta.drawingId || prior.parts.length !== delta.offset)) return;
+    const parts = delta.offset && prior ? [...prior.parts, ...delta.parts] : delta.parts;
+    this.update({ drawing: { ...(delta.offset && prior?.regions ? { regions: prior.regions } : {}), ...delta, parts } });
+  }
+  committedDrawing({ drawingId, artboardId, revision }: { drawingId: string; artboardId: string; revision: number }) {
+    const drawing = this.state.drawing;
+    this.update({
+      completedDrawings: { ...this.state.completedDrawings, [artboardId]: revision },
+      ...(drawing?.drawingId === drawingId ? { drawing: { ...drawing, saving: true, committedRevision: revision } } : {}),
+    });
+  }
+  releaseDrawing(drawingId: string) {
+    if (this.state.drawing?.drawingId === drawingId) this.update({ drawing: undefined });
   }
   receive(event: RevisionEvent) { this.queue?.receive(event); }
   connection(status: 'offline' | 'saved') { if (!this.state.pending && this.state.status !== 'conflict') this.update({ status }); }

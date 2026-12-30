@@ -3,7 +3,6 @@ import type { TaskReadView } from '@designcanvas/core';
 import type { OpenResult } from './commands/server.js';
 import { toEnvelope } from './envelope.js';
 
-/** Stored names are data, never terminal instructions or extra rows. */
 export function terminalText(value: string): string {
   return stripVTControlCharacters(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/gu, ' ').trim();
 }
@@ -49,7 +48,7 @@ export function taskTable(tasks: TaskReadView[], terminalColumns = 100): string 
 export function humanOpen(opened: OpenResult): string {
   const task = `«${terminalText(opened.taskName)}»`;
   if ('browser' in opened && !opened.opened) return `Studio is ready for the browser to connect to ${task}.\n`;
-  const host = 'browser' in opened ? { codex: 'Codex', claude: 'Claude' }[opened.browser] : 'Orca';
+  const host = 'browser' in opened ? { codex: 'Codex', claude: 'Claude', system: 'the default browser' }[opened.browser] : 'Orca';
   const version = opened.designVersion ? ` · ${terminalText(opened.designVersion.label)}` : '';
   return `Opened ${task}${version} in ${host}.\n`;
 }

@@ -24,8 +24,8 @@ test('passive Focus uses the clicked board without writes or replacing the sole 
   await design.open({ properties: false, view: 'initial' });
   await page.locator('.gjs-frame').evaluate(frame => frame.setAttribute('data-identity', 'retained'));
   const focus = page.getByRole('button', { name: 'Focus Second', exact: true }); await focus.focus(); await page.keyboard.press('Enter');
-  const dialog = page.getByRole('dialog', { name: 'Artboard focus preview' });
-  await expect(dialog.locator('iframe')).toHaveAttribute('title', 'Focus preview: Second'); await expect(page.locator('.gjs-editor')).toHaveCount(1); await expect(page.locator('.gjs-frame[data-identity=retained]')).toHaveCount(1);
+  const dialog = page.getByRole('dialog', { name: 'Prototype preview' });
+  await expect(dialog.locator('iframe')).toHaveAttribute('title', 'Prototype: Second'); await expect(page.locator('.gjs-editor')).toHaveCount(1); await expect(page.locator('.gjs-frame[data-identity=retained]')).toHaveCount(1);
   await page.keyboard.press('Escape'); await expect(focus).toBeFocused(); expect(await revision(design)).toBe(1);
 });
 

@@ -12,7 +12,6 @@ function rawImage(doc: PDFDocument, reference: Parameters<PDFDocument['context']
   return stream;
 }
 
-// Browser raster evidence, independent of the fake Orca native-flow fixtures.
 for (const theme of ['dark', 'light'] as const) test(`real browser renders bounded Unicode caption atlas into ${theme} canvas PDF`, async ({ browser }) => {
   const context = await browser.newContext({ deviceScaleFactor: 2 });
   const page = await context.newPage();
@@ -45,7 +44,6 @@ for (const theme of ['dark', 'light'] as const) test(`real browser renders bound
     await writeFile(join(directory, `synthetic-${theme}.pdf`), bytes);
     const pdf = await PDFDocument.load(bytes); expect(pdf.getPageCount()).toBe(1); expect(pdf.getPage(0).getSize()).toEqual(plan.pageSize);
     const resources = pdf.getPage(0).node.Resources()!.lookup(PDFName.of('XObject'));
-    // A shared atlas and its soft mask, plus two unchanged artboard rasters.
     expect(pdf.context.enumerateIndirectObjects().filter(([, value]) => 'dict' in value && (value as any).dict.get(PDFName.of('Subtype'))?.toString() === '/Image')).toHaveLength(4);
     expect(resources).toBeDefined();
     await page.setContent(createCaptionAtlas(sections.map(section => ({ ...section, title: '长标题'.repeat(100), subtitle: '副标题'.repeat(100) })), task, ['a', 'b'], { theme, zoom: .5 }).html);
@@ -54,8 +52,6 @@ for (const theme of ['dark', 'light'] as const) test(`real browser renders bound
   } finally { await context.close(); }
 });
 
-// The PDF must recover glyph coverage, not key out only exact matte pixels:
-// antialiased edges must blend with artwork in every supported canvas theme.
 for (const theme of ['dark', 'light', 'warm'] as const) test(`overlapping ${theme} captions composite as transparent glyphs over later board artwork`, async ({ browser }) => {
   const context = await browser.newContext({ deviceScaleFactor: 2 });
   const page = await context.newPage();
@@ -76,7 +72,6 @@ for (const theme of ['dark', 'light', 'warm'] as const) test(`overlapping ${them
     await page.setContent(atlas.html); await page.evaluate(() => document.fonts.ready);
     const regions = captionRegions(atlas, JSON.parse(await page.evaluate(captionMetricsExpression) as string));
     const png = await page.screenshot();
-    // Independent browser reference: the same CSS text painted directly on blue artwork.
     await page.addStyleTag({ content: 'html,body{background:rgb(35,105,180)}' });
     const reference = await raster(await page.screenshot());
     const boards = sections.flatMap(section => section.boards), sources = [];
@@ -134,7 +129,6 @@ test('PDF board captions stay above every body while section headings stay below
     const entries = contents instanceof PDFArray ? contents.asArray() : [contents];
     const operators = entries.map(ref => Buffer.from(decodePDFRawStream(rawImage(pdf, ref)).decode()).toString()).join('\n');
     const drawWidths = [...operators.matchAll(/\/(Image-[^ ]+) Do/g)].map(match => rawImage(pdf, objects.get(PDFName.of(match[1]!))).dict.get(PDFName.of('Width'))!.toString());
-    // One section, both bodies, then both transparent board headers (z-index:2).
     expect(drawWidths).toEqual(['1200', '780', '780', '1200', '1200']);
   } finally { await context.close(); }
 });

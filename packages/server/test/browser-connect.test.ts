@@ -77,3 +77,30 @@ it('bounds a browser attachment even when a loopback response stalls after its h
     await new Promise<void>(resolve => { stalled.close(() => resolve()); stalled.closeAllConnections(); });
   }
 }, 25_000);
+
+it('confirms only the exact one-time system launch after Studio loads the intended task', async () => {
+  const s = await service();
+  const issue = async () => (await s.cli('/internal/open', { taskId: s.taskId, browser: 'system' })).json() as Promise<{ url: string; connectionId: string }>;
+  const launch = await issue();
+  const other = await issue();
+  const status = async (connectionId: string) => (await s.cli('/internal/connect', { taskId: s.taskId, connectionId })).json();
+  const unrelated = await s.browser();
+  expect(unrelated.cookie).toBeTruthy();
+  expect(await status(launch.connectionId)).toEqual({ opened: false });
+  const forged = await fetch(s.origin + '/connect/redeem', {
+    method: 'POST', headers: { origin: s.origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ connectionId: launch.connectionId }),
+  });
+  expect(forged.status).toBe(403);
+  const redirect = await fetch(launch.url, { redirect: 'manual' });
+  expect(redirect.status).toBe(303);
+  expect(redirect.headers.get('location')).toBe('/studio?taskId=' + s.taskId);
+  expect((await fetch(launch.url, { redirect: 'manual' })).status).toBe(401);
+  const cookie = redirect.headers.get('set-cookie')!.split(';')[0]!;
+  const session = (taskId: string) => fetch(s.origin + '/session?taskId=' + taskId, { headers: { cookie } });
+  expect((await session(randomUUID())).status).toBe(403);
+  expect(await status(launch.connectionId)).toEqual({ opened: false });
+  expect(await (await session(s.taskId)).json()).toMatchObject({ taskId: s.taskId });
+  expect(await status(launch.connectionId)).toEqual({ opened: true });
+  expect(await status(other.connectionId)).toEqual({ opened: false });
+});

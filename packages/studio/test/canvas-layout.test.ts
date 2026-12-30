@@ -24,7 +24,6 @@ it.each([1, 0.5, 2])('shares canonical mixed, manual, missing-document and inter
       { id: c.id, variantId: 'second', x: 0, y: 600 + 175 / zoom, width: 75, height: 90 },
     ] },
   ];
-  // A missing shared helper must fail before moving the existing Studio algorithm.
   const shared = (core as typeof core & { canonicalCanvasSections?: typeof sectionLayouts }).canonicalCanvasSections;
   expect(shared).toBeTypeOf('function'); expect(shared!(manifest, documents, zoom)).toEqual(expected);
   expect(sectionLayouts(manifest, documents, zoom)).toEqual(expected);

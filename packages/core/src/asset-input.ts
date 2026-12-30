@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { DesignCanvasError } from './errors.js';
 import { assertSafePath, isFsError, readPrivateFile } from './paths.js';
 import type { ProjectContext } from './project.js';
-import { readProcessIdentities, validProcessIdentity } from './process-identity.js';
+import { processIdentityChanged, readProcessIdentities, validProcessIdentity } from './process-identity.js';
 import type { ProcessIdentity } from './process-identity.js';
 import { withTaskLock } from './lock.js';
 import { ASSET_QUOTA_BYTES, MAX_BASE64_CHUNK_BYTES } from './input-limits.js';
@@ -55,7 +55,7 @@ export async function cleanupAssetInputs(project: ProjectContext): Promise<void>
       try { process.kill(owner.pid, 0); } catch (error) { if (isFsError(error, 'ESRCH')) live = false; else continue; }
       if (live) {
         const identity = (await readProcessIdentities([owner.pid])).get(owner.pid);
-        if (!identity || (identity.bootId === owner.identity.bootId && identity.startedAt === owner.identity.startedAt)) continue;
+        if (!identity || !processIdentityChanged(identity, owner.identity)) continue;
       }
       for (const entry of entries) { const file = await lstat(assertSafePath(project, join(directory, entry))); if (!file.isFile() || file.uid !== process.getuid?.() || file.isSymbolicLink() || (file.mode & 0o777) !== 0o600) throw new DesignCanvasError('UNSAFE_IMPORT_STAGING', 'Import staging file is not private'); }
       await rm(directory, { recursive: true });

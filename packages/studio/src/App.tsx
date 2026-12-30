@@ -1,5 +1,5 @@
 import type { CanvasPresentation } from './panels/ExportPanel.js';
-import { artboardCreationReason, inputOwnsKey } from './canvas/canvas-tools.js';
+import { artboardCreationReason, inputOwnsKey, shortcutTools } from './canvas/canvas-tools.js';
 import type { CanvasTool } from './canvas/canvas-tools.js';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { LayerClipboard } from './editor/commands.js';
@@ -7,7 +7,6 @@ import { createStudioClient } from './api/client.js';
 import type { StudioClient } from './api/client.js';
 import { StudioStore } from './state/studio-store.js';
 import { subscribeEvents } from './sync/events.js';
-import { FocusOverlay } from './canvas/FocusOverlay.js';
 import { InfiniteCanvas } from './canvas/InfiniteCanvas.js';
 import { BriefReview } from './shell/BriefReview.js';
 import { StudioChrome } from './shell/StudioChrome.js';
@@ -16,12 +15,10 @@ import type { DockTab } from './shell/StudioDock.js';
 import { Preview } from './prototype/Preview.js';
 import { registerAnnotationSurface } from './annotations/surface.js';
 import type { AnnotationAdapter } from './annotations/surface.js';
-import type { Region } from './annotations/hit-test.js';
 import type { CommentAnchorV1 } from '@designcanvas/core';
 import { createLocalCommentHost } from './comments/local-host.js';
 import { CommentMode, CommentTargets } from './comments/CommentMode.js';
 const defaultClient = createStudioClient();
-const shortcutTools: Readonly<Record<string, CanvasTool>> = { t: 'text', a: 'artboard', n: 'note', v: 'select' };
 export function App({ client = defaultClient, annotationAdapter }: { client?: StudioClient; annotationAdapter?: AnnotationAdapter }) {
   const store = useMemo(() => new StudioStore(client), [client]);
   const state = useSyncExternalStore(store.subscribe, store.snapshot);
@@ -30,9 +27,7 @@ export function App({ client = defaultClient, annotationAdapter }: { client?: St
   const [commentMode, setCommentMode] = useState(false);
   const [commentAnchor, setCommentAnchor] = useState<CommentAnchorV1>();
   const [commentBase, setCommentBase] = useState(0);
-  const [commentHover, setCommentHover] = useState<Region>();
   const [commentNotice, setCommentNotice] = useState('');
-  const onHover = useCallback((region: Region | undefined) => setCommentHover(previous => JSON.stringify(previous) === JSON.stringify(region) ? previous : region), []);
   const anchorOpen = useRef(false);
   const onAnchor = useCallback((anchor: CommentAnchorV1) => { if (anchorOpen.current) { setCommentNotice('Finish or cancel the current comment before choosing another anchor.'); return; } anchorOpen.current = true; setCommentBase(commentHost.snapshot().revision); setCommentAnchor(anchor); setCommentNotice(''); }, [commentHost]);
   const clearAnchor = () => { anchorOpen.current = false; setCommentAnchor(undefined); setCommentNotice(''); };
@@ -41,8 +36,7 @@ export function App({ client = defaultClient, annotationAdapter }: { client?: St
   const [reviewBrief, setReviewBrief] = useState(false);
   const [clipboard, setClipboard] = useState<LayerClipboard>();
   const [dockOpen, setDockOpen] = useState(false); const [tab, setTab] = useState<DockTab>('properties');
-  const [focusId, setFocusId] = useState<string>(); const [focusRoot, setFocusRoot] = useState<HTMLDivElement | null>(null); const focusInvoker = useRef<HTMLElement | null>(null);
-  const [preview, setPreview] = useState<{ id: string; mode: 'canvas' | 'fullscreen' }>();
+  const [preview, setPreview] = useState<string>();
   const shell = useRef<HTMLElement>(null); const invoker = useRef<HTMLElement | null>(null); const previewInvoker = useRef<HTMLElement | null>(null);
   const selectionIdentity = JSON.stringify([state.active?.id, state.selected, state.selectedCanvasItemIds]);
   const selectionSeen = useRef(selectionIdentity); const revealSelection = useRef(false);
@@ -56,9 +50,18 @@ export function App({ client = defaultClient, annotationAdapter }: { client?: St
     dismissSelection.current = store.state.pending;
     if (!dismissSelection.current) store.select([]);
   };
-  const openFocus = (id: string) => { if (store.state.pending || store.state.textDraftDirty) return; focusInvoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setFocusId(id); };
-  const closeFocus = () => { setFocusId(undefined); requestAnimationFrame(() => { const target = focusInvoker.current?.isConnected ? focusInvoker.current : shell.current?.querySelector<HTMLElement>('button[aria-label="Task menu"]'); target?.focus(); }); };
-  const openPreview = (id: string, mode: 'canvas' | 'fullscreen') => { if (store.state.pending || store.state.textDraftDirty || store.state.manifest?.readOnly) return; previewInvoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setPreview({ id, mode }); };
+  const openPreview = (id: string) => {
+    if (store.state.pending || store.state.textDraftDirty || store.state.manifest?.readOnly) return;
+    previewInvoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setPreview(id);
+  };
+  const closePreview = useCallback(() => {
+    setPreview(undefined);
+    requestAnimationFrame(() => {
+      const target = previewInvoker.current?.isConnected ? previewInvoker.current : shell.current?.querySelector<HTMLElement>('button[aria-label="Task menu"]');
+      target?.focus({ preventScroll: true });
+    });
+  }, []);
   useEffect(() => {
     if (dismissSelection.current) {
       revealSelection.current = false;
@@ -73,11 +76,14 @@ export function App({ client = defaultClient, annotationAdapter }: { client?: St
     return () => cancelAnimationFrame(frame);
   }, [selectionIdentity, state.pending, store]);
   useEffect(() => {
-    if (!dockOpen || preview || focusId) return;
+    if (!dockOpen || preview) return;
     const key = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); closeProperties(); } };
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
-  }, [dockOpen, preview, focusId]);
-  useLayoutEffect(() => { const adapter = annotationAdapter; const root = focusId ? focusRoot : shell.current; if (root && adapter) return registerAnnotationSurface(root, store.snapshot, adapter); }, [store, annotationAdapter, !!focusId, focusRoot]);
+  }, [dockOpen, preview]);
+  useLayoutEffect(() => {
+    const root = preview ? shell.current?.querySelector<HTMLElement>('.prototype-preview') : shell.current;
+    if (root && annotationAdapter) return registerAnnotationSurface(root, store.snapshot, annotationAdapter);
+  }, [store, annotationAdapter, preview]);
   useEffect(() => { let closed = false; let unsubscribe = () => {}; void store.load().then(() => { if (!closed && store.state.manifest && !store.state.manifest.readOnly) unsubscribe = subscribeEvents(store); }); return () => { closed = true; unsubscribe(); }; }, [store]);
   const closeComments = () => { if (!anchorOpen.current) setCommentMode(false); else setCommentNotice('Finish or cancel the current comment before closing.'); };
   const toggleComments = () => {
@@ -94,11 +100,24 @@ export function App({ client = defaultClient, annotationAdapter }: { client?: St
   };
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (inputOwnsKey(event) || preview || focusId || reviewBrief || commentMode || store.state.pending || store.state.textDraftDirty) return;
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
-      const next = shortcutTools[event.key.toLowerCase()];
-      if (next) { event.preventDefault(); changeTool(next); }
-      if (event.code === 'Space' && !event.repeat && !(event.target instanceof Element && event.target.closest('button,a,summary,[role=button],[role=tab]'))) { event.preventDefault(); temporaryTool.current = tool; setTool('hand'); }
+      if (inputOwnsKey(event) || preview || reviewBrief || !store.state.manifest || store.state.manifest.readOnly || store.state.pending || store.state.textDraftDirty || event.altKey) return;
+      if (event.ctrlKey || event.metaKey) {
+        if (event.key.toLowerCase() === 'z') {
+          event.preventDefault();
+          if (event.shiftKey && store.state.canRedo) void store.redo();
+          else if (!event.shiftKey && store.state.canUndo) void store.undo();
+        }
+        return;
+      }
+      if (event.shiftKey || event.repeat || temporaryTool.current) return;
+      const next = shortcutTools.get(event.key.toLowerCase());
+      if (next) {
+        event.preventDefault();
+        if (next === 'comment') toggleComments();
+        else changeTool(next);
+        return;
+      }
+      if (!commentMode && event.code === 'Space' && !(event.target instanceof Element && event.target.closest('button,a,summary,[role=button],[role=tab]'))) { event.preventDefault(); temporaryTool.current = tool; setTool('hand'); }
     };
     const restoreTemporaryTool = () => {
       const previous = temporaryTool.current; temporaryTool.current = undefined;
@@ -107,17 +126,16 @@ export function App({ client = defaultClient, annotationAdapter }: { client?: St
     const release = (event: KeyboardEvent) => { if (event.code === 'Space') restoreTemporaryTool(); };
     window.addEventListener('keydown', key); window.addEventListener('keyup', release); window.addEventListener('blur', restoreTemporaryTool);
     return () => { window.removeEventListener('keydown', key); window.removeEventListener('keyup', release); window.removeEventListener('blur', restoreTemporaryTool); };
-  }, [tool, preview, focusId, reviewBrief, commentMode, store]);
-  const commentContext = useMemo(() => shell.current ? { shell: shell.current, state: store.snapshot, onAnchor, onHover } : undefined, [store, onAnchor, onHover, state.manifest?.taskId]);
-  return <CommentTargets.Provider value={commentMode && !preview && !focusId ? commentContext : undefined}><main ref={shell} inert={!!focusId} className={`studio-shell${dockOpen && !state.manifest?.readOnly ? ' studio-dock-open' : ''}`}>
+  }, [tool, preview, reviewBrief, commentMode, store]);
+  const commentContext = useMemo(() => shell.current ? { shell: shell.current, state: store.snapshot, onAnchor } : undefined, [store, onAnchor, state.manifest?.taskId]);
+  return <CommentTargets.Provider value={commentMode ? commentContext : undefined}><main ref={shell} className={`studio-shell${dockOpen && !state.manifest?.readOnly ? ' studio-dock-open' : ''}`}>
     <div className="studio-workspace" inert={!!preview}>
-      {state.manifest?.readOnly ? <section className="studio-canvas readonly-canvas" aria-label="Read-only design"><p role="alert">{state.manifest.upgradeNotice}</p>{state.manifest.variants.flatMap(variant => variant.artboards).map(board => <article key={board.id}><h2>{board.name}</h2><iframe title={`Read-only: ${board.name}`} src={client.projectionUrl(board.id)} sandbox="allow-same-origin" style={{ width: '100%', height: 600, border: 0 }} /></article>)}</section> : <InfiniteCanvas onPresentation={setCanvasPresentation} onBackgroundDismiss={dismissProperties} onToggleProperties={() => { if (dockOpen) { invoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; closeProperties(); } else openProperties(); }} onFocus={openFocus} tool={tool} onTool={setTool} onExport={async id => { if (store.state.active?.id !== id) await store.activate(id); if (store.state.active?.id !== id) return; setExportRequest(value => value + 1); }} store={store} state={state} dockOpen={dockOpen} onReviewBrief={() => setReviewBrief(true)} onSelectArtboard={() => { store.select([]); setDockOpen(true); setTab('properties'); }} onPreview={openPreview} />}
+      {state.manifest?.readOnly ? <section className="studio-canvas readonly-canvas" aria-label="Read-only design"><p role="alert">{state.manifest.upgradeNotice}</p>{state.manifest.variants.flatMap(variant => variant.artboards).map(board => <article key={board.id}><h2>{board.name}</h2><iframe title={`Read-only: ${board.name}`} src={client.projectionUrl(board.id)} sandbox="allow-same-origin" style={{ width: '100%', height: 600, border: 0 }} /></article>)}</section> : <InfiniteCanvas onPresentation={setCanvasPresentation} onBackgroundDismiss={dismissProperties} onToggleProperties={() => { if (dockOpen) { invoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; closeProperties(); } else openProperties(); }} tool={tool} onTool={setTool} onExport={async id => { if (store.state.active?.id !== id) await store.activate(id); if (store.state.active?.id !== id) return; setExportRequest(value => value + 1); }} store={store} state={state} dockOpen={dockOpen} onReviewBrief={() => setReviewBrief(true)} onSelectArtboard={() => { store.select([]); setDockOpen(true); setTab('properties'); }} onPreview={openPreview} />}
       <StudioChrome canvasPresentation={canvasPresentation} commentMode={commentMode} onComments={toggleComments} tool={tool} onTool={changeTool} exportRequest={exportRequest} store={store} state={state} dockOpen={dockOpen} onReviewBrief={() => setReviewBrief(true)} onProperties={() => { if (dockOpen) closeProperties(); else openProperties(); }} />
     </div>
     {dockOpen && !state.manifest?.readOnly && <StudioDock inert={!!preview} store={store} state={state} tab={tab} onTabChange={setTab} onClose={closeProperties} clipboard={clipboard} setClipboard={setClipboard} />}
-    {state.manifest?.taskId && !state.manifest.readOnly && commentContext && <CommentMode enabled={commentMode && !preview && !focusId} host={commentHost} taskId={state.manifest.taskId} context={commentContext} anchor={commentAnchor} baseRevision={commentBase} hover={commentHover} notice={commentNotice} onClearAnchor={clearAnchor} onClose={closeComments} />}
-    {reviewBrief && <BriefReview brief={state.brief} onClose={() => setReviewBrief(false)} />}
-    {focusId && <FocusOverlay store={store} state={state} focusedId={focusId} onFocus={setFocusId} onClose={closeFocus} onRoot={setFocusRoot} />}
-    {preview && <Preview store={store} state={state} start={preview.id} mode={preview.mode} close={() => { setPreview(undefined); requestAnimationFrame(() => { const target = previewInvoker.current?.isConnected ? previewInvoker.current : shell.current?.querySelector<HTMLElement>('.canvas-tools button[aria-label="Preview prototype"]') ?? shell.current?.querySelector<HTMLElement>('button[aria-label="Task menu"]'); target?.focus(); }); }} />}
+    {state.manifest?.taskId && !state.manifest.readOnly && commentContext && <CommentMode enabled={commentMode && !preview} host={commentHost} taskId={state.manifest.taskId} context={commentContext} anchor={commentAnchor} baseRevision={commentBase} notice={commentNotice} onClearAnchor={clearAnchor} onClose={closeComments} />}
+    {reviewBrief && <BriefReview brief={state.brief} version={state.manifest?.briefVersion} onClose={() => setReviewBrief(false)} />}
+    {preview && <Preview store={store} state={state} start={preview} close={closePreview} />}
   </main></CommentTargets.Provider>;
 }

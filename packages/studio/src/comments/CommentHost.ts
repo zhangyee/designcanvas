@@ -1,5 +1,5 @@
-import type { CommentAnchorV1, CommentV1 } from '@designcanvas/core';
-export interface CommentSnapshot { revision: number; comments: CommentV1[]; staleIds: string[] }
+import type { CommentAnchorState, CommentAnchorV1, CommentV1 } from '@designcanvas/core';
+export interface CommentSnapshot { revision: number; comments: CommentV1[]; staleIds: string[]; taskRevision: number; anchorStates: Record<string, CommentAnchorState> }
 export interface CommentHost {
   snapshot(): CommentSnapshot;
   onChange(listener: () => void): () => void;

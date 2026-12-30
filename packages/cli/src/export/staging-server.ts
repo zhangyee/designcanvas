@@ -34,8 +34,6 @@ function rewriteAssets(html: string, prefix: string): string {
   };
   visit(tree); return serialize(tree);
 }
-// Each response owns its iterator and position. Destroying it must never close
-// the staging server's validated FileHandle or advance another request's reads.
 async function* assetChunks(file: FileHandle, size: number): AsyncGenerator<Buffer> {
   let position = 0;
   while (position < size) {

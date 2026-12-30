@@ -8,11 +8,9 @@ export function interactiveTerminal(input: Pick<ReadStream, 'isTTY'>, output: Pi
   return input.isTTY === true && output.isTTY === true && !unattended.some(key => env[key] !== undefined && env[key] !== '');
 }
 
-/** The caller reads tasks before invoking this function; no service or host work happens here. */
 export async function pickTask(tasks: TaskReadView[], input: ReadStream = process.stdin, output: WriteStream = process.stdout): Promise<string | null> {
   if (tasks.length < 2) return tasks[0]?.taskId ?? null;
   const labels = taskLabels(tasks);
-  // Keep the listing-unique identifier and a useful part of the name visible.
   const widthError = () => (output.columns || 80) - 1 < labels[0]!.length + 4 + 8
     ? new DesignCanvasError('TERMINAL_TOO_NARROW', 'Resize the terminal or use designcanvas-cli open --task <task-uuid> with a full UUID from task list --json.')
     : undefined;

@@ -6,7 +6,7 @@ export const TaskInput = CommandInput.extend({ taskId: UuidSchema });
 export const EmbeddedBrowser = z.enum(['codex', 'claude']);
 export const BrowserPageId = z.string().regex(/^[a-zA-Z0-9_.:-]{1,160}$/);
 export const OpenInput = TaskInput.extend({
-  browser: z.union([z.literal('orca'), EmbeddedBrowser]).optional(),
+  browser: z.union([z.literal('orca'), z.literal('system'), EmbeddedBrowser]).optional(),
   connectionId: UuidSchema.optional(),
   browserPageId: BrowserPageId.optional(),
 }).refine(({ browser, connectionId, browserPageId }) =>

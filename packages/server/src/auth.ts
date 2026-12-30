@@ -9,16 +9,16 @@ export function cookieValue(cookie: string | undefined, name: string): string | 
 }
 export interface Session { taskId: string; csrf: string; expires: number; connectionId?: string }
 export class Auth {
-  private readonly tokens = new Map<string, { taskId: string; expires: number }>();
+  private readonly tokens = new Map<string, { taskId: string; expires: number; connectionId?: string }>();
   private readonly sessions = new Map<string, Session>();
   constructor(private readonly tokenMs = 60_000, private readonly sessionMs = 8 * 60 * 60_000, readonly cookieName = 'dc-session') {}
-  issue(taskId: string): string {
-    this.sweep(); const token = secret(); this.tokens.set(token, { taskId, expires: Date.now() + this.tokenMs }); return token;
+  issue(taskId: string, connectionId?: string): string {
+    this.sweep(); const token = secret(); this.tokens.set(token, { taskId, expires: Date.now() + this.tokenMs, ...(connectionId ? { connectionId } : {}) }); return token;
   }
   redeem(token: string): { id: string; session: Session } | undefined {
     const value = this.tokens.get(token); this.tokens.delete(token);
     if (!value || value.expires <= Date.now()) return;
-    return this.createSession(value.taskId);
+    return this.createSession(value.taskId, value.connectionId);
   }
   createSession(taskId: string, connectionId?: string): { id: string; session: Session } {
     this.sweep(); const id = secret(); const session = { taskId, csrf: secret(), expires: Date.now() + this.sessionMs, ...(connectionId ? { connectionId } : {}) };

@@ -1,7 +1,7 @@
 import type { StudioClient } from '../api/client.js';
 import type { CommentHost, CommentSnapshot } from './CommentHost.js';
 export function createLocalCommentHost(client: StudioClient): CommentHost {
-  let task: string | undefined; let value: CommentSnapshot = { revision: 0, comments: [], staleIds: [] };
+  let task: string | undefined; let value: CommentSnapshot = { revision: 0, comments: [], staleIds: [], taskRevision: 0, anchorStates: {} };
   const listeners = new Set<() => void>(); let reads = Promise.resolve();
   const bind = (taskId: string) => { if (task && task !== taskId) throw new Error('COMMENT_TASK_MISMATCH'); task = taskId; };
   const list = async (taskId: string) => {

@@ -10,6 +10,7 @@ const sessionFields = z.object({ taskId: UuidSchema, port: z.number().int().min(
 // Records from earlier versions describe Orca tabs, without a browser field.
 const sessionSchema = z.union([
   sessionFields.extend({ browserPageId: z.string().min(1) }).strict(),
+  sessionFields.extend({ browser: z.literal('system'), browserPageId: z.never().optional() }).strict(),
   sessionFields.extend({ browser: EmbeddedBrowser, browserPageId: BrowserPageId.optional() }).strict(),
 ]);
 export type OpenSession = z.infer<typeof sessionSchema>;

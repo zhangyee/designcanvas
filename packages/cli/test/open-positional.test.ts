@@ -78,7 +78,6 @@ it('opens the same real compiled CLI task through positional, flag and explicit 
       [['open', '--task', id, id], { schemaVersion: 1, taskId: id }, false],
       [['open', id], { schemaVersion: 1, taskId: id }, true],
     ] as const) {
-      // The first case supplies --json itself, so do not add the fixture's flag.
       const opened = await f.cli([...args], input, file, !args.includes('--json'));
       expect(opened.exitCode, opened.stdout + opened.stderr).toBe(0);
       expect(opened.envelope.data).toEqual({ ...flagged.envelope.data, reused: true });

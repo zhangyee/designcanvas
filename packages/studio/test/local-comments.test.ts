@@ -12,7 +12,7 @@ async function fixture() {
   await core.applyTransaction(project, { schemaVersion: 1, taskId: task.taskId, baseTaskRevision: 0, operations: [{ type: 'variant.create', variantId: crypto.randomUUID(), artboards: [document] }] });
   const client = { async command(name: string, input: Record<string, unknown>) {
     const id = String(input.taskId);
-    if (name === 'comments list') { const view = await core.readComments(project, id); const manifest = await core.readTask(project, id); return { ...view, staleIds: view.comments.filter(comment => comment.anchor.baseTaskRevision !== manifest.taskRevision).map(comment => comment.id) }; }
+    if (name === 'comments list') return core.readCommentList(project, id);
     if (name === 'comments create') return core.createComment(project, id, input as never);
     if (name === 'comments update') { const { schemaVersion: _, taskId: __, ...rest } = input; return core.updateComment(project, id, rest as never); }
     throw new Error(name);
@@ -30,9 +30,9 @@ it('keeps captured draft revisions and refetches conflict without overwrite', as
   expect(host.snapshot().comments[0]!.body).toBe('External'); expect((await core.readComments(project, taskId)).revision).toBe(2);
   await expect(host.list(crypto.randomUUID())).rejects.toThrow('COMMENT_TASK_MISMATCH');
 });
-it('notifies subscribers when only canonical staleness changes', async () => {
+it('notifies subscribers when the task revision changes without invalidating the comment', async () => {
   const { host, project, taskId, document } = await fixture();
   await host.create(taskId, { baseRevision: 0, anchor: { artboardId: document.id, baseTaskRevision: 1, baseArtboardRevision: 1 }, body: 'Check' }); let notifications = 0; host.onChange(() => notifications++);
   await core.applyTransaction(project, { schemaVersion: 1, taskId, baseTaskRevision: 1, operations: [{ type: 'task.rename', name: 'Renamed' }] }); await host.list(taskId);
-  expect(host.snapshot().revision).toBe(1); expect(host.snapshot().staleIds).toHaveLength(1); expect(notifications).toBe(1);
+  expect(host.snapshot().revision).toBe(1); expect(host.snapshot().taskRevision).toBe(2); expect(host.snapshot().staleIds).toHaveLength(0); expect(notifications).toBe(1);
 });

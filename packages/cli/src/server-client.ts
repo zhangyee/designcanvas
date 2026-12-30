@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { DesignCanvasError, encodeJsonStream, openProject } from '@designcanvas/core';
@@ -33,6 +34,10 @@ export async function execute(command: string, input: unknown, root: string): Pr
   if (['init', 'project ensure', 'open'].includes(command)) return executeOffline(command, input, root);
   return runtime ? executeOnline(project, command, input, runtime) : executeOffline(command, input, root);
 }
+const startup = z.discriminatedUnion('ready', [
+  z.object({ ready: z.literal(true) }),
+  z.object({ ready: z.literal(false), code: z.string(), message: z.string(), retryable: z.boolean() }),
+]);
 export async function ensureServer(project: ProjectContext): Promise<RuntimeDescriptor> {
   const expected = await executionIdentity();
   const existing = await getRuntime(project); if (existing) { assertExecutionIdentity(existing, expected); return existing; }
@@ -41,7 +46,15 @@ export async function ensureServer(project: ProjectContext): Promise<RuntimeDesc
     const timer = setTimeout(() => { child.disconnect(); reject(new DesignCanvasError('SERVER_START_TIMEOUT', 'Local service did not start in time')); }, 10_000);
     child.once('error', error => { clearTimeout(timer); reject(error); });
     child.once('exit', code => { clearTimeout(timer); reject(new DesignCanvasError('SERVER_START_FAILED', `Local service exited during startup (${code})`)); });
-    child.once('message', () => { clearTimeout(timer); child.disconnect(); child.unref(); resolve(); });
+    child.once('message', message => {
+      clearTimeout(timer);
+      if (child.connected) child.disconnect();
+      child.unref();
+      const result = startup.safeParse(message);
+      if (!result.success) reject(new DesignCanvasError('SERVER_START_FAILED', 'Invalid Studio startup response'));
+      else if (result.data.ready) resolve();
+      else reject(new DesignCanvasError(result.data.code, result.data.message, { retryable: result.data.retryable }));
+    });
   });
   const runtime = await getRuntime(project); if (!runtime) throw new DesignCanvasError('SERVER_START_FAILED', 'Local service did not become healthy'); assertExecutionIdentity(runtime, expected); return runtime;
 }

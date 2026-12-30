@@ -146,7 +146,7 @@ class Publisher {
         await this.cleanup(item);
       } catch {
         affected.add(join(path, item.name));
-        try { item.stage.path = await this.fs.path(item.stage.fd); } catch { /* Keep the last known recovery location. */ }
+        try { item.stage.path = await this.fs.path(item.stage.fd); } catch {}
         affected.add(join(item.stage.path, item.sourceName));
       }
     }
@@ -249,8 +249,6 @@ class Publisher {
       if (old) {
         await this.guarding(() => this.fs.unchanged(old, this.directory.fd, item.name));
         const replacement: Replacement = { item, old, safe: false, restored: false };
-        // Until the bridge proves no mutation or both post-swap identities,
-        // this stage may contain old/unknown bytes and must survive cleanup.
         item.retained = true; this.replacements.push(replacement);
         try {
           const result = await this.exchange(item, old, false);
@@ -301,7 +299,6 @@ class Publisher {
       sourcePath: source.path, destinationPath: target.path,
       parents, sourceParent: reverse ? outputAuthority : stageAuthority, destinationParent: reverse ? stageAuthority : outputAuthority });
   }
-  /** Hold replacement authority before capture; absence always remains create-only. */
   async inspect(names: string[]): Promise<string[]> {
     if (this.finalized || this.published.length || this.pending.size) throw failure('INVALID_INPUT', 'Inspect export targets before publication');
     if (names.length > 31) throw failure('INVALID_INPUT', 'Too many export targets');
@@ -337,7 +334,6 @@ class Publisher {
   async finalize(): Promise<void> {
     if (this.finalized) { if (this.finalizationError) throw this.finalizationError; return; }
     await this.finish(); await this.guarding(() => this.fs.bridge.request({ op: 'sync', fd: this.directory.fd }));
-    // No subsequent error can truthfully promise rollback after this boundary.
     this.finalized = true;
     const retained: string[] = [];
     for (const replacement of this.replacements) {
@@ -348,7 +344,7 @@ class Publisher {
         item.retained = false; await this.cleanup(item, old);
       } catch {
         item.retained = true;
-        try { item.stage.path = await this.fs.path(item.stage.fd); } catch { /* Last known recovery location. */ }
+        try { item.stage.path = await this.fs.path(item.stage.fd); } catch {}
         let path = join(item.stage.path, item.sourceName);
         try { await this.fs.statAt(item.stage.fd, item.sourceName); } catch (error) { if (error instanceof BridgeError && error.errno === 2) path = item.stage.path; }
         retained.push(path);

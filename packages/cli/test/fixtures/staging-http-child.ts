@@ -26,7 +26,6 @@ if (scenario === 'repeated') {
     const path = /src="([^"]+)"/.exec(html)![1]!;
     await read(new URL(path, server.prefix).href);
   }
-  // The held inode remains authoritative even if the original pathname changes.
   await rename(join(root, sha), join(root, 'held-asset'));
   await writeFile(join(root, sha), 'replacement must never be served', { mode: 0o600 });
   await read();

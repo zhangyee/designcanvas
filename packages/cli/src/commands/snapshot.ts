@@ -6,8 +6,10 @@ import type { Command } from './index.js';
 export const snapshotCommands: Record<string, Command> = {
   'snapshot create': {
     async execute(project, input) {
-      const { taskId, name, baseTaskRevision, designScope } = parseInput(RevisionInput.extend({ name: Name, designScope: DesignScopeSchema.optional() }), input);
-      return createSnapshot(project, taskId, name, baseTaskRevision, designScope);
+      const { taskId, name, baseTaskRevision, designScope, briefReviewId } = parseInput(RevisionInput.extend({
+        name: Name, designScope: DesignScopeSchema.optional(), briefReviewId: UuidSchema.optional(),
+      }), input);
+      return createSnapshot(project, taskId, name, baseTaskRevision, designScope, briefReviewId);
     },
   },
   'snapshot list': { async execute(project, input) { return listSnapshots(project, parseInput(TaskInput, input).taskId); } },

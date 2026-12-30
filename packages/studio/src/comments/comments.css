@@ -96,11 +96,14 @@
 }
 
 .comment-selection {
-  justify-content: flex-end;
-  padding: 0 12px 7px;
+  justify-content: space-between;
+  padding: 0 12px 7px 15px;
+  color: var(--shell-label);
+  font-size: 11px;
 }
 
-.studio-shell .comment-selection button {
+.studio-shell .comment-selection button,
+.studio-shell .comment-mode .comment-resolve {
   color: var(--shell-label);
   font-size: 11px;
 }
@@ -124,6 +127,27 @@
   background: var(--shell-control);
   border: 1px dashed var(--shell-border);
   border-radius: 8px;
+}
+
+.studio-shell .comment-mode .comment-history-toggle {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  padding: 7px 6px;
+  border-radius: 6px;
+  color: var(--shell-label);
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.comment-history-toggle[aria-expanded=false] svg {
+  transform: rotate(-90deg);
+}
+
+.studio-shell .comment-mode .comment-history-toggle:hover:enabled {
+  color: var(--shell-ink);
+  background: var(--shell-selected);
 }
 
 .comment-item {
@@ -244,9 +268,9 @@
   gap: 8px;
 }
 
-.comment-batch-row > span {
-  color: var(--shell-label);
-  font-size: 11px;
+.comment-batch-row .comment-primary {
+  width: 100%;
+  justify-content: center;
 }
 
 .studio-shell .comment-mode .comment-primary {
@@ -352,6 +376,15 @@
   margin-top: 10px;
 }
 
+.studio-shell .comment-mode .comment-batch-note {
+  min-height: 48px;
+  max-height: 90px;
+  font-size: 12px;
+  line-height: 1.4;
+  margin-bottom: 8px;
+  resize: vertical;
+}
+
 .studio-shell .comment-mode .comment-copy-fallback {
   margin-top: 8px;
   min-height: 52px;
@@ -389,8 +422,9 @@
   color: var(--comment-warning);
 }
 
-.studio-shell .comment-mode .comment-marker {
-  position: fixed;
+.studio-shell .canvas-artboard .comment-marker {
+  position: absolute;
+  z-index: 3;
   width: 22px;
   height: 22px;
   border: 0;
@@ -400,7 +434,8 @@
   color: white;
   font: 600 11px/22px system-ui;
   text-align: center;
-  transform: translate(-4px, -18px);
+  transform-origin: 0 0;
+  transform: scale(var(--dc-inv-zoom)) translate(-4px, -18px);
   pointer-events: auto;
   box-shadow: 0 1px 4px #0005;
 }
@@ -418,14 +453,6 @@
   border-radius: 8px;
 }
 
-.comment-hover {
-  position: fixed;
-  box-sizing: border-box;
-  outline: 2px solid #c96442;
-  background: #c9644214;
-  pointer-events: none;
-}
-
 @media (max-width: 480px) {
   .comment-mode {
     --comment-edge: 10px;
@@ -433,6 +460,17 @@
   }
 
   .comment-tray:not(:has(.comment-copy-fallback)) {
-    max-height: min(46dvh, calc(100% - var(--comment-top) - var(--comment-edge)));
+    max-height: min(max(56dvh, 355px), calc(100% - var(--comment-top) - var(--comment-edge)));
+  }
+}
+
+@media (max-height: 510px) {
+  .comment-tray { overflow: auto; }
+  .comment-list { min-height: 85px; }
+  .comment-tray:has(.comment-copy-fallback) .comment-list { min-height: 48px; }
+  .studio-shell .comment-mode .comment-batch-note {
+    height: 36px;
+    min-height: 36px;
+    padding-block: 7px;
   }
 }

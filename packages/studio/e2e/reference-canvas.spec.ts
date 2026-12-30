@@ -33,9 +33,9 @@ test('reference headers keep screen size, first click activates, and focus resto
   await frame.evaluate(el => el.setAttribute('data-focus-sentinel', 'same-frame'));
   const before = await page.locator('.canvas-world').getAttribute('style');
   await second.hover(); await second.getByRole('button', { name: 'Focus Second', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'Artboard focus preview' }); await expect(dialog).toBeVisible();
+  const dialog = page.getByRole('dialog', { name: 'Prototype preview' }); await expect(dialog).toBeVisible();
   await expect(page.locator('.gjs-editor')).toHaveCount(1); await expect(frame).toHaveAttribute('data-focus-sentinel', 'same-frame');
-  await page.keyboard.press('ArrowRight'); await expect(dialog.locator('iframe')).toHaveAttribute('title', 'Focus preview: Third synthetic board');
+  await page.keyboard.press('ArrowRight'); await expect(dialog.locator('iframe')).toHaveAttribute('title', 'Prototype: Third synthetic board');
   await expect(second.locator('.gjs-editor')).toHaveCount(1); await expect(page.locator('.gjs-editor')).toHaveCount(1);
   await page.keyboard.press('Escape'); await expect(dialog).toHaveCount(0);
   await expect(page.locator('.canvas-world')).toHaveAttribute('style', before!); await expect(frame).toHaveAttribute('data-focus-sentinel', 'same-frame');

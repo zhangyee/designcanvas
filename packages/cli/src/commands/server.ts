@@ -1,19 +1,21 @@
 import { sweepExportStaging } from '../export/staging-area.js';
-import { DesignCanvasError, readComments, readTaskView, type ProjectContext, type TaskReadView } from '@designcanvas/core';
+import { DesignCanvasError, UuidSchema, readComments, readTaskView, type ProjectContext, type TaskReadView } from '@designcanvas/core';
 import { getRuntime, stopServer } from '../../../server/src/index.js';
 import { ensureServer, internalRequest } from '../server-client.js';
 import { closeOrcaTabs, openInOrca, OrcaHostError, selectLocalWorktree } from '../hosts/orca.js';
 import { pruneOpenSessions, takeOpenSessions, writeOpenSession } from '../hosts/open-sessions.js';
 import type { OpenSession } from '../hosts/open-sessions.js';
+import { openInSystemBrowser } from '../hosts/system.js';
+import { interactiveTerminal } from '../task-picker.js';
 import { connectEmbeddedBrowser } from '../hosts/embedded.js';
 import { parseInput } from '../io.js';
 import { CommandInput, OpenInput } from './schema.js';
 import type { Command } from './index.js';
-type EmbeddedBrowser = 'codex' | 'claude';
+type ConnectedBrowser = 'codex' | 'claude' | 'system';
 type OpenTaskDetails = { taskName: string; designVersion?: NonNullable<TaskReadView['designVersion']> };
 export type OpenResult = OpenTaskDetails & (
   | { schemaVersion: 1; taskId: string; browserPageId: string; port: number; reused: boolean }
-  | { schemaVersion: 1; taskId: string; port: number; browser: EmbeddedBrowser; projectHash: string; opened: boolean; browserPageId?: string }
+  | { schemaVersion: 1; taskId: string; port: number; browser: ConnectedBrowser; projectHash: string; opened: boolean; browserPageId?: string }
 );
 export interface StatusResult { schemaVersion: 1; running: boolean; port: number | null; tasks: (OpenSession & { commentsOpen: number })[] }
 function openTaskDetails(task: TaskReadView): OpenTaskDetails {
@@ -30,16 +32,23 @@ async function openedTaskDetails(project: ProjectContext, task: TaskReadView): P
 export function hasOrcaContext(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(env.ORCA_TERMINAL_HANDLE || env.ORCA_WORKTREE_ID || env.ORCA_CLI_COMMAND);
 }
-async function canOpenInLocalOrca(projectRoot: string, env = process.env): Promise<boolean> {
-  if (hasOrcaContext(env)) return true;
-  if (['DESIGNCANVAS_SKILL_ENTRY', 'CI', 'CONTINUOUS_INTEGRATION', 'GITHUB_ACTIONS', 'SSH_CLIENT', 'SSH_CONNECTION', 'SSH_TTY'].some(key => Boolean(env[key]))) return false;
-  try {
-    await selectLocalWorktree(projectRoot);
-    return true;
-  } catch (error) {
-    if (!(error instanceof OrcaHostError)) throw error;
-    return false;
+async function localBrowser(projectRoot: string, browser?: 'orca' | 'system'): Promise<'orca' | 'system'> {
+  const env = process.env;
+  if (browser === 'orca' || (!browser && hasOrcaContext(env))) return 'orca';
+  const unattended = ['CI', 'CONTINUOUS_INTEGRATION', 'GITHUB_ACTIONS', 'BUILD_NUMBER', 'TF_BUILD', 'BUILDKITE', 'JENKINS_URL', 'CODEX_CI', 'SSH_CLIENT', 'SSH_CONNECTION', 'SSH_TTY'].some(key => Boolean(env[key]));
+  if (!unattended) {
+    const skill = env.DESIGNCANVAS_SKILL_ENTRY === '1';
+    if (!browser && !skill) {
+      try {
+        await selectLocalWorktree(projectRoot);
+        return 'orca';
+      } catch (error) {
+        if (!(error instanceof OrcaHostError)) throw error;
+      }
+    }
+    if (process.platform === 'darwin' && (browser === 'system' || skill || interactiveTerminal(process.stdin, process.stdout, env))) return 'system';
   }
+  throw new DesignCanvasError('BROWSER_HOST_UNAVAILABLE', 'Open Studio from a local macOS session with a browser or select a registered local Orca workspace.');
 }
 export const serverCommands: Record<string, Command> = {
   open: { async execute(project, input): Promise<OpenResult> {
@@ -64,15 +73,21 @@ export const serverCommands: Record<string, Command> = {
       await writeOpenSession(project, { taskId, ...page, browser, port: runtime.port, openedAt: new Date().toISOString() });
       return { schemaVersion: 1, taskId, ...page, port: runtime.port, browser, projectHash: project.projectHash, opened: true, ...await openedTaskDetails(project, task) };
     }
-    if (browser !== 'orca' && !await canOpenInLocalOrca(project.root)) {
-      throw new DesignCanvasError('BROWSER_HOST_UNAVAILABLE', 'No active Studio browser is available. Run /design in a local browser-equipped agent session or select a registered local Orca workspace.');
-    }
+    const host = await localBrowser(project.root, browser);
     await sweepExportStaging();
     const runtime = await ensureServer(project);
-    const response = await internalRequest(project, '/internal/open', { taskId }, runtime);
+    const response = await internalRequest(project, '/internal/open', host === 'system' ? { taskId, browser: host } : { taskId }, runtime);
     if (!response.ok) throw new DesignCanvasError('OPEN_FAILED', 'Could not issue a Studio browser token');
-    const result = await response.json() as { url?: unknown };
+    const result = await response.json() as { url?: unknown; connectionId?: unknown };
     if (typeof result?.url !== 'string') throw new DesignCanvasError('OPEN_FAILED', 'Local service returned an invalid Studio token response');
+    if (host === 'system') {
+      const id = UuidSchema.safeParse(result.connectionId);
+      if (!id.success) throw new DesignCanvasError('OPEN_FAILED', 'Missing Studio launch confirmation ID');
+      await openInSystemBrowser(result.url, runtime.port);
+      await connectEmbeddedBrowser(project, runtime, { taskId, connectionId: id.data });
+      await writeOpenSession(project, { taskId, browser: host, port: runtime.port, openedAt: new Date().toISOString() });
+      return { schemaVersion: 1, taskId, port: runtime.port, browser: host, projectHash: project.projectHash, opened: true, ...await openedTaskDetails(project, task) };
+    }
     const opened = await openInOrca({ url: result.url, worktree: project.root, port: runtime.port });
     await writeOpenSession(project, { taskId, browserPageId: opened.browserPageId, port: runtime.port, openedAt: new Date().toISOString() });
     return { schemaVersion: 1, taskId, ...opened, port: runtime.port, ...await openedTaskDetails(project, task) };

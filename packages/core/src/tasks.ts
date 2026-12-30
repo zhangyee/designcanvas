@@ -38,7 +38,7 @@ export async function readTaskView(project: ProjectContext, taskId: string, vers
   catch (error) { if (isFsError(error, 'ENOENT')) throw new DesignCanvasError('TASK_NOT_FOUND', 'Task does not exist'); throw error; }
   const view = parseTaskReadView(JSON.parse(bytes.toString()));
   if (view.taskId !== taskId) throw new DesignCanvasError('INVALID_TASK', 'Task manifest identity does not match its directory');
-  const { designVersionBaseId: _base, ...presentation } = view;
+  const { designVersionBaseId: _base, briefTarget: _briefTarget, ...presentation } = view;
   if (view.readOnly || versionDetails === 'none') return presentation;
   return { ...presentation, ...await resolveDesignVersions(openTask(project, taskId), view, view.snapshots, versionDetails === 'history') };
 }

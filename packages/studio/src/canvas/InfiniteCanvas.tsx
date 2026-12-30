@@ -1,11 +1,14 @@
+import { DrawingControls, DrawingLocator } from './DrawingControls.js';
+import { DrawingLayer } from './DrawingLayer.js';
 import type { CanvasPresentation } from '../panels/ExportPanel.js';
 import { CanvasItems } from './CanvasItems.js';
 import type { CanvasTool } from './canvas-tools.js';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { publishView, stopPublishingView } from '../state/studio-store.js';
 import { visibleFrameRect } from '../annotations/hit-test.js';
 import type { StudioStore, StudioState } from '../state/studio-store.js';
 import { ArtboardEditor } from '../editor/ArtboardEditor.js';
+import { CommentTargets } from '../comments/CommentMode.js';
 import { VirtualArtboard } from './VirtualArtboard.js';
 import { ArtboardFrame } from './ArtboardFrame.js';
 import { TaskName, VariantName } from './InlineLabel.js';
@@ -21,32 +24,35 @@ export interface InfiniteCanvasProps {
   onBackgroundDismiss?: (() => void) | undefined;
   onSelectArtboard?: ((id: string) => void) | undefined;
   onToggleProperties?: (() => void) | undefined; dockOpen?: boolean | undefined; tool?: CanvasTool; onTool?: ((tool: CanvasTool) => void) | undefined; onExport?: ((id: string) => void) | undefined;
-  onReviewBrief?: (() => void) | undefined; onFocus?: ((id: string) => void) | undefined;
-  onPreview?: ((id: string, mode: 'canvas' | 'fullscreen') => void) | undefined;
+  onReviewBrief?: (() => void) | undefined;
+  onPreview?: ((id: string) => void) | undefined;
 }
-export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtboard, onBackgroundDismiss, onPreview, onReviewBrief, dockOpen = false, tool = 'select', onTool = () => {}, onExport, onFocus, onToggleProperties, onPresentation }: InfiniteCanvasProps) {
+export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtboard, onBackgroundDismiss, onPreview, onReviewBrief, dockOpen = false, tool = 'select', onTool = () => {}, onExport, onToggleProperties, onPresentation }: InfiniteCanvasProps) {
   const host = useRef<HTMLDivElement>(null); const world = useRef<HTMLDivElement>(null);
   const preferenceKey = state.projectHash && state.manifest ? viewportPreferenceKey(state.projectHash, state.manifest.taskId) : undefined;
   const activeSeen = useRef<string | undefined>(undefined);
   const [explicit, setExplicit] = useState<string>();
   useEffect(() => { if (dockOpen && state.active) setExplicit(state.active.id); }, [dockOpen]);
   useEffect(() => { if (state.active) { if (activeSeen.current && activeSeen.current !== state.active.id) setExplicit(state.active.id); activeSeen.current = state.active.id; } }, [state.active?.id]);
-  const { view, current, setView, theme, setTheme, restored, pointerHandlers } = useViewport(host, world, preferenceKey, () => { setExplicit(undefined); if (onBackgroundDismiss) onBackgroundDismiss(); else store.select([]); }, tool === 'hand');
+  const commenting = !!useContext(CommentTargets);
+  const { view, current, setView, theme, setTheme, restored, pointerHandlers } = useViewport(host, world, preferenceKey, () => { setExplicit(undefined); if (onBackgroundDismiss) onBackgroundDismiss(); else store.select([]); }, tool === 'hand', commenting);
   useLayoutEffect(() => { onPresentation?.({ theme, zoom: view.zoom }); }, [theme, view.zoom, onPresentation]);
   const sections = sectionLayouts(state.manifest, state.artboards, view.zoom);
   const layouts = sections.flatMap(section => section.boards);
   const drag = useArtboardDrag(store, state, layouts, view.zoom);
   const selected = state.selectedCanvasItemIds.length ? undefined : selectedArtboardId ?? explicit ?? (state.selected.length ? state.active?.id : undefined);
   const initiallyFitted = useRef<string | undefined>(undefined);
-  const fit = (all: boolean) => {
-    const selectedItems = !all && state.selectedCanvasItemIds.length > 0;
-    const candidates = all ? layouts : layouts.filter(board => board.id === (selected ?? state.active?.id));
+  const drawing = !state.refreshFailed && !state.textDraftDirty &&
+    (state.drawing?.baseTaskRevision === state.manifest?.taskRevision || state.drawing?.saving) ? state.drawing : undefined;
+  const fit = (all: boolean, target?: string) => {
+    const selectedItems = !target && !all && state.selectedCanvasItemIds.length > 0;
+    const candidates = all ? layouts : layouts.filter(board => board.id === (target ?? selected ?? state.active?.id));
     if (!host.current || (!candidates.length && !(state.manifest?.canvasItems?.length && (all || selectedItems)))) return;
     const headings = [...(world.current?.querySelectorAll<HTMLElement>('.dc-sectionhead') ?? [])].map(element => ({ id: element.dataset.dcSection, rect: element.getBoundingClientRect() }));
     const itemBounds: CanvasBounds[] = all || selectedItems ? [...(world.current?.querySelectorAll<HTMLElement>('[data-canvas-item]') ?? [])].filter(element => all || state.selectedCanvasItemIds.includes(element.dataset.canvasItem!)).map(element => { const rect = element.getBoundingClientRect(); const home = world.current!.getBoundingClientRect(); return { x: (rect.x - home.x) / view.zoom, y: (rect.y - home.y) / view.zoom, width: rect.width / view.zoom, height: rect.height / view.zoom }; }) : [];
     const sceneAt = (zoom: number) => {
       const sectionsAt = sectionLayouts(state.manifest, state.artboards, zoom); const boards = sectionsAt.flatMap(section => section.boards);
-      const scene: CanvasBounds[] = all ? [...boards, ...itemBounds] : selectedItems ? itemBounds : boards.filter(board => board.id === (selected ?? state.active?.id));
+      const scene: CanvasBounds[] = all ? [...boards, ...itemBounds] : selectedItems ? itemBounds : boards.filter(board => board.id === (target ?? selected ?? state.active?.id));
       if (all) {
         for (const section of sectionsAt) { const heading = headings.find(item => item.id === section.id); if (heading) scene.push({ x: section.x, y: section.y, width: heading.rect.width / zoom, height: heading.rect.height / zoom }); }
       }
@@ -94,7 +100,7 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
   }, [store, state.manifest, state.active?.id, state.selected, state.selectedCanvasItemIds, state.pending, state.textDraftDirty, view, dockOpen]);
   const changeZoom = (zoom: number) => setView(value => zoomAt(value, { x: (host.current?.clientWidth ?? 0) / 2, y: (host.current?.clientHeight ?? 0) / 2 }, zoom));
   const select = (id: string) => { if (tool !== 'select') return; setExplicit(id); onSelectArtboard?.(id); if (state.active?.id !== id) void store.activate(id); };
-  return <section className={`studio-canvas dc-canvas${tool === 'hand' ? ' dc-hand-tool' : ''}`} data-theme={theme} aria-label="Design canvas">
+  return <section className={`studio-canvas dc-canvas${tool === 'hand' ? ' dc-hand-tool' : ''}`} data-theme={theme} data-tool={commenting ? 'comment' : tool} aria-label="Design canvas">
     <CanvasToolbar selected={!!selected} dockOpen={dockOpen} onProperties={onToggleProperties} onPreview={onPreview} state={state} zoom={view.zoom} onZoom={changeZoom} onFit={fit} theme={theme} onTheme={setTheme} />
     <div ref={host} className="canvas-viewport" {...pointerHandlers}>
       <div ref={world} className="canvas-world">
@@ -105,18 +111,23 @@ export function InfiniteCanvas({ store, state, selectedArtboardId, onSelectArtbo
         {layouts.map(layout => {
           const document = state.artboards[layout.id]; const board = state.manifest!.variants.flatMap(variant => variant.artboards).find(board => board.id === layout.id)!;
           const base = drag.preview?.homes.find(home => home.id === board.id) ?? layout; const position = drag.preview?.positions[board.id];
-          return <ArtboardFrame key={board.id} {...layout} x={base.x} y={base.y} resetting={drag.resetting} offsetX={(position?.x ?? layout.x) - base.x} offsetY={(position?.y ?? layout.y) - base.y} pending={state.pending} dragging={drag.preview?.id === board.id && drag.preview.active} name={board.name} selected={selected === board.id} onSelect={() => select(board.id)} onFocus={() => onFocus?.(board.id)}
+          const live = drawing?.artboardId === board.id ? drawing : undefined;
+          return <ArtboardFrame key={board.id} {...layout}
+            completed={!live && !!document && state.completedDrawings?.[board.id] === document.taskRevision}
+            drawingControls={live && <DrawingControls key={live.drawingId} drawing={live} store={store} reveal={() => fit(false, board.id)} />} x={base.x} y={base.y} resetting={drag.resetting} offsetX={(position?.x ?? layout.x) - base.x} offsetY={(position?.y ?? layout.y) - base.y} pending={state.pending || !!live} dragging={drag.preview?.id === board.id && drag.preview.active} name={board.name} selected={selected === board.id} onSelect={() => select(board.id)} onPreview={() => onPreview?.(board.id)}
             currentName={() => store.state.artboards[board.id]?.name ?? board.name}
             onRename={name => { const current = store.state.artboards[board.id]; return current ? store.execute([{ type: 'artboard.replace', artboard: { ...current, name } }]) : Promise.resolve(false); }}
             onExport={onExport ? () => onExport(board.id) : undefined}
             onMoveStart={event => drag.start(board.id, event)} onMove={drag.move} onMoveEnd={drag.end} onMoveCancel={drag.cancel}>
             {state.active?.id === board.id ? <ArtboardEditor document={state.active} store={store} selected={state.selected} /> : <VirtualArtboard document={document} name={board.name} width={layout.width} height={layout.height} url={`${store.client.projectionUrl(board.id)}?revision=${state.projectionVersions[board.id] ?? 0}`} activate={() => select(board.id)} />}
+            {live && <DrawingLayer key={live.drawingId} drawing={live} store={store} board={document} zoom={view.zoom} />}
           </ArtboardFrame>;
         })}
         <CanvasItems store={store} state={state} tool={tool} onTool={onTool} world={world} viewport={current} onArtboard={id => { setExplicit(id); onSelectArtboard?.(id); }} dark={theme === 'dark'} />
         {drag.guides.map(guide => <div key={guide.axis} data-testid="artboard-snap-guide" aria-hidden="true" style={{ position: 'absolute', pointerEvents: 'none', background: '#e348a0', zIndex: 5, ...(guide.axis === 'x' ? { left: guide.position, top: -1000, width: 1 / view.zoom, height: 4000 } : { top: guide.position, left: -1000, height: 1 / view.zoom, width: 4000 }) }} />)}
       </div>
     </div>
+    {drawing && state.artboards[drawing.artboardId] && <DrawingLocator key={drawing.drawingId} drawing={drawing} name={state.artboards[drawing.artboardId]!.name} reveal={() => fit(false, drawing.artboardId)} />}
     {!layouts.length && !state.manifest?.canvasItems?.length && tool === 'select' && !state.textDraftDirty && <div className="canvas-state">{!state.manifest ? <><h1>{state.error ? 'Unable to open this design' : 'Opening design…'}</h1><p>{state.error ? 'Check the local connection and reopen the design session.' : 'Loading your local task and artboards.'}</p></> : state.briefConfirmed ? <><h1>Your canvas is ready</h1><p>Choose the Artboard tool (A) to start this confirmed brief.</p></> : <><h1>Review your design brief</h1><p>Confirm the brief in your agent conversation before generating artboards.</p><button onClick={onReviewBrief}>Review brief</button></>}</div>}
   </section>;
 }

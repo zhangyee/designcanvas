@@ -28,7 +28,6 @@ it('accepts canonical UUID prefixes only for open CLI arguments, with interleave
 async function setup(ids = [firstId]) {
   const f = await fixture();
   const project = await initializeProject(f.project, { runtimeRoot: f.runtime });
-  // Install valid persisted identities in isolated test data to force a real prefix collision.
   for (const [index, id] of ids.entries()) {
     const task = await createTask(project, { name: `Short task ${index + 1}` });
     const path = join(f.project, '.designcanvas/tasks', task.taskId);

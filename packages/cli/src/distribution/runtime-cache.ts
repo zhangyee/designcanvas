@@ -3,7 +3,7 @@ import { lstat, mkdir, open, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
-import { isFsError, withTaskLock, type ProjectContext } from '@designcanvas/core';
+import { DesignCanvasError, isFsError, withTaskLock, type ProjectContext } from '@designcanvas/core';
 import { canonicalJSON, DistributionError, executableSkillPath, requireDistribution as check, safePath, sha256, type DistributionFile, type DistributionManifestV1 } from './manifest.js';
 import { publishOwnedDirectory } from '../export/secure-publisher.js';
 import { BridgeError } from '../export/filesystem-bridge.js';
@@ -37,12 +37,21 @@ async function privateRoot(root: string): Promise<void> {
   await mkdir(root, { recursive: true, mode: 0o700 }); const info = await lstat(root);
   check(info.isDirectory() && !info.isSymbolicLink() && info.uid === process.getuid?.() && (info.mode & 0o077) === 0, 'UNSAFE_CACHE');
 }
+async function withCacheLock<T>(root: string, digest: string, action: () => Promise<T>): Promise<T> {
+  const lock: ProjectContext = { root, dataRoot: join(root, '.unused-data'), runtimeRoot: join(root, '.locks'), projectHash: digest };
+  try {
+    await privateRoot(root);
+    return await withTaskLock(lock, 'dc000000-0000-4000-8000-000000000013', action);
+  } catch (error) {
+    if (isFsError(error, 'EACCES') || isFsError(error, 'EPERM')) {
+      throw new DistributionError('DISTRIBUTION_CACHE_PERMISSION', 'Cannot access the private DesignCanvas package cache. Check directory permissions and sandbox write access.');
+    }
+    throw error;
+  }
+}
 export async function cacheRuntime(source: string, manifest: DistributionManifestV1, cacheRoot = defaultCacheRoot(), options: { afterCopy?: (path: string) => Promise<void> } = {}): Promise<string> {
-  const root = resolve(cacheRoot); await privateRoot(root);
-  // The existing recoverable bakery lock probes boot/process start identity. Cache locks
-  // are separate from canonical project locks; no target project data lives here.
-  const lock: ProjectContext = { root, dataRoot: join(root, '.unused-data'), runtimeRoot: join(root, '.locks'), projectHash: manifest.bundleDigest };
-  return withTaskLock(lock, 'dc000000-0000-4000-8000-000000000013', async () => {
+  const root = resolve(cacheRoot);
+  return withCacheLock(root, manifest.bundleDigest, async () => {
     const destination = join(root, manifest.bundleDigest);
     const existing = async () => {
       try { await lstat(destination); } catch (error) { if (isFsError(error, 'ENOENT')) return false; throw error; }
@@ -75,4 +84,8 @@ export async function cacheRuntime(source: string, manifest: DistributionManifes
     }
   });
 }
-export function distributionFailure(error: unknown): never { if (error instanceof DistributionError || (error instanceof Error && 'code' in error && String(error.code).startsWith('RUNTIME_'))) throw error; throw new DistributionError('DISTRIBUTION_IO', error instanceof Error ? error.message : 'Runtime preparation failed'); }
+export function distributionFailure(error: unknown): never {
+  if (error instanceof DistributionError || (error instanceof DesignCanvasError && /^(RUNTIME_|LOCK_|COMMENTS_LOCK_)/.test(error.code))) throw error;
+  if (isFsError(error, 'EACCES') || isFsError(error, 'EPERM')) throw new DistributionError('DISTRIBUTION_PERMISSION', 'Access denied during preparation. Check sandbox permissions for the Skill, DesignCanvas cache and target project.');
+  throw new DistributionError('DISTRIBUTION_IO', error instanceof Error ? error.message : 'Runtime preparation failed');
+}

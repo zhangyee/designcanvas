@@ -61,7 +61,6 @@ it.each(['removed', 'replaced', 'mode', 'acl'])('rejects a target %s after inspe
 });
 it('the native swap owner rejects a destination changed after the Node precheck', async () => {
  const { output, outputDirectory, root } = await fixture(); const path = join(outputDirectory, 'export.pdf');
- // Interception must precede publisher creation; this fixture is only the path owner.
  await output.close();
  interceptPublisherBridge(async (op, forward) => {
   if (op.op === 'swap') { await rename(path, join(root, 'original')); await writeFile(path, 'racer'); }

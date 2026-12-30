@@ -12,10 +12,10 @@ test('single-variant subtitle saves Unicode, supports undo/redo and survives rel
   await (await taskAction(page, 'Redo')).click(); await expect(label).toHaveText('中文 · English');
   await (await taskAction(page, 'Versions')).click(); await expect(page.getByRole('region', { name: 'Variants', exact: true })).toContainText('中文 · English'); await page.getByRole('button', { name: 'Close versions' }).click();
   await page.getByRole('button', { name: 'Focus Page', exact: true }).click();
-  const focus = page.getByRole('dialog', { name: 'Artboard focus preview', exact: true }); await expect(focus.locator('.dc-focus-subtitle')).toHaveText('中文 · English');
+  const focus = page.getByRole('dialog', { name: 'Prototype preview', exact: true }); await expect(focus.getByRole('button', { name: 'Switch artboard' })).toHaveAttribute('title', '中文 · English · Page');
   const current = await read(design);
   await core.applyTransaction(design.project, { schemaVersion: 1, taskId: design.taskId, baseTaskRevision: current.taskRevision, operations: [{ type: 'variant.rename', variantId: current.variants[0]!.id, name: 'External · 更新' }] });
-  await expect(focus.locator('.dc-focus-subtitle')).toHaveText('External · 更新');
+  await expect(focus.getByRole('button', { name: 'Switch artboard' })).toHaveAttribute('title', 'External · 更新 · Page');
   await page.keyboard.press('Escape'); await expect(label).toHaveText('External · 更新');
   await page.reload(); await expect(label).toHaveText('External · 更新');
   expect((await read(design)).variants[0]!.artboards).toEqual(before.variants[0]!.artboards);
@@ -51,8 +51,8 @@ test('multi-variant section titles edit the matching variant and refresh the foc
   await expect(label).toHaveClass(/dc-title/); await label.fill('第二 · Alternate'); await label.press('Enter');
   await expect.poll(async () => (await read(design)).variants[1]!.name).toBe('第二 · Alternate');
   expect((await read(design)).variants[0]!.name).toBe(initial.variants[0]!.name);
-  await page.getByRole('button', { name: 'Focus Page', exact: true }).click(); await page.getByRole('button', { name: 'Focus section' }).click();
-  await expect(page.getByRole('menuitem', { name: '第二 · Alternate', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Focus Page', exact: true }).click(); await page.getByRole('button', { name: 'Switch artboard' }).click();
+  await expect(page.getByRole('menuitemradio', { name: /第二 · Alternate/ })).toBeVisible();
 });
 test('composing Escape keeps the Properties dock and variant draft open without a canonical write', async ({ page, design }) => {
   await design.open(); const before = await read(design); const label = page.getByRole('textbox', { name: 'Variant name', exact: true });

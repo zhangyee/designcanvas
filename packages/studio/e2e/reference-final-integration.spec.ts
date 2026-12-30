@@ -63,7 +63,10 @@ test('static fullscreen Play owns initial focus and the toolbar/iframe Tab cycle
   const input = page.frameLocator('.prototype-preview iframe').locator('input'); await expect(input).toBeVisible();
   await page.keyboard.press('Shift+Tab'); await expect(input).toBeFocused(); await page.keyboard.press('A'); await expect(input).toHaveValue('Static value');
   await page.keyboard.press('Tab'); await expect(preview.getByRole('button', { name: 'Restart', exact: true })).toBeFocused();
-  await page.keyboard.press('Tab'); await expect(preview.getByRole('button', { name: 'Close preview', exact: true })).toBeFocused();
+  for (const name of ['Previous artboard', 'Switch artboard', 'Next artboard', 'Zoom out', 'Actual size', 'Zoom in', 'Fit to window', 'Close preview']) {
+    await page.keyboard.press('Tab');
+    await expect(preview.getByRole('button', { name, exact: true })).toBeFocused();
+  }
   await page.keyboard.press('Tab'); await expect(input).toBeFocused();
   await page.keyboard.press('Escape'); await expect(preview).toHaveCount(0); await expect(play).toBeFocused();
   expect(await editor!.evaluate(element => element === document.querySelector('.gjs-frame'))).toBe(true);
@@ -84,8 +87,8 @@ for (const menu of ['view', 'task']) test(`a property draft cancels before a bac
 test('one Escape closes keyboard-opened Focus above an already open view menu', async ({ page, design }) => {
   await design.open(); await viewOptions(page);
   const focus = page.getByRole('button', { name: 'Focus Page', exact: true }); await focus.focus(); await page.keyboard.press('Enter');
-  await expect(page.getByRole('dialog', { name: 'Artboard focus preview' })).toBeVisible(); await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog', { name: 'Artboard focus preview' })).toHaveCount(0); await expect(focus).toBeFocused();
+  await expect(page.getByRole('dialog', { name: 'Prototype preview' })).toBeVisible(); await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Prototype preview' })).toHaveCount(0); await expect(focus).toBeFocused();
 });
 
 for (const gesture of ['wheel', 'native']) test(`lower section heading remains cursor anchored during ${gesture} zoom`, async ({ page, design }) => {
@@ -93,7 +96,7 @@ for (const gesture of ['wheel', 'native']) test(`lower section heading remains c
   await design.open({ properties: false }); const zoom = await zoomControl(page); await zoom.fill('50'); await zoom.press('Enter'); await page.keyboard.press('Escape');
   const heading = page.locator('[data-dc-section]').nth(1); const before = (await heading.boundingBox())!; const point = { x: before.x + 20, y: before.y + 10 };
   await heading.evaluate((element, { gesture, point }) => {
-    if (gesture === 'wheel') element.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: point.x, clientY: point.y, deltaY: -120 }));
+    if (gesture === 'wheel') element.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: point.x, clientY: point.y, deltaMode: 1, deltaY: -1 }));
     else for (const type of ['gesturestart', 'gesturechange', 'gestureend']) { const event = new Event(type, { bubbles: true, cancelable: true }); Object.assign(event, { clientX: point.x, clientY: point.y, scale: type === 'gesturestart' ? 1 : Math.exp(.18) }); element.dispatchEvent(event); }
   }, { gesture, point });
   await expect(page.getByRole('button', { name: 'Zoom: 60%', exact: true })).toBeVisible();

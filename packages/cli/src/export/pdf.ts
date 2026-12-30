@@ -67,8 +67,6 @@ async function embedCaptionAtlas(document: PDFDocument, png: Buffer, atlas: Capt
       pixels[offset + channel] = coverage === 0 ? 0 : Math.round(Math.max(0, Math.min(255, (pixels[offset + channel]! - matte[channel]! * (1 - coverage)) / coverage)));
     }
   }
-  // The mask panel remains fully transparent in the PDF. All caption regions
-  // reference only the color panel, preserving the existing clip geometry.
   const mask = document.context.register(document.context.flateStream(alpha, { Type: 'XObject', Subtype: 'Image', Width: width, Height: height, BitsPerComponent: 8, ColorSpace: 'DeviceGray', Decode: [0, 1] }));
   document.context.assign(image.ref, document.context.flateStream(pixels, { Type: 'XObject', Subtype: 'Image', Width: width, Height: height, BitsPerComponent: 8, ColorSpace: 'DeviceRGB', SMask: mask }));
   return image;
@@ -105,8 +103,6 @@ export async function composeCanvasPdf(sources: (PdfPage & { rectangle: CanvasRe
     page.drawImage(image, { x, y: top - height, width, height });
     page.pushOperators(popGraphicsState());
   }
-  // Studio section heads precede the cards in the auto stacking layer; every
-  // board header has z-index:2 and must remain above later overlapping cards.
   const drawnBoards = new Set(sources.map(source => source.rectangle.id));
   for (const region of captions?.regions ?? []) if (region.artboardId && drawnBoards.has(region.artboardId)) drawCaption?.(region);
   return Buffer.from(await document.save());
@@ -206,14 +202,20 @@ export async function exportPdf(project: ProjectContext, input: ExportInput): Pr
           } catch (error) { if (publicationAborted(error)) throw error; result.error = exportFailure(error); }
         }
       }
-      if (pages.length) {
+      const artifactName = names.artifact('');
+      if (pages.length && pages.length < prepared.ids.length && input.overwrite && conflicts.includes(artifactName)) {
+        for (const result of results.values()) if (result.ok) {
+          result.ok = false;
+          result.error = { code: 'PDF_RETAINED', message: 'The existing PDF was retained because some artboards could not be exported' };
+        }
+      } else if (pages.length) {
         try {
           const bytes = canvasPlan ? await composeCanvasPdf(pages.map(page => ({ ...page, rectangle: canvasBoards.find(rect => rect.id === page.artboardId)! })), canvasPlan, captions && { ...captions, regions: captions.regions.filter(region => !region.artboardId || pages.some(page => page.artboardId === region.artboardId)) }) : await composePdf(pages);
-          await publishArtifacts(output, [{ name: names.artifact(''), bytes }]);
+          await publishArtifacts(output, [{ name: artifactName, bytes }]);
         }
         catch (error) {
           if (publicationAborted(error)) throw error;
-          if (error instanceof DesignCanvasError && error.code === 'DESTINATION_EXISTS' && !conflicts.includes(names.artifact(''))) conflicts.push(names.artifact(''));
+          if (error instanceof DesignCanvasError && error.code === 'DESTINATION_EXISTS' && !conflicts.includes(artifactName)) conflicts.push(artifactName);
           for (const result of results.values()) if (result.ok) { result.ok = false; result.error = exportFailure(error); }
         }
       }

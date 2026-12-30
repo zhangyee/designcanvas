@@ -6,7 +6,7 @@ import { parseInput } from '../io.js';
 import { Name, RevisionInput, TaskInput } from './schema.js';
 import type { Command } from './index.js';
 
-const HtmlArtboard = z.object({
+export const HtmlArtboard = z.object({
   id: UuidSchema.optional(),
   name: Name,
   semanticSlot: Name,
@@ -16,7 +16,7 @@ const HtmlArtboard = z.object({
   canvasGroup: z.string().trim().min(1).optional(),
 }).strict();
 const ArtboardInput = z.union([ArtboardDocumentV1Schema, HtmlArtboard]);
-function document(value: z.infer<typeof ArtboardInput>): ArtboardDocumentV1 {
+export function artboardDocument(value: z.infer<typeof ArtboardInput>): ArtboardDocumentV1 {
   if (!('html' in value)) return value;
   const { id, name, semanticSlot, width, height, html, canvasGroup } = value;
   const artboard = importArtboardHtml({ name, semanticSlot, width, height, html, ...(id === undefined ? {} : { id }) });
@@ -35,7 +35,7 @@ export const artboardCommands: Record<string, Command> = {
     const results = [];
     for (const item of value.artboards) {
       try {
-        const artboard = document(parseInput(ArtboardInput, item));
+        const artboard = artboardDocument(parseInput(ArtboardInput, item));
         const commit = await applyTransaction(project, { schemaVersion: 1, taskId: value.taskId, baseTaskRevision: revision, operations: [{ type: 'artboard.create', variantId: value.variantId, artboard }] });
         revision = commit.revision;
         results.push(successEnvelope({ artboardId: artboard.id, name: artboard.name, revision }));
@@ -51,7 +51,7 @@ export const artboardCommands: Record<string, Command> = {
   } },
   'artboard replace': { async execute(project, input) {
     const { taskId, baseTaskRevision, artboard: source } = parseInput(RevisionInput.extend({ artboard: ArtboardInput }), input);
-    const artboard = document(source);
+    const artboard = artboardDocument(source);
     const html = 'html' in source;
     if (html && source.id === undefined) throw new DesignCanvasError('INVALID_INPUT', 'Replacement requires the existing artboard ID');
     return applyTransaction(project, { schemaVersion: 1, taskId, baseTaskRevision, operations: [{ type: 'artboard.replace', artboard }] }, { preserveCanvasMetadataOnReplace: html });

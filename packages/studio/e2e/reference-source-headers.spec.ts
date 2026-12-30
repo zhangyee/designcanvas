@@ -100,7 +100,7 @@ test('source headers keep SVG dimensions, hide tiny labels and render overview a
   expect(await actions.evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label')))).toEqual(['Focus Second', 'Export Second']);
   await expect(page.getByRole('button', { name: 'Focus Second', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Focus Second', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'Artboard focus preview' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Prototype preview' })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('selected-focus.png') });
   await page.keyboard.press('Escape'); await viewOptions(page); await zoom.fill('10'); await zoom.press('Enter'); await page.keyboard.press('Escape');
   await expect(page.locator('.dc-labeltext').first()).toBeHidden(); expect(await revision(design)).toBe(2);

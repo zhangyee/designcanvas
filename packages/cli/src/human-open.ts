@@ -23,8 +23,7 @@ export async function resolveOpenInput(args: Arguments, input: unknown): Promise
     }
     const selected = withTaskArgument(input, taskId);
     parseInput(OpenInput, selected);
-    // A prefix match deleted after listing must fail before service or browser work.
-    if (tasks !== undefined) await executeOffline('task show', selected, args.projectRoot);
+    if (tasks !== undefined) await executeOffline('task show', { schemaVersion: 1, taskId }, args.projectRoot);
     return selected;
   }
   if (args.input !== undefined) {
@@ -33,7 +32,6 @@ export async function resolveOpenInput(args: Arguments, input: unknown): Promise
   }
   parseInput(CommandInput, input);
   if (args.json || !interactiveTerminal(process.stdin, process.stdout, process.env)) {
-    // Preserve the established error code and details, adding explicit usage guidance.
     try { parseInput(OpenInput, input); }
     catch (error) {
       if (error instanceof DesignCanvasError) throw new DesignCanvasError(error.code, 'A task UUID is required. Use designcanvas-cli open --task <task-uuid> (find UUIDs with task list --json; use /design to prepare a project).', { retryable: error.retryable, ...(error.details === undefined ? {} : { details: error.details }) });
@@ -45,7 +43,6 @@ export async function resolveOpenInput(args: Arguments, input: unknown): Promise
   const taskId = await pickTask(tasks);
   if (taskId === null) { process.stdout.write('Cancelled.\n'); return null; }
   const selected = withTaskArgument(input, taskId);
-  // Re-read after selection so a deleted task cannot start a service or choose a fallback.
   await executeOffline('task show', selected, args.projectRoot);
   return selected;
 }

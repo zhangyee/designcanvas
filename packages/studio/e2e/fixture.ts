@@ -17,10 +17,7 @@ export async function viewOptions(page: Page) {
 export async function viewAction(page: Page, name: string) { await viewOptions(page); return page.getByRole('button', { name, exact: true }); }
 export async function zoomControl(page: Page) { await viewOptions(page); return page.getByRole('spinbutton', { name: 'Canvas zoom percent', exact: true }); }
 async function smoothPan(page: Page, x: number, y: number) {
-  // Fractional paired pulses guarantee trackpad pan classification even when
-  // an exact vertical integer correction would otherwise resemble a notch.
-  await page.locator('.canvas-viewport').dispatchEvent('wheel', { deltaX: .5, deltaY: y });
-  await page.locator('.canvas-viewport').dispatchEvent('wheel', { deltaX: x - .5, deltaY: 0 });
+  await page.locator('.canvas-viewport').dispatchEvent('wheel', { deltaX: x, deltaY: y });
 }
 export const confirmedBrief: core.BriefV1 = { schemaVersion: 1, goal: 'Edit design', audience: 'Designers', designType: 'web', target: { width: 800, height: 600 }, artboards: [{ name: 'Page', semanticSlot: 'page', width: 800, height: 600 }], designSystem: [], assets: [], preserve: [], mayChange: [], contentAssumptions: [], navigation: [], missingAssets: [], confirmed: true };
 export const test = base.extend<{ nativeExport: boolean; design: { project: core.ProjectContext; taskId: string; artboard: core.ArtboardDocumentV1; origin: string; open: (options?: { properties?: boolean; view?: 'initial' | 'editing'; layersExpanded?: boolean }) => Promise<void> } }>({

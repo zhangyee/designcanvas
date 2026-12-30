@@ -3,7 +3,7 @@ import { chmod, lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createAdaptorServer } from '@hono/node-server';
 import type { Server } from 'node:http';
-import { DesignCanvasError, isFsError, readProcessIdentities, withTaskLock } from '@designcanvas/core';
+import { DesignCanvasError, isFsError, processIdentityChanged, readProcessIdentities, validProcessIdentity, withTaskLock } from '@designcanvas/core';
 import type { ProcessIdentity } from '@designcanvas/core';
 import type { ProjectContext } from '@designcanvas/core';
 import { secret } from './auth.js';
@@ -49,12 +49,17 @@ async function inspect(project: ProjectContext): Promise<RuntimeDescriptor | nul
     if (!health || health.projectHash !== project.projectHash || health.pid !== value.pid || health.instanceId !== value.instanceId || health.startedAt !== value.startedAt) throw new DesignCanvasError('RUNTIME_IDENTITY_MISMATCH', 'Authenticated service identity does not match its descriptor');
     if (value.processIdentity) {
       const identity = (await readProcessIdentities([value.pid])).get(value.pid);
-      if (!identity || identity.bootId !== value.processIdentity.bootId || identity.startedAt !== value.processIdentity.startedAt || health.processIdentity?.bootId !== identity.bootId || health.processIdentity.startedAt !== identity.startedAt) throw new DesignCanvasError('RUNTIME_IDENTITY_MISMATCH', 'Authenticated service process identity does not match its descriptor');
+      if (!identity || !validProcessIdentity(value.processIdentity) || processIdentityChanged(identity, value.processIdentity)
+        || health.processIdentity?.bootId !== value.processIdentity.bootId || health.processIdentity.startedAt !== value.processIdentity.startedAt) throw new DesignCanvasError('RUNTIME_IDENTITY_MISMATCH', 'Authenticated service process identity does not match its descriptor');
     }
     for (const key of ['runtimeDigest', 'commandProtocolVersion', 'releaseVersion', 'sourceRevision', 'buildKind'] as const) if (value[key] !== health[key]) throw new DesignCanvasError('RUNTIME_IDENTITY_MISMATCH', 'Authenticated service execution identity does not match its descriptor');
     return value;
   } catch (error) {
     if (error instanceof DesignCanvasError) throw error;
+    const cause = error instanceof Error ? error.cause : undefined;
+    if ([error, cause].some(e => isFsError(e, 'EPERM') || isFsError(e, 'EACCES'))) {
+      throw new DesignCanvasError('RUNTIME_ACCESS_DENIED', 'Cannot inspect the existing Studio service. Check runtime file and loopback access. Service state was preserved.', { retryable: true });
+    }
     await removeDescriptor(project); return null;
   }
 }
@@ -88,7 +93,15 @@ export async function startServer(project: ProjectContext, options: ServerOption
     if (!processIdentity) throw new DesignCanvasError('RUNTIME_IDENTITY_UNAVAILABLE', 'Cannot establish the local server process identity');
     const { app, dispose } = createApp(project, { ...options, token, origin: () => origin, stop: () => { void close(); }, activity: () => { active = Date.now(); }, busy: delta => { requests += delta; }, log, healthIdentity: () => ({ pid: process.pid, instanceId, startedAt, processIdentity, ...execution }) });
     const server = createAdaptorServer({ fetch: app.fetch }) as Server;
-    await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
+    try {
+      await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
+    } catch (error) {
+      dispose();
+      if (isFsError(error, 'EPERM') || isFsError(error, 'EACCES')) {
+        throw new DesignCanvasError('SERVER_LISTEN_DENIED', 'Studio cannot listen on the local loopback interface. Saved work is intact. Request permission to listen on 127.0.0.1 and retry open.', { retryable: true });
+      }
+      throw error;
+    }
     const address = server.address(); if (!address || typeof address === 'string') throw new Error('Invalid server address');
     origin = `http://127.0.0.1:${address.port}`;
     const descriptor: RuntimeDescriptor = { schemaVersion: 1, host: '127.0.0.1', port: address.port, pid: process.pid, startedAt, projectHash: project.projectHash, instanceId, processIdentity, ...execution };

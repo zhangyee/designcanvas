@@ -68,8 +68,6 @@ struct CapturedPage: Sendable {
         let destination = try request.stagingURL()
         let pixels = try request.pixelSize()
         if localResources == nil {
-            // The staging server restricts document resources to its exact origin.
-            // This supplementary rule allows only staging URLs and inline images.
             let rules = #"""
                 [{"trigger":{"url-filter":".*"},"action":{"type":"block"}},
                  {"trigger":{"url-filter":"^http://127[.]0[.]0[.]1:[1-9][0-9]*/e/[A-Za-z0-9_-]+/"},"action":{"type":"ignore-previous-rules"}},
@@ -161,7 +159,6 @@ struct CapturedPage: Sendable {
     }
 
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
-        // Read static, app-owned code in an isolated world. Input cannot supply scripts.
         let readiness = """
             await document.fonts.ready;
             await Promise.all(Array.from(document.images, image => image.decode()));

@@ -6,10 +6,12 @@ import { setTimeout } from 'node:timers/promises';
 import { DesignCanvasError } from './errors.js';
 import { isFsError, validateTaskId } from './paths.js';
 import type { ProjectContext } from './project.js';
-import { readProcessIdentities, validProcessIdentity } from './process-identity.js';
+import { processIdentityChanged, readProcessIdentities, validProcessIdentity } from './process-identity.js';
 import type { ProcessIdentity, ProcessIdentityProbe } from './process-identity.js';
 
-interface Claim extends ProcessIdentity { schemaVersion: 1; pid: number; ticket: number }
+interface Claim extends ProcessIdentity { schemaVersion: 1 | 2; pid: number; ticket: number }
+// A v1 reader must reject an unknown boot ID, never mistake it for a different boot.
+const claimVersion = (identity: ProcessIdentity) => identity.bootId === null ? 2 : 1;
 async function directory(path: string): Promise<void> {
   await mkdir(path, { recursive: true, mode: 0o700 });
   const stat = await lstat(path);
@@ -38,7 +40,10 @@ async function probeIdentities(probe: ProcessIdentityProbe, pids: number[]): Pro
       return !identities.has(pid) || (identity !== null && (!validProcessIdentity(identity) || Object.keys(identity).sort().join(',') !== 'bootId,startedAt'));
     })) throw new Error('Invalid process identity output');
     return identities;
-  } catch { throw new DesignCanvasError('LOCK_IDENTITY_UNAVAILABLE', 'Cannot verify the process owning a runtime lock', { retryable: true }); }
+  } catch (error) {
+    if (error instanceof DesignCanvasError && error.code === 'LOCK_IDENTITY_UNAVAILABLE') throw error;
+    throw new DesignCanvasError('LOCK_IDENTITY_UNAVAILABLE', 'Cannot verify the process owning a runtime lock. Check access to macOS proc_pidinfo and retry.', { retryable: true });
+  }
 }
 async function claims(path: string, owner: ProcessIdentity, identities: Map<number, ProcessIdentity | null>, probe: ProcessIdentityProbe): Promise<Map<string, Claim>> {
   const result = new Map<string, Claim>();
@@ -53,9 +58,9 @@ async function claims(path: string, owner: ProcessIdentity, identities: Map<numb
         const input: unknown = JSON.parse(await file.readFile('utf8'));
         if (!validProcessIdentity(input)) throw new Error('Invalid identity');
         claim = input as Claim;
-        if (Object.keys(claim).sort().join(',') !== 'bootId,pid,schemaVersion,startedAt,ticket' || claim.schemaVersion !== 1 || claim.pid !== pid || !Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(claim.ticket) || claim.ticket < 0) throw new Error('Invalid claim');
+        if (Object.keys(claim).sort().join(',') !== 'bootId,pid,schemaVersion,startedAt,ticket' || claim.schemaVersion !== claimVersion(claim) || claim.pid !== pid || !Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(claim.ticket) || claim.ticket < 0) throw new Error('Invalid claim');
       } catch { throw new DesignCanvasError('LOCK_CORRUPT', 'Runtime lock record is invalid'); } finally { await file.close(); }
-      if (claim.bootId !== owner.bootId || !alive(pid)) { await unlink(filePath).catch(error => { if (!isFsError(error, 'ENOENT')) throw error; }); continue; }
+      if ((claim.bootId !== null && owner.bootId !== null && claim.bootId !== owner.bootId) || !alive(pid)) { await unlink(filePath).catch(error => { if (!isFsError(error, 'ENOENT')) throw error; }); continue; }
       result.set(name, claim);
     } catch (error) { if (!isFsError(error, 'ENOENT')) throw error; }
   }
@@ -63,13 +68,13 @@ async function claims(path: string, owner: ProcessIdentity, identities: Map<numb
   // incarnation must never be used to remove that new live owner's claim.
   const missing = [...new Set([...result.values()].filter(claim => {
     const identity = identities.get(claim.pid);
-    return !identities.has(claim.pid) || (claim.pid !== process.pid && (!identity || identity.bootId !== claim.bootId || identity.startedAt !== claim.startedAt));
+    return !identities.has(claim.pid) || (claim.pid !== process.pid && (!identity || processIdentityChanged(identity, claim)));
   }).map(claim => claim.pid))];
   if (missing.length) for (const [pid, identity] of await probeIdentities(probe, missing)) identities.set(pid, identity);
   for (const [name, claim] of result) {
     const identity = identities.get(claim.pid);
-    if (!identity && alive(claim.pid)) throw new DesignCanvasError('LOCK_IDENTITY_UNAVAILABLE', 'Cannot verify a live lock owner', { retryable: true });
-    if (!identity || identity.bootId !== claim.bootId || identity.startedAt !== claim.startedAt) {
+    if (!identity && alive(claim.pid)) throw new DesignCanvasError('LOCK_IDENTITY_UNAVAILABLE', 'Cannot verify a live lock owner. Check macOS proc_pidinfo access or retry after the owner exits.', { retryable: true });
+    if (!identity || processIdentityChanged(identity, claim)) {
       await unlink(join(path, name)).catch(error => { if (!isFsError(error, 'ENOENT')) throw error; });
       result.delete(name);
     }
@@ -78,8 +83,8 @@ async function claims(path: string, owner: ProcessIdentity, identities: Map<numb
 }
 /** Lamport bakery exclusion: unique contender files avoid unsafe stale-lock unlink races.
  * ticket=0 means choosing. Dead processes own uniquely named claims, safe to remove.
- * Claims include boot UUID and microsecond process start time, so reused PIDs do
- * not retain dead owners. Live owners are never stolen, including suspended ones.
+ * Claims require microsecond process start time and include the boot UUID when
+ * visible. Live owners are never stolen, including suspended ones.
  */
 export async function withTaskLock<T>(project: ProjectContext, taskId: string, action: () => Promise<T>, timeoutMs = 10_000, probe: ProcessIdentityProbe = readProcessIdentities): Promise<T> {
   return withBakeryLock(await taskLockDirectory(project, taskId), action, timeoutMs, probe, 'LOCK_BUSY');
@@ -91,13 +96,13 @@ export async function withCommentsLock<T>(project: ProjectContext, taskId: strin
 async function withBakeryLock<T>(directoryPath: string, action: () => Promise<T>, timeoutMs: number, probe: ProcessIdentityProbe, busyCode: string): Promise<T> {
   const identities = new Map(await probeIdentities(probe, [process.pid]));
   const owner = identities.get(process.pid);
-  if (!owner) throw new DesignCanvasError('LOCK_IDENTITY_UNAVAILABLE', 'Cannot identify this process', { retryable: true });
+  if (!owner) throw new DesignCanvasError('LOCK_IDENTITY_UNAVAILABLE', 'Cannot identify this process. Check macOS proc_pidinfo access before retrying.', { retryable: true });
   const name = `${process.pid}-${randomUUID()}.json`;
   const path = join(directoryPath, name);
   const temporary = `${path}.tmp`;
   const publish = async (ticket: number) => {
     const file = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-    try { await file.writeFile(JSON.stringify({ schemaVersion: 1, pid: process.pid, ticket, ...owner })); } finally { await file.close(); }
+    try { await file.writeFile(JSON.stringify({ schemaVersion: claimVersion(owner), pid: process.pid, ticket, ...owner })); } finally { await file.close(); }
     await rename(temporary, path);
   };
   try {

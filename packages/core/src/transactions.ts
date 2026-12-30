@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { DesignCanvasError } from './errors.js';
 import { atomicWrite, jsonBytes } from './fsync.js';
 import { withTaskLock } from './lock.js';
@@ -17,7 +18,7 @@ import { readTask } from './tasks.js';
 import { projectArtboard } from './projection.js';
 import { publishCommit } from './commit-events.js';
 import { componentHtml, sanitizeDesignHtml } from './sanitize.js';
-import { designSnapshotName, designVersionEntry, resolveDesignVersions } from './design-versions.js';
+import { designSnapshotName, designVersionEntry, isDesignSnapshotName, nextDesignVersion, readBriefObject, resolveDesignVersions } from './design-versions.js';
 
 export interface CommitResult {
   taskId: string;
@@ -275,8 +276,26 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
         case 'task.rename':
           if (!operation.name.trim()) throw new DesignCanvasError('INVALID_TASK_NAME', 'Task name must not be empty');
           next.name = operation.name; break;
-        case 'brief.set':
-          next.briefObject = await putObject(task, jsonBytes(operation.brief)); break;
+        case 'brief.set': {
+          const target = next.briefTarget;
+          const scope = operation.designScope ?? target?.scope;
+          if (scope && !operation.brief.confirmed) {
+            next.briefTarget = { scope, version: nextDesignVersion(next.snapshots, scope), reviewId: randomUUID() };
+          } else if (scope || operation.briefReviewId) {
+            if (!target || operation.briefReviewId !== target.reviewId || scope !== target.scope || !next.briefObject) {
+              throw new DesignCanvasError('BRIEF_REVIEW_CONFLICT', 'Show the current brief and obtain confirmation for that review');
+            }
+            if (target.version !== nextDesignVersion(next.snapshots, target.scope)) {
+              throw new DesignCanvasError('BRIEF_VERSION_CONFLICT', 'Save and review the brief for the next available version');
+            }
+            const saved = await readBriefObject(task, next.briefObject);
+            if (!isDeepStrictEqual(operation.brief, { ...saved, confirmed: true })) {
+              throw new DesignCanvasError('BRIEF_REVIEW_CONFLICT', 'Changes to the brief require a new review');
+            }
+          }
+          next.briefObject = await putObject(task, jsonBytes(operation.brief));
+          break;
+        }
         case 'variant.create': {
           if (next.variants.some(variant => variant.id === operation.variantId)) throw new DesignCanvasError('DUPLICATE_VARIANT', 'Variant already exists');
           const number = next.nextVariantNumber++;
@@ -333,7 +352,24 @@ export async function applyTransaction(project: ProjectContext, input: Transacti
         }
         case 'snapshot.create': {
           const name = operation.designScope ? designSnapshotName(next.snapshots, operation.designScope, operation.name) : operation.name;
-          const saved = await snapshot(task, current, 'manual', operation.snapshotId, name);
+          let capture = current;
+          if (operation.briefReviewId || (next.briefTarget && isDesignSnapshotName(name))) {
+            const target = current.briefTarget;
+            if (transaction.operations.length !== 1 || !target || operation.designScope !== target.scope ||
+              target.version !== nextDesignVersion(current.snapshots, target.scope)) {
+              throw new DesignCanvasError('BRIEF_VERSION_CONFLICT', 'Save the planned design version with its reviewed scope in a separate transaction');
+            }
+            if (operation.briefReviewId !== target.reviewId) {
+              throw new DesignCanvasError('BRIEF_REVIEW_CONFLICT', 'Save this version with the review ID of the confirmed brief');
+            }
+            if (!current.briefObject || !(await readBriefObject(task, current.briefObject)).confirmed) {
+              throw new DesignCanvasError('BRIEF_NOT_CONFIRMED', 'Confirm the brief before saving its design version');
+            }
+            const { briefTarget: _briefTarget, ...published } = current;
+            capture = published;
+            delete next.briefTarget;
+          }
+          const saved = await snapshot(task, capture, 'manual', operation.snapshotId, name);
           next.snapshots.push(saved);
           if (designVersionEntry(saved)) next.designVersionBaseId = saved.id;
           break;

@@ -111,16 +111,20 @@ export async function updateComment(project: ProjectContext, taskId: string, inp
   });
   return { revision, comment };
 }
-export async function resolveComments(project: ProjectContext, taskId: string, input: ResolveCommentsInput): Promise<CommentsView> {
+export function openCommentSummary(comments: CommentV1[]) {
+  const openIds = comments.filter(comment => comment.status === 'open').map(comment => comment.id);
+  return { openCount: openIds.length, openIds };
+}
+export async function resolveComments(project: ProjectContext, taskId: string, input: ResolveCommentsInput) {
   const parsed = parseInput(resolveInput, input);
-  const { revision, result: comments } = await mutate(project, taskId, parsed.baseRevision, sidecar => {
+  const { revision, result } = await mutate(project, taskId, parsed.baseRevision, sidecar => {
     const comments = 'all' in parsed ? sidecar.comments : [...new Set(parsed.commentIds)].map(id => findComment(sidecar, id));
     const now = new Date().toISOString();
     let changed = false;
     for (const comment of comments) if (transition(comment, 'resolved', parsed.resolvedBy ?? 'agent', now)) changed = true;
-    return { changed, result: comments };
+    return { changed, result: { comments, ...openCommentSummary(sidecar.comments) } };
   });
-  return { revision, comments };
+  return { revision, ...result };
 }
 export async function clearResolvedComments(project: ProjectContext, taskId: string, input: ClearResolvedCommentsInput): Promise<CommentsView> {
   const parsed = parseInput(clearInput, input);
@@ -140,11 +144,4 @@ export async function removeComment(project: ProjectContext, taskId: string, inp
     return { changed: true, result: undefined };
   });
   return { revision };
-}
-export function commentStaleness(sidecar: Pick<CommentsView, 'comments'>, current: { taskRevision: number; artboards: Map<string, { artboardRevision: number; nodeIds: Set<string> }> }): Map<string, boolean> {
-  return new Map(sidecar.comments.map(comment => {
-    const anchor = comment.anchor;
-    const board = current.artboards.get(anchor.artboardId);
-    return [comment.id, !board || anchor.baseTaskRevision !== current.taskRevision || anchor.baseArtboardRevision !== board.artboardRevision || (anchor.nodeId !== undefined && !board.nodeIds.has(anchor.nodeId))];
-  }));
 }

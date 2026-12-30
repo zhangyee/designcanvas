@@ -19,13 +19,24 @@ export class BrowserConnections {
   private readonly pending = new Map<string, Connection>();
   constructor(private readonly ttlMs = 60_000) {}
 
-  create() {
+  private register(entry: Omit<Connection, 'expires'>) {
     const now = Date.now();
     for (const [id, entry] of this.pending) if (entry.expires <= now) this.pending.delete(id);
     if (this.pending.size >= 128) throw new DesignCanvasError('BROWSER_CONNECT_BUSY', 'Too many pending Studio browser connections. Retry shortly.', { retryable: true });
     const id = randomUUID();
+    this.pending.set(id, { ...entry, expires: now + this.ttlMs });
+    return id;
+  }
+
+  // The single-use /open token already authenticates a system browser.
+  // This ID only tracks its /session acknowledgement and cannot redeem a cookie.
+  trackLaunch(taskId: string) {
+    return this.register({ taskId });
+  }
+
+  create() {
     const proof = secret();
-    this.pending.set(id, { proof, expires: now + this.ttlMs });
+    const id = this.register({ proof });
     return { id, cookie: `${this.cookieName(id)}=${proof}; Path=/connect/redeem; Max-Age=${Math.ceil(this.ttlMs / 1000)}; HttpOnly; SameSite=Strict` };
   }
 

@@ -15,7 +15,25 @@ test('the canvas label tracks saved versions, drafts, and a restored version', a
   await expect(versionButton).toHaveText('v1.0.0');
 
   const saved = await readTask();
-  await core.createSnapshot(project, taskId, 'Before add', saved.taskRevision);
+  const brief = await core.readBriefObject(core.openTask(project, taskId), saved.briefObject!);
+  await core.applyTransaction(project, {
+    schemaVersion: 1, taskId, baseTaskRevision: saved.taskRevision,
+    operations: [{ type: 'brief.set', brief: { ...brief, goal: 'Include a new artboard', confirmed: false }, designScope: 'artboard' }],
+  });
+  const written = await readTask();
+  const { reviewId } = written.briefTarget!;
+  await (await taskAction(page, 'Review brief')).click();
+  const review = page.getByRole('dialog', { name: 'Design brief' });
+  await expect(review.getByRole('heading', { name: 'Design brief · v1.1.0' })).toBeVisible();
+  await expect(review.getByText('Awaiting confirmation')).toBeVisible();
+  await expect(versionButton).toHaveText('v1.0.0');
+  await review.getByRole('button', { name: 'Close brief' }).click();
+  await core.applyTransaction(project, {
+    schemaVersion: 1, taskId, baseTaskRevision: written.taskRevision,
+    operations: [{ type: 'brief.set', brief: { ...brief, goal: 'Include a new artboard', confirmed: true }, briefReviewId: reviewId }],
+  });
+  const confirmed = await readTask();
+  await core.createSnapshot(project, taskId, 'Before add', confirmed.taskRevision);
   const backedUp = await readTask();
   await core.applyTransaction(project, {
     schemaVersion: 1,
@@ -27,7 +45,7 @@ test('the canvas label tracks saved versions, drafts, and a restored version', a
       artboard: { ...design.artboard, id: crypto.randomUUID(), name: 'Third' },
     }],
   });
-  await expect(versionButton).toHaveText('v1.0.0 · Draft');
+  await expect(versionButton).toHaveText('v1.1.0 · Draft');
   await expect(artboards).toHaveCount(3);
 
   await page.setViewportSize({ width: 650, height: 850 });
@@ -40,7 +58,7 @@ test('the canvas label tracks saved versions, drafts, and a restored version', a
   await page.getByRole('button', { name: 'Close properties' }).click();
 
   const draft = await readTask();
-  await core.createSnapshot(project, taskId, 'Add a third artboard', draft.taskRevision, 'artboard');
+  await core.createSnapshot(project, taskId, 'Add a third artboard', draft.taskRevision, 'artboard', reviewId);
   await expect(versionButton).toHaveText('v1.1.0');
   await versionButton.click();
 
@@ -65,4 +83,6 @@ test('the canvas label tracks saved versions, drafts, and a restored version', a
   await expect(latest).not.toContainText('Current canvas');
   await page.keyboard.press('Escape');
   await expect(versionButton).toBeFocused();
+  await (await taskAction(page, 'Review brief')).click();
+  await expect(review.getByRole('heading', { name: 'Design brief · v1.0.0' })).toBeVisible();
 });

@@ -17,6 +17,8 @@ export function createEditor(container: HTMLElement, document: ArtboardDocumentV
     canvas: { scripts: [], styles: [] },
   });
   editor.on('canvas:frame:load:body', ({ el }: { el: HTMLIFrameElement }) => recordRenderedFrame(el, document));
+  editor.Keymaps.remove('core:undo');
+  editor.Keymaps.remove('core:redo');
   const project = canonicalToGrapes(document);
   const rawCss = typeof project.styles === 'string' ? project.styles : undefined;
   if (rawCss !== undefined) project.styles = [];

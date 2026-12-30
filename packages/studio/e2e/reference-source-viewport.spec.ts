@@ -9,7 +9,7 @@ test('source wheel classification and native gestures preserve the cursor withou
   await viewport.dispatchEvent('wheel', { deltaX: 3.5, deltaY: 10.5 });
   await expect.poll(() => transform(page)).toEqual({ ...before, x: before.x - 3.5, y: before.y - 10.5 });
   const point = { x: 240, y: 260 }; const pan = await transform(page);
-  await viewport.dispatchEvent('wheel', { deltaX: 0, deltaY: -120, clientX: point.x, clientY: point.y });
+  await viewport.dispatchEvent('wheel', { deltaX: 0, deltaMode: 1, deltaY: -1, clientX: point.x, clientY: point.y });
   await expect.poll(async () => (await transform(page)).zoom).toBeCloseTo(Math.exp(.18), 5);
   const zoomed = await transform(page);
   expect((point.x - zoomed.x) / zoomed.zoom).toBeCloseTo((point.x - pan.x) / pan.zoom, 3);
@@ -180,4 +180,18 @@ test('same-frame document replacement releases only its native gesture owner', a
   expect(await transform(page)).toEqual(parentStart);
   await viewport.dispatchEvent('gestureend'); await viewport.dispatchEvent('wheel', { deltaX: 4.5, deltaY: 11.5 });
   await expect.poll(() => transform(page)).toEqual({ ...parentStart, x: parentStart.x - 4.5, y: parentStart.y - 11.5 });
+});
+
+test('fast vertical pixel scrolling always pans, even across the old notch threshold', async ({ page, design }) => {
+  await design.open({ properties: false });
+  const viewport = page.locator('.canvas-viewport');
+  const before = await transform(page);
+  let y = before.y;
+  for (const deltaY of [12, 39, 40, 45, 120, -150, -45]) {
+    await viewport.dispatchEvent('wheel', { deltaY, deltaMode: 0, clientX: 32, clientY: 400 });
+    y -= deltaY;
+    expect(await transform(page)).toEqual({ ...before, y });
+  }
+  await viewport.dispatchEvent('wheel', { deltaY: -45, metaKey: true, clientX: 32, clientY: 400 });
+  await expect.poll(async () => (await transform(page)).zoom).toBeCloseTo(Math.exp(.45), 4);
 });

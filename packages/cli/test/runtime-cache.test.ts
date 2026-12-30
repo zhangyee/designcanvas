@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, readFile, writeFile, cp, rm, chmod, stat, realpath, rename, readdir, symlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { afterEach, expect, it, vi } from 'vitest';
 import { service } from '../../server/test/fixture.js';
 import { interceptPublisherBridge } from './fixtures/publisher-bridge.js';
@@ -190,4 +190,42 @@ it('refuses linked source template ancestors instead of adopting bytes outside i
   await writeFile(join(source, 'package.json'), '{"name":"designcanvas","private":true,"workspaces":["packages/*"]}'); execFileSync('git', ['init', '-q', source]);
   const result = await childPrepare({ ...f, skillRoot: source, mode: 'source' }, false, join(source, 'packages/cli/dist/bootstrap.mjs'));
   expect(result.code).toBe(1); expect(result.stderr).toContain('DISTRIBUTION_SYMLINK'); expect(await stat(join(f.projectRoot, '.designcanvas')).catch(() => null)).toBeNull();
+});
+
+async function sandboxPrepare(deny: string, existingCache = false) {
+  const f = await fixture();
+  if (existingCache) await mkdir(join(f.root, 'Library/Caches/DesignCanvas/packages'), { recursive: true, mode: 0o700 });
+  const env = { ...process.env, HOME: f.root, DESIGNCANVAS_RUNTIME_ROOT: f.runtimeStateRoot };
+  const entry = join(f.skillRoot, 'scripts/designcanvas.mjs');
+  const args = ['-p', '(version 1)(allow default)' + deny, process.execPath, entry, 'prepare', '--project', f.projectRoot, '--json'];
+  const { status: code, stdout, stderr } = spawnSync('/usr/bin/sandbox-exec', args, { env, encoding: 'utf8', timeout: 10_000 });
+  expect(stdout, stderr).not.toBe('');
+  return { f, code, stderr, envelope: JSON.parse(stdout) };
+}
+
+it.runIf(process.platform === 'darwin').each([
+  '(deny sysctl-read (sysctl-name "kern.bootsessionuuid"))',
+  '(deny process-exec (literal "/usr/sbin/sysctl"))',
+])('prepares an installed Skill with a restricted boot UUID under %s', async deny => {
+  const { f, code, stderr, envelope } = await sandboxPrepare(deny);
+  expect(code, stderr).toBe(0);
+  expect(envelope).toMatchObject({ ok: true, data: { prepared: true } });
+  expect(await stat(join(f.projectRoot, '.designcanvas/project.json'))).toBeTruthy();
+});
+
+it.runIf(process.platform === 'darwin')('reports a denied start-time probe through the installed Skill without preparing the project', async () => {
+  const { f, code, stderr, envelope } = await sandboxPrepare('(deny process-exec (literal "/usr/bin/osascript"))');
+  expect(code).toBe(1);
+  expect(envelope.error).toMatchObject({ code: 'LOCK_IDENTITY_UNAVAILABLE', retryable: true, message: expect.stringMatching(/proc_pidinfo/) });
+  expect(stderr).toContain(envelope.error.message);
+  expect(stderr).not.toContain(f.root);
+  expect(await stat(join(f.projectRoot, '.designcanvas')).catch(() => null)).toBeNull();
+});
+
+it.runIf(process.platform === 'darwin').each([false, true])('distinguishes private cache write denial from a process identity failure (existing cache: %s)', async existing => {
+  const { f, code, stderr, envelope } = await sandboxPrepare('(deny file-write* (regex #"/Library/Caches/DesignCanvas(/|$)"))', existing);
+  expect(code).toBe(1);
+  expect(envelope.error).toMatchObject({ code: 'DISTRIBUTION_CACHE_PERMISSION', message: expect.stringMatching(/cache/) });
+  expect(stderr).not.toContain(f.root);
+  expect(await stat(join(f.projectRoot, '.designcanvas')).catch(() => null)).toBeNull();
 });

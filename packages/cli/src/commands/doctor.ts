@@ -6,7 +6,7 @@ import { getHeapStatistics } from 'node:v8';
 import { join } from 'node:path';
 import { release } from 'node:os';
 import { z } from 'zod';
-import { ArtboardDocumentV1Schema, BriefV1Schema, DesignCanvasError, readProcessIdentities, RevisionHistoryV1Schema, TaskManifestV1Schema, UuidSchema, validProcessIdentity } from '@designcanvas/core';
+import { ArtboardDocumentV1Schema, BriefV1Schema, DesignCanvasError, processIdentityChanged, readProcessIdentities, RevisionHistoryV1Schema, TaskManifestV1Schema, UuidSchema, validProcessIdentity } from '@designcanvas/core';
 import type { JsonValue, ProcessIdentity, ProjectContext, TaskManifestV1 } from '@designcanvas/core';
 import { CommandInput } from './schema.js';
 import type { Command } from './index.js';
@@ -159,7 +159,7 @@ export async function diagnose(project: ProjectContext) {
       const response = await fetch('http://127.0.0.1:' + descriptor.port + '/health', { headers: { authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(1000), redirect: 'error' });
       const health = await response.json() as Record<string, unknown>;
       const identity = (await readProcessIdentities([descriptor.pid])).get(descriptor.pid);
-      if (!response.ok || health.projectHash !== project.projectHash || !alive || health.pid !== descriptor.pid || health.instanceId !== descriptor.instanceId || health.startedAt !== descriptor.startedAt || !identity || !descriptor.processIdentity || identity.bootId !== descriptor.processIdentity.bootId || identity.startedAt !== descriptor.processIdentity.startedAt) add('server-health', 'fail', 'RUNTIME_IDENTITY_MISMATCH', 'Stop and clear stale runtime state; never signal a PID from the descriptor');
+      if (!response.ok || health.projectHash !== project.projectHash || !alive || health.pid !== descriptor.pid || health.instanceId !== descriptor.instanceId || health.startedAt !== descriptor.startedAt || !identity || !descriptor.processIdentity || processIdentityChanged(identity, descriptor.processIdentity)) add('server-health', 'fail', 'RUNTIME_IDENTITY_MISMATCH', 'Stop and clear stale runtime state; never signal a PID from the descriptor');
       else add('server-health', 'pass', 'LOCALHOST_HEALTHY', 'No action needed');
     } catch { add('server-health', 'fail', 'SERVER_UNHEALTHY', 'Stop and clear stale runtime state, then run open'); }
   }

@@ -408,7 +408,7 @@ export function stylesheetFromProject(value: unknown): string {
     } catch (error) { if (error instanceof DesignCanvasError) throw error; return ''; }
   }).join('');
 }
-function declarations(input: string, removeProjectedHiddenOverride = false): Pick<DesignComponent, 'style' | 'dcStyleOrder'> {
+export function inlineDeclarations(input: string, removeProjectedHiddenOverride = false): Pick<DesignComponent, 'style' | 'dcStyleOrder'> {
   const result: Record<string, string | string[]> = Object.create(null) as Record<string, string | string[]>;
   const order: string[] = [];
   const ast = parseCss(sanitizeDesignCss(input, 'declarationList'), { context: 'declarationList', parseCustomProperty: true });
@@ -467,12 +467,12 @@ export function sanitizeDesignHtml(input: string, elementType?: (tagName: string
     if (!isDesignTag(node.tagName)) return [];
     const type = elementType?.(node.tagName, node.namespaceURI);
     const raw = Object.fromEntries(node.attrs.map(attribute => [attribute.name, attribute.value]));
-    return [{ ...(type ? { type } : {}), tagName: node.tagName, attributes: sanitizeAttributes(raw, node.tagName), ...(raw.style ? declarations(raw.style, Boolean(projectionBody && raw['data-dc-hidden'] === 'true')) : {}), components: node.childNodes.flatMap(convert) }];
+    return [{ ...(type ? { type } : {}), tagName: node.tagName, attributes: sanitizeAttributes(raw, node.tagName), ...(raw.style ? inlineDeclarations(raw.style, Boolean(projectionBody && raw['data-dc-hidden'] === 'true')) : {}), components: node.childNodes.flatMap(convert) }];
   };
   const components = convert(document);
   const rawBody = body && 'attrs' in body ? Object.fromEntries(body.attrs.map(attr => [attr.name, attr.value])) : {};
   const bodyAttributes = sanitizeAttributes(rawBody, 'body');
-  const bodyStyle = rawBody.style ? declarations(rawBody.style, Boolean(projectionBody && rawBody['data-dc-hidden'] === 'true')) : {};
+  const bodyStyle = rawBody.style ? inlineDeclarations(rawBody.style, Boolean(projectionBody && rawBody['data-dc-hidden'] === 'true')) : {};
   const wrapper = Object.keys(bodyAttributes).length || Object.keys(bodyStyle.style ?? {}).length ? { type: 'wrapper', attributes: bodyAttributes, ...bodyStyle, components } : undefined;
   return { components, css: css.filter(Boolean).join(''), ...(wrapper ? { wrapper } : {}) };
 }

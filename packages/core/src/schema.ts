@@ -11,6 +11,11 @@ export const JsonValueSchema: z.ZodType<JsonValue> = z.lazy(() => z.union([
 export const UuidSchema = z.string().uuid();
 export const Sha256Schema = z.string().regex(/^[a-f0-9]{64}$/);
 export const DesignScopeSchema = z.enum(['canvas', 'artboard', 'element']);
+const BriefTargetSchema = z.object({
+  version: z.string().regex(/^v[1-9]\d*\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/),
+  scope: DesignScopeSchema,
+  reviewId: UuidSchema,
+}).strict();
 const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const text = z.string().min(1);
 const size = z.number().finite().positive();
@@ -128,6 +133,7 @@ export const TaskManifestV1Schema = z.object({
   taskRevision: revision,
   name: text,
   briefObject: Sha256Schema.nullable(),
+  briefTarget: BriefTargetSchema.optional(),
   historyObject: Sha256Schema.optional(),
   assets: z.array(AssetReferenceV1Schema).optional(),
   // Optional V1 extension. Old strict clients must reject these manifests, never strip/write them.
@@ -154,6 +160,9 @@ export const TaskManifestV1Schema = z.object({
   }
   unique(manifest.snapshots.map(snapshot => snapshot.id), ['snapshots']);
   unique((manifest.assets ?? []).map(asset => asset.object), ['assets']);
+  if (manifest.briefTarget && !manifest.briefObject) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['briefTarget'], message: 'A brief target requires a saved brief' });
+  }
   unique((manifest.canvasItems ?? []).map(item => item.id), ['canvasItems']);
   if (manifest.variants.some(variant => variant.number >= manifest.nextVariantNumber)) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['nextVariantNumber'], message: 'Next variant number must exceed existing numbers' });
@@ -196,7 +205,7 @@ export const TransactionOperationV1Schema = z.union([z.object({
   z.object({ type: z.literal('asset.import'), encoding: z.literal('base64'), mediaType: AssetMediaTypeV1Schema, data: z.union([z.custom<PreparedAsset>(isPreparedAsset), z.string().min(1).max(MAX_BASE64_CHUNK_BYTES), z.array(z.string().min(1).max(MAX_BASE64_CHUNK_BYTES)).min(1).max(500_000_000)]) }).strict(),
   z.object({ type: z.literal('asset.release'), object: Sha256Schema }).strict(),
   z.object({ type: z.literal('task.rename'), name: text }).strict(),
-  z.object({ type: z.literal('brief.set'), brief: BriefV1Schema }).strict(),
+  z.object({ type: z.literal('brief.set'), brief: BriefV1Schema, designScope: DesignScopeSchema.optional(), briefReviewId: UuidSchema.optional() }).strict(),
   z.object({ type: z.literal('variant.create'), variantId: UuidSchema, name: text.optional(), artboards: z.array(ArtboardDocumentV1Schema) }).strict(),
   z.object({ type: z.literal('variant.rename'), variantId: UuidSchema, name: text }).strict(),
   z.object({ type: z.literal('variant.delete'), variantId: UuidSchema }).strict(),
@@ -204,7 +213,7 @@ export const TransactionOperationV1Schema = z.union([z.object({
   z.object({ type: z.literal('artboard.reorder'), variantId: UuidSchema, artboardIds: z.array(UuidSchema).max(30) }).strict(),
   z.object({ type: z.literal('artboard.replace'), artboard: ArtboardDocumentV1Schema }).strict(),
   z.object({ type: z.literal('artboard.delete'), artboardId: UuidSchema }).strict(),
-  z.object({ type: z.literal('snapshot.create'), snapshotId: UuidSchema, name: text, designScope: DesignScopeSchema.optional() }).strict()
+  z.object({ type: z.literal('snapshot.create'), snapshotId: UuidSchema, name: text, designScope: DesignScopeSchema.optional(), briefReviewId: UuidSchema.optional() }).strict()
     .refine(({ name, designScope }) => designScope === undefined || name.trim().length > 0, { path: ['name'], message: 'Design checkpoint name must not be blank' }),
   z.object({ type: z.literal('snapshot.restore'), snapshotId: UuidSchema }).strict(),
   z.object({ type: z.literal('snapshot.pin'), snapshotId: UuidSchema, pinned: z.boolean() }).strict(),
@@ -247,6 +256,10 @@ export interface DesignVersionSummary {
   scope?: DesignScope;
   capturedTaskRevision?: number;
 }
+export type BriefVersion =
+  | { status: 'draft' | 'stale'; version: string; scope: DesignScope; reviewId: string }
+  | { status: 'published'; version: string; scope: DesignScope; snapshotId: string }
+  | { status: 'unassigned'; version: string; scope: DesignScope };
 
 /** A presentation DTO, never accepted by the transaction engine. Newer bytes
  * are read through a separate common-field schema, not the writable V1 parser. */
@@ -255,6 +268,7 @@ export type TaskReadView = Omit<TaskManifestV1, 'schemaVersion'> & {
   readOnly?: true;
   upgradeNotice?: string;
   designVersion?: DesignVersionSummary;
+  briefVersion?: BriefVersion;
   designVersions?: DesignVersionEntry[];
 };
 // Presentation-only nested records tolerate future metadata. The writable V1

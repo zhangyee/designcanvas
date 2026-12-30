@@ -56,6 +56,12 @@ export function createStudioClient(fetcher: typeof fetch = fetch, expectedTaskId
     async artboard(id: string) { return (await command<{ artboard: ArtboardDocumentV1 }>('context', { artboardId: id })).artboard; },
     projectionUrl(id: string) { return `/tasks/${encodeURIComponent(authenticated().taskId)}/artboards/${encodeURIComponent(id)}/projection`; },
     async projectionHtml(id: string) { return responseText(await responseFor(`/tasks/${encodeURIComponent(authenticated().taskId)}/artboards/${encodeURIComponent(id)}/projection`)); },
+    async cancelDrawing(drawingId: string) {
+      return request<{ cancelled: boolean }>('/drawing/cancel', { method: 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': authenticated().csrf }, body: JSON.stringify({ drawingId }) });
+    },
+    async drawingSeen(drawingId: string, count: number) {
+      await request('/drawing/seen', { method: 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': authenticated().csrf }, body: JSON.stringify({ drawingId, count }) });
+    },
     eventsUrl(revision: number) { return `/events?taskId=${encodeURIComponent(authenticated().taskId)}&afterRevision=${revision}`; },
     command,
   };

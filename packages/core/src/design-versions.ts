@@ -3,8 +3,8 @@ import { ZodError } from 'zod';
 import { DesignCanvasError } from './errors.js';
 import { getObject } from './object-store.js';
 import type { TaskContext } from './paths.js';
-import { ArtboardDocumentV1Schema, parseWritableManifest } from './schema.js';
-import type { DesignScope, DesignVersionEntry, DesignVersionSummary, SnapshotV1, TaskManifestV1 } from './schema.js';
+import { ArtboardDocumentV1Schema, BriefV1Schema, parseWritableManifest } from './schema.js';
+import type { BriefVersion, DesignScope, DesignVersionEntry, DesignVersionSummary, SnapshotV1, TaskManifestV1 } from './schema.js';
 
 const scopeLabels = { canvas: 'Canvas', artboard: 'Artboard', element: 'Element' } satisfies Record<DesignScope, string>;
 const versionName = /^(v([1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)) · (Canvas|Artboard|Element) · (\S[\s\S]*)$/;
@@ -18,7 +18,7 @@ export function designVersionEntry(snapshot: SnapshotV1): DesignVersionEntry | u
   };
 }
 
-export function designSnapshotName(snapshots: SnapshotV1[], scope: DesignScope, title: string): string {
+export function nextDesignVersion(snapshots: SnapshotV1[], scope: DesignScope): string {
   let previous: { major: bigint; minor: bigint; patch: bigint } | undefined;
   for (const snapshot of snapshots) {
     const name = snapshot.kind === 'manual' ? snapshot.name?.match(versionName) : undefined;
@@ -40,19 +40,62 @@ export function designSnapshotName(snapshots: SnapshotV1[], scope: DesignScope, 
       case 'element': version = `${major}.${minor}.${patch + 1n}`; break;
     }
   }
-  return `v${version} · ${scopeLabels[scope]} · ${title.trim()}`;
+  return `v${version}`;
 }
 
-type CanvasState = Pick<TaskManifestV1, 'taskRevision' | 'designVersionBaseId' | 'variants' | 'canvasItems'>;
+export function designSnapshotName(snapshots: SnapshotV1[], scope: DesignScope, title: string): string {
+  return `${nextDesignVersion(snapshots, scope)} · ${scopeLabels[scope]} · ${title.trim()}`;
+}
+
+export function isDesignSnapshotName(name: string): boolean {
+  return versionName.test(name);
+}
+
+type CanvasState = Pick<TaskManifestV1, 'taskRevision' | 'designVersionBaseId' | 'variants' | 'canvasItems' | 'briefObject' | 'briefTarget'>;
 type ArtboardRef = TaskManifestV1['variants'][number]['artboards'][number];
 
-async function readVersionObject<T>(task: TaskContext, object: string, parse: (value: unknown) => T): Promise<T | undefined> {
+export async function readVersionObject<T>(task: TaskContext, object: string, parse: (value: unknown) => T): Promise<T | undefined> {
   try { return parse(JSON.parse(Buffer.from(await getObject(task, object)).toString())); }
   catch (error) {
     if (error instanceof SyntaxError || error instanceof ZodError) return undefined;
     if (error instanceof DesignCanvasError && ['OBJECT_NOT_FOUND', 'OBJECT_CORRUPT', 'SCHEMA_TOO_NEW'].includes(error.code)) return undefined;
     throw error;
   }
+}
+
+export async function readBriefObject(task: TaskContext, object: string) {
+  return BriefV1Schema.parse(JSON.parse(Buffer.from(await getObject(task, object)).toString()));
+}
+
+export async function readSnapshotManifest(task: TaskContext, snapshot: SnapshotV1): Promise<TaskManifestV1 | undefined> {
+  const state = await readVersionObject(task, snapshot.manifestObject, parseWritableManifest);
+  return state?.taskId === task.taskId && state.taskRevision === snapshot.taskRevision ? state : undefined;
+}
+
+function briefTargetVersion(canvas: CanvasState, snapshots: SnapshotV1[]): BriefVersion | undefined {
+  const target = canvas.briefTarget;
+  if (!target) return undefined;
+  const status = target.version === nextDesignVersion(snapshots, target.scope) ? 'draft' : 'stale';
+  return { ...target, status };
+}
+
+export async function resolveBriefVersion(
+  canvas: CanvasState,
+  snapshots: SnapshotV1[],
+  readCapture: (snapshot: SnapshotV1) => Promise<TaskManifestV1 | undefined>,
+  target = briefTargetVersion(canvas, snapshots),
+): Promise<BriefVersion | undefined> {
+  if (!canvas.briefObject || target) return target;
+  const preferred = snapshots.find(snapshot => snapshot.id === canvas.designVersionBaseId);
+  const candidates = snapshots.filter(snapshot => snapshot !== preferred).reverse();
+  if (preferred) candidates.unshift(preferred);
+  for (const snapshot of candidates) {
+    const entry = designVersionEntry(snapshot);
+    if (entry && (await readCapture(snapshot))?.briefObject === canvas.briefObject) {
+      return { status: 'published', version: entry.version, scope: entry.scope, snapshotId: entry.snapshotId };
+    }
+  }
+  return { status: 'unassigned', version: nextDesignVersion(snapshots, 'canvas'), scope: 'canvas' };
 }
 
 async function designArtboard(task: TaskContext, reference: ArtboardRef) {
@@ -91,6 +134,7 @@ function compareCanvas(task: TaskContext, current: CanvasState) {
 export async function resolveDesignVersions(task: TaskContext, canvas: CanvasState, snapshots: SnapshotV1[], includeHistory = false): Promise<{
   designVersion: DesignVersionSummary;
   designVersions?: DesignVersionEntry[];
+  briefVersion?: BriefVersion;
 }> {
   const versions = snapshots.flatMap(snapshot => {
     const entry = designVersionEntry(snapshot);
@@ -100,8 +144,7 @@ export async function resolveDesignVersions(task: TaskContext, canvas: CanvasSta
   const readCapture = (snapshot: SnapshotV1) => {
     let captured = capturedStates.get(snapshot.id);
     if (!captured) {
-      captured = readVersionObject(task, snapshot.manifestObject, parseWritableManifest).then(state =>
-        state?.taskId === task.taskId && state.taskRevision === snapshot.taskRevision ? state : undefined);
+      captured = readSnapshotManifest(task, snapshot);
       capturedStates.set(snapshot.id, captured);
     }
     return captured;
@@ -132,6 +175,11 @@ export async function resolveDesignVersions(task: TaskContext, canvas: CanvasSta
     const { version, snapshotId, title, scope, capturedTaskRevision } = base;
     designVersion = { status: exact ? 'version' : 'draft', label: exact ? version : `${version} · Draft`, version, snapshotId, title, scope, capturedTaskRevision };
   }
+  const briefTarget = briefTargetVersion(canvas, snapshots);
+  if (!exact && briefTarget?.status === 'draft') {
+    const { version, scope } = briefTarget;
+    designVersion = { status: 'draft', label: `${version} · Draft`, version, scope, snapshotId: base?.snapshotId ?? null };
+  }
   if (!includeHistory) return { designVersion };
   const designVersions: DesignVersionEntry[] = [];
   for (const { snapshot, entry } of versions) {
@@ -139,5 +187,6 @@ export async function resolveDesignVersions(task: TaskContext, canvas: CanvasSta
     const artboards = captured?.variants.reduce((count, variant) => count + variant.artboards.length, 0);
     designVersions.push({ ...entry, ...(artboards === undefined ? {} : { artboards }) });
   }
-  return { designVersion, designVersions };
+  const briefVersion = await resolveBriefVersion(canvas, snapshots, readCapture, briefTarget);
+  return { designVersion, designVersions, ...(briefVersion ? { briefVersion } : {}) };
 }

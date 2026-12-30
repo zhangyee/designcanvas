@@ -1,8 +1,11 @@
 import type { ArtboardDocumentV1, CanvasItemV1 } from '@designcanvas/core';
 import type { StudioState } from '../state/studio-store.js';
 export type CanvasTool = 'select' | 'hand' | 'text' | 'artboard' | 'note';
+export const toolKeys = { select: 'V', hand: 'H', text: 'T', artboard: 'A', note: 'N', comment: 'C' } as const;
+export const shortcutTools = new Map(Object.entries(toolKeys).map(([tool, key]) => [key.toLowerCase(), tool as keyof typeof toolKeys]));
 export function inputOwnsKey(event: KeyboardEvent) {
-  return event.isComposing || event.keyCode === 229 || event.defaultPrevented || (event.target instanceof Element && !!event.target.closest('input,textarea,select,[contenteditable=true],[role=dialog],[role=menu]')) || !!document.querySelector('[role=dialog]:not([hidden]),[aria-modal=true]');
+  const target = event.target instanceof HTMLIFrameElement ? event.target.contentDocument?.activeElement : event.target instanceof Element ? event.target : null;
+  return event.isComposing || event.keyCode === 229 || event.defaultPrevented || !!target?.closest('input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=dialog],[role=menu]') || !!document.querySelector('[role=dialog]:not([hidden]),[aria-modal=true]');
 }
 export function artboardCreationReason(state: StudioState): string | undefined {
   if (!state.briefConfirmed) return 'Confirm the design brief in your agent conversation before creating artboards.';

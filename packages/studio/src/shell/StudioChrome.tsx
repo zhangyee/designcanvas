@@ -1,5 +1,5 @@
 import type { CanvasPresentation } from '../panels/ExportPanel.js';
-import { artboardCreationReason, type CanvasTool } from '../canvas/canvas-tools.js';
+import { artboardCreationReason, toolKeys, type CanvasTool } from '../canvas/canvas-tools.js';
 import { useEffect, useRef, useState } from 'react';
 import type { StudioStore, StudioState } from '../state/studio-store.js';
 import { useDismiss } from '../canvas/useDismiss.js';
@@ -31,12 +31,19 @@ export function StudioChrome({ store, state, onProperties, onReviewBrief, dockOp
         <span>{version.label}</span>
       </button>}
       <span className="chrome-divider" />
-      <button aria-label="Undo" title="Undo" disabled={!state.canUndo || blocked} onClick={() => { void store.undo(); }}><Icon name="undo" /></button>
-      <button aria-label="Redo" title="Redo" disabled={!state.canRedo || blocked} onClick={() => { void store.redo(); }}><Icon name="redo" /></button>
-      <button aria-label="Select" title="Select" aria-pressed={!commentMode && tool === 'select'} onClick={() => onTool('select')}><Icon name="select" /></button>
-      <button aria-label="Hand" title="Hand" aria-pressed={!commentMode && tool === 'hand'} onClick={() => onTool('hand')}><Icon name="hand" /></button>
-      {(['text', 'artboard', 'note'] as const).map(value => <button key={value} aria-label={`${value[0]!.toUpperCase() + value.slice(1)} tool`} title={value === 'artboard' ? artboardCreationReason(state) ?? 'Artboard (A)' : value === 'text' ? 'Text (T)' : 'Note (N)'} disabled={blocked || !state.manifest} aria-pressed={!commentMode && tool === value} onClick={() => onTool(value)}><Icon name={value} /></button>)}
-      {state.manifest && !state.manifest.readOnly && <button aria-label="Comments" title="Comments" aria-pressed={commentMode} onClick={onComments}><Icon name="comment" /></button>}
+      <button aria-label="Undo" title="Undo (⌘/Ctrl Z)" aria-keyshortcuts="Meta+Z Control+Z" disabled={!state.canUndo || blocked} onClick={() => { void store.undo(); }}><Icon name="undo" /></button>
+      <button aria-label="Redo" title="Redo (⌘/Ctrl Shift Z)" aria-keyshortcuts="Meta+Shift+Z Control+Shift+Z" disabled={!state.canRedo || blocked} onClick={() => { void store.redo(); }}><Icon name="redo" /></button>
+      {(['select', 'hand', 'text', 'artboard', 'note', 'comment'] as const).map(value => {
+        if (value === 'comment' && (!state.manifest || state.manifest.readOnly)) return null;
+        const label = value === 'comment' ? 'Comments' : value[0]!.toUpperCase() + value.slice(1);
+        const creation = value === 'text' || value === 'artboard' || value === 'note';
+        const reason = value === 'artboard' && artboardCreationReason(state);
+        return <button key={value} aria-label={creation ? label + ' tool' : label}
+          title={reason || label + ' (' + toolKeys[value] + ')'} aria-keyshortcuts={toolKeys[value]}
+          disabled={creation && (blocked || !state.manifest)}
+          aria-pressed={value === 'comment' ? commentMode : !commentMode && tool === value}
+          onClick={() => value === 'comment' ? onComments() : onTool(value)}><Icon name={value} /></button>;
+      })}
     </div>
     <div hidden={!menu} ref={panel} className={`studio-popover studio-popover-${menu}`} role="dialog" aria-label={menu === 'task' ? 'Task actions' : menu === 'export' ? 'Export design' : 'Design versions'}>
       {menu === 'task' && <>

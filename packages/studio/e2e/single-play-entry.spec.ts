@@ -30,7 +30,7 @@ test('interactive boards retain Focus then Export and global fullscreen preserve
     expect(await header.getByRole('button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label')))).toEqual([`Focus ${name}`, `Export ${name}`]);
   }
   const focus = page.getByRole('button', { name: 'Focus Page', exact: true }); await focus.click();
-  await expect(page.getByRole('dialog', { name: 'Artboard focus preview' })).toBeVisible(); await page.keyboard.press('Escape'); await expect(focus).toBeFocused();
+  await expect(page.getByRole('dialog', { name: 'Prototype preview' })).toBeVisible(); await page.keyboard.press('Escape'); await expect(focus).toBeFocused();
   await page.locator('.gjs-frame').evaluate(frame => frame.setAttribute('data-identity', 'retained'));
   const play = page.getByRole('button', { name: 'Preview prototype', exact: true }); await play.click();
   const preview = page.getByRole('dialog', { name: 'Prototype preview' }); await expect(preview).toHaveAttribute('data-mode', 'fullscreen');
@@ -73,4 +73,44 @@ test('global Play is disabled while no artboard is active', async ({ page, desig
     release(); await expect(play).toBeEnabled();
     expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(1);
   } finally { release(); }
+});
+
+test('Focus starts the shared player at an inactive board without changing the next Play entry', async ({ page, design }) => {
+  const task = await core.readTask(design.project, design.taskId);
+  const second = task.variants[0]!.artboards[1]!;
+  await core.applyTransaction(design.project, {
+    schemaVersion: 1, taskId: design.taskId, baseTaskRevision: 1,
+    operations: [{ type: 'artboard.replace', artboard: {
+      ...design.artboard, id: second.id, name: second.name,
+      interactions: [{ triggerNodeId: ids[0]!, event: 'click', action: { type: 'navigate', targetArtboardId: design.artboard.id } }],
+    } }],
+  });
+  await design.open({ properties: false, view: 'initial' });
+  const before = await page.locator('.canvas-world').getAttribute('style');
+  const focus = page.getByRole('button', { name: 'Focus Second' });
+  await focus.click();
+  const preview = page.getByRole('dialog', { name: 'Prototype preview' });
+  const button = (name: string) => preview.getByRole('button', { name, exact: true });
+  const frame = preview.locator('iframe');
+  await expect(preview).toHaveAttribute('data-mode', 'fullscreen');
+  await expect(button('Switch artboard')).toContainText('2 / 2');
+  await button('Zoom in').click();
+  await expect(button('Fit to window')).toHaveAttribute('aria-pressed', 'false');
+  await button('Fit to window').click();
+  await expect(frame).toHaveAttribute('title', 'Prototype: Second');
+  await frame.contentFrame().getByText('Layer 1', { exact: true }).click();
+  await expect(frame).toHaveAttribute('title', 'Prototype: Page');
+  await button('Back').click();
+  await expect(frame).toHaveAttribute('title', 'Prototype: Second');
+  await button('Previous artboard').click();
+  await expect(frame).toHaveAttribute('title', 'Prototype: Page');
+  await button('Restart').click();
+  await expect(frame).toHaveAttribute('title', 'Prototype: Second');
+  await page.keyboard.press('Escape');
+  await expect(focus).toBeFocused();
+  await expect(page.locator('.canvas-world')).toHaveAttribute('style', before!);
+  await page.getByRole('button', { name: 'Preview prototype' }).click();
+  await expect(frame).toHaveAttribute('title', 'Prototype: Page');
+  await expect(button('Back')).toBeDisabled();
+  expect((await core.readTask(design.project, design.taskId)).taskRevision).toBe(2);
 });
