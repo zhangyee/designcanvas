@@ -4,10 +4,10 @@ import { expect, it, vi } from 'vitest';
 import { service } from '../../server/test/fixture.js';
 import { getRuntime, startServer } from '../../server/src/runtime.js';
 import { execute } from '../src/server-client.js';
-const incompatible = { runtimeDigest: 'f'.repeat(64), commandProtocolVersion: 1, releaseVersion: '0.2.0', sourceRevision: 'a'.repeat(40), buildKind: 'development' };
+const incompatible = { runtimeDigest: 'f'.repeat(64), commandProtocolVersion: 1, releaseVersion: '0.1.0', sourceRevision: 'a'.repeat(40), buildKind: 'development' };
 it('exposes authenticated execution and release identity and reuses exact execution bytes', async () => {
   const s = await service(); const health = await (await s.cli('/health')).json();
-  expect(health).toMatchObject({ runtimeDigest: expect.stringMatching(/^[a-f0-9]{64}$/), commandProtocolVersion: 1, releaseVersion: '0.2.0' });
+  expect(health).toMatchObject({ runtimeDigest: expect.stringMatching(/^[a-f0-9]{64}$/), commandProtocolVersion: 1, releaseVersion: '0.1.0' });
   expect(await startServer(s.project)).toEqual(s.runtime);
 });
 it('rejects incompatible live service before project ensure repairs metadata and preserves its descriptor', async () => {
@@ -30,7 +30,7 @@ it('rejects incompatible live mutation without replacing or stopping the healthy
 });
 it('reuses execution identity after instruction/source metadata changes', async () => {
   const s = await service();
-  const execution = { runtimeDigest: s.runtime.runtimeDigest!, commandProtocolVersion: 1 as const, releaseVersion: '0.2.0' as const, sourceRevision: 'b'.repeat(40), buildKind: 'development' as const };
+  const execution = { runtimeDigest: s.runtime.runtimeDigest!, commandProtocolVersion: 1 as const, releaseVersion: '0.1.0' as const, sourceRevision: 'b'.repeat(40), buildKind: 'development' as const };
   expect(await startServer(s.project, { executionIdentity: execution })).toEqual(s.runtime);
 });
 it('preserves a healthy service with a malformed descriptor instead of reporting offline', async () => {

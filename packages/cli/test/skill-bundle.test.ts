@@ -18,7 +18,7 @@ async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'dc-skill-bundle-')); roots.push(root);
   const runtimeRoot = join(root, 'runtime'); const templateRoot = join(runtimeRoot, 'dist/managed');
   const files: Record<string, string> = {
-    'package.json': JSON.stringify({ name: 'designcanvas-cli', version: '0.2.0', type: 'module', license: 'GPL-3.0-only' }),
+    'package.json': JSON.stringify({ name: 'designcanvas-cli', version: '0.1.0', type: 'module', license: 'GPL-3.0-only' }),
     'dist/bootstrap.mjs': 'export const fixture = true;',
     'dist/bootstrap-runtime-modules.json': '{"schemaVersion":1,"packageLocations":[]}',
     'LICENSE': 'GPL fixture', 'README.md': 'fixture readme', 'dist/bin.js': 'console.log("fixture")',
@@ -41,7 +41,7 @@ async function fixture() {
 it('assembles reproducible complete movable trees from exactly the frozen runtime bytes', async () => {
   const { assembleSkill, sealRuntime, verifySkill } = await api(); const args = await fixture();
   await sealRuntime(args); const first = await assembleSkill(args);
-  expect(first).toMatchObject({ formatVersion: 1, releaseVersion: '0.2.0', ...identity });
+  expect(first).toMatchObject({ formatVersion: 1, releaseVersion: '0.1.0', ...identity });
   expect(first.files.map(file => file.path)).toEqual(expect.arrayContaining(['SKILL.md', 'scripts/workflow.mjs', 'LICENSE', 'runtime/cli/dist/bin.js', 'runtime/cli/dist/studio/index.html', 'runtime/cli/dist/licenses/THIRD_PARTY_NOTICES']));
   expect(first.files.map(file => file.path)).not.toContain('bundle.json');
   expect(first).toEqual(await assembleSkill({ ...args, destination: join(args.root, 'second') }));

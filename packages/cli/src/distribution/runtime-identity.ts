@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { DesignCanvasError } from '@designcanvas/core';
-import { canonicalJSON, executionPath, runtimeDigest, sha256, validateManifest, type DistributionIdentity } from './manifest.js';
-export interface ExecutionIdentity extends DistributionIdentity { runtimeDigest: string; commandProtocolVersion: 1; releaseVersion: '0.2.0' }
+import { canonicalJSON, executionPath, releaseVersion, runtimeDigest, sha256, validateManifest, type DistributionIdentity } from './manifest.js';
+export interface ExecutionIdentity extends DistributionIdentity { runtimeDigest: string; commandProtocolVersion: 1; releaseVersion: typeof releaseVersion }
 export async function executionIdentity(): Promise<ExecutionIdentity> {
   const base = new URL(/* @vite-ignore */ import.meta.url.endsWith('.ts') ? '../../dist/' : './', import.meta.url);
   try {

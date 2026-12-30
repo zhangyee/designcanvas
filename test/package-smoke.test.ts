@@ -8,7 +8,7 @@ it('runs init/status/doctor/open/PNG export from an audited tarball in a clean p
   const result = spawnSync(process.execPath, ['scripts/verify-pack.mjs'], { encoding: 'utf8', timeout: 180000, maxBuffer: 2 * 1024 * 1024 });
   expect(result.status, result.stdout + result.stderr).toBe(0);
   const report = JSON.parse(result.stdout);
-  expect(report).toMatchObject({ schemaVersion: 1, ok: true, releaseVersion: '0.2.0', smoke: { init: 0, status: 0, doctor: 0, open: 0, export: 0, exportCanvas: 0, stop: 0 }, sourceFallback: false, host: 'orca', exportBackend: 'webkit', humanGates: { orca: 'UNRUN', minimumMacOS: 'UNRUN', physicalIntel: 'UNRUN', claudeDesignSkill: 'UNRUN', windows: 'UNRUN', linux: 'UNRUN' } });
+  expect(report).toMatchObject({ schemaVersion: 1, ok: true, releaseVersion: '0.1.0', smoke: { init: 0, status: 0, doctor: 0, open: 0, export: 0, exportCanvas: 0, stop: 0 }, sourceFallback: false, host: 'orca', exportBackend: 'webkit', humanGates: { orca: 'UNRUN', minimumMacOS: 'UNRUN', physicalIntel: 'UNRUN', claudeDesignSkill: 'UNRUN', windows: 'UNRUN', linux: 'UNRUN' } });
   expect(report.runtimeDigest).toMatch(/^[a-f0-9]{64}$/);
   expect(report.sourceRevision).toMatch(/^[a-f0-9]{40}$/);
   expect(['development', 'release']).toContain(report.buildKind);
@@ -30,7 +30,7 @@ it('rejects a tarball whose required distributor permission notice was changed a
 
 it('ships the public CLI with just the compiled WebKit helper and no external runtime dependencies', async () => {
   const cli = JSON.parse(await readFile('packages/cli/package.json', 'utf8'));
-  expect(cli.version).toBe('0.2.0');
+  expect(cli.version).toBe('0.1.0');
   expect(Object.keys({ ...cli.dependencies, ...cli.optionalDependencies, ...cli.peerDependencies })).toEqual([]);
   const pack = spawnSync('npm', ['pack', '--workspace', 'packages/cli', '--dry-run', '--json'], { encoding: 'utf8' });
   expect(pack.status, pack.stderr).toBe(0);

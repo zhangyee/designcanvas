@@ -138,7 +138,7 @@ it('refuses a counterfeit source marker even next to a valid frozen package', as
 });
 it.each(['status', 'doctor', 'stop'].flatMap(command => ['legacy', 'mismatch'].map(kind => [command, kind])))('allows verified %s dispatch to a %s live service without preparing project metadata', async (command, kind) => {
   const { prepareRuntime } = await api();
-  const s = await service({ executionIdentity: kind === 'legacy' ? {} : { runtimeDigest: 'f'.repeat(64), commandProtocolVersion: 1, releaseVersion: '0.2.0', sourceRevision: 'a'.repeat(40), buildKind: 'development' } });
+  const s = await service({ executionIdentity: kind === 'legacy' ? {} : { runtimeDigest: 'f'.repeat(64), commandProtocolVersion: 1, releaseVersion: '0.1.0', sourceRevision: 'a'.repeat(40), buildKind: 'development' } });
   const f = await fixture(); await rm(join(s.project.dataRoot, 'project.json'));
   const result = await prepareRuntime({ ...f, projectRoot: s.project.root, runtimeStateRoot: s.project.runtimeRoot, command: command! });
   expect(result.project).toEqual(s.project); expect(await stat(join(s.project.dataRoot, 'project.json')).catch(() => null)).toBeNull();

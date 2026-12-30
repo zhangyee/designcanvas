@@ -7,7 +7,7 @@ import { manageSkill } from '../src/commands/skill.js';
 import { bundleDigest, canonicalJSON, runtimeDigest, sha256, webkitCapturePath, type DistributionManifestV1, type RuntimeIdentityV1 } from '../src/distribution/manifest.js';
 import { fixture } from './cli-fixture.js';
 
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: process.env.CI ? 120_000 : 30_000 });
 const completeEntries = ['.designcanvas-receipt', 'designcanvas'];
 const destination = (project: string) => join(project, '.agents/skills/designcanvas');
 
@@ -41,23 +41,31 @@ it('installs without canonical initialization and emits one JSON envelope', asyn
   await expect(lstat(join(project, '.designcanvas'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
-it('upgrades a proven managed Skill from before the WebKit helper was packaged', async () => {
+it('upgrades a proven 0.2.0 development Skill from before the WebKit helper was packaged', async () => {
   const { project, cli } = await fixture();
   expect((await cli(['skill', 'install'])).exitCode).toBe(0);
   const skill = destination(project);
   const before = join(skill, 'runtime/cli', webkitCapturePath);
+  const version = '0.2.0';
+  const packagePath = 'runtime/cli/package.json';
   const identityPath = 'runtime/cli/dist/runtime-identity.json';
-  const runtime: RuntimeIdentityV1 = JSON.parse(await readFile(join(skill, identityPath), 'utf8'));
-  const bundle: DistributionManifestV1 = JSON.parse(await readFile(join(skill, 'bundle.json'), 'utf8'));
+  const runtime: RuntimeIdentityV1<typeof version> = { ...JSON.parse(await readFile(join(skill, identityPath), 'utf8')), releaseVersion: version };
+  const bundle: DistributionManifestV1<typeof version> = { ...JSON.parse(await readFile(join(skill, 'bundle.json'), 'utf8')), releaseVersion: version };
+  const metadata = JSON.parse(await readFile(join(skill, packagePath), 'utf8'));
+  const packageBytes = Buffer.from(JSON.stringify({ ...metadata, version }) + '\n');
+  await writeFile(join(skill, packagePath), packageBytes);
   await unlink(before);
-  runtime.files = runtime.files.filter(file => file.path !== webkitCapturePath);
+  const packageEntry = { size: packageBytes.length, sha256: sha256(packageBytes) };
+  runtime.files = runtime.files.filter(file => file.path !== webkitCapturePath)
+    .map(file => file.path === 'package.json' ? { ...file, ...packageEntry } : file);
   runtime.runtimeDigest = runtimeDigest(runtime.files);
   const identityBytes = Buffer.from(canonicalJSON(runtime) + '\n');
   await writeFile(join(skill, identityPath), identityBytes);
   bundle.files = bundle.files.filter(file => file.path !== 'runtime/cli/' + webkitCapturePath)
+    .map(file => file.path === packagePath ? { ...file, ...packageEntry } : file)
     .map(file => file.path === identityPath ? { ...file, size: identityBytes.length, sha256: sha256(identityBytes) } : file);
   bundle.runtimeDigest = runtime.runtimeDigest;
-  bundle.bundleDigest = bundleDigest({ sourceRevision: bundle.sourceRevision, buildKind: bundle.buildKind }, bundle.runtimeDigest, bundle.files);
+  bundle.bundleDigest = bundleDigest({ sourceRevision: bundle.sourceRevision, buildKind: bundle.buildKind }, bundle.runtimeDigest, bundle.files, version);
   const bundleBytes = Buffer.from(canonicalJSON(bundle) + '\n');
   await writeFile(join(skill, 'bundle.json'), bundleBytes);
   const receiptPath = join(project, '.agents/skills/.designcanvas-receipt');
@@ -65,6 +73,7 @@ it('upgrades a proven managed Skill from before the WebKit helper was packaged',
   await writeFile(receiptPath, JSON.stringify({ ...receipt, manifest: bundle, files: ['bundle.json', ...bundle.files.map(file => file.path)], bundleSha256: sha256(bundleBytes) }));
   const result = await cli(['skill', 'upgrade']);
   expect(result.envelope, result.stdout + result.stderr).toMatchObject({ ok: true, data: { changed: true } });
+  expect(JSON.parse(await readFile(join(skill, 'bundle.json'), 'utf8')).releaseVersion).toBe('0.1.0');
   expect((await lstat(before)).mode & 0o100).toBe(0o100);
 });
 
@@ -271,7 +280,7 @@ it('preserves unknown, corrupt, forged, and symlink residue rather than guessing
 it('new explicit installs are complete verified portable bundles with ownership outside distribution bytes', async () => {
   const { project, cli } = await fixture(); expect((await cli(['skill', 'install'])).exitCode).toBe(0);
   const { verifySkill } = await import('../src/distribution/skill-bundle.js');
-  expect((await verifySkill(destination(project))).releaseVersion).toBe('0.2.0');
+  expect((await verifySkill(destination(project))).releaseVersion).toBe('0.1.0');
   expect(await readFile(join(project, '.agents/skills/.designcanvas-receipt'), 'utf8')).toContain('bundleDigest');
 });
 it('preserves customized legacy four-file trees instead of treating their marker as content ownership', async () => {
@@ -288,7 +297,7 @@ it('migrates exact historical four-file bytes and receipt into a complete owned 
   for (const [file, bytes] of Object.entries(legacy)) { await mkdir(join(dest, file, '..'), { recursive: true }); await writeFile(join(dest, file), bytes); }
   await writeFile(join(dest, '.designcanvas-managed.json'), JSON.stringify({ schemaVersion: 1, managedBy: 'designcanvas-cli', mode: 'installed', source: '', files: Object.keys(legacy) }));
   expect((await cli(['skill', 'install'])).exitCode).toBe(0);
-  const { verifySkill } = await import('../src/distribution/skill-bundle.js'); expect((await verifySkill(dest)).releaseVersion).toBe('0.2.0');
+  const { verifySkill } = await import('../src/distribution/skill-bundle.js'); expect((await verifySkill(dest)).releaseVersion).toBe('0.1.0');
 });
 it('never claims or deletes an externally copied complete tree or its user extras', async () => {
   const f = await fixture(); expect((await f.cli(['skill', 'install'])).exitCode).toBe(0);

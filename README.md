@@ -53,9 +53,7 @@ npm run build
 npm test
 ```
 
-The [CI workflow](.github/workflows/ci.yml) verifies the project on macOS. The [release workflow](.github/workflows/release.yml) builds and verifies the package on a version tag, then publishes `designcanvas-cli` to npm through Trusted Publishing.
-
-To enable publishing, register the package name on npm and configure `zhangyee/designcanvas`, `release.yml`, and the `alpha-release` environment in [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/). The publish job also requires the audited release receipt in the protected GitHub environment.
+The [CI workflow](.github/workflows/ci.yml) verifies the project on macOS. The [npm release guide](docs/npm-release.md) covers the first release and subsequent tag-driven publishing.
 
 ## License
 

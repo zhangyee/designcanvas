@@ -14,17 +14,17 @@ it('distributes a frozen CLI as identical movable directory, versioned ZIP and i
     const destination = join(root, 'result');
     const assembly = run(process.execPath, ['scripts/pack-skill.mjs', '--tarball', tarball, '--destination', destination]);
     expect(assembly.status, assembly.stdout + assembly.stderr).toBe(0);
-    const result = JSON.parse(assembly.stdout); expect(result).toMatchObject({ ok: true, releaseVersion: '0.2.0', tarballSha256: frozen, sourceFallback: false });
+    const result = JSON.parse(assembly.stdout); expect(result).toMatchObject({ ok: true, releaseVersion: '0.1.0', tarballSha256: frozen, sourceFallback: false });
     expect(hash(await readFile(tarball))).toBe(frozen);
-    const archive = join(destination, 'designcanvas-0.2.0.zip');
+    const archive = join(destination, 'designcanvas-0.1.0.zip');
     const extracted = join(root, '中文 moved tree'); await mkdir(extracted);
     const unzip = run('unzip', ['-q', archive, '-d', extracted]); expect(unzip.status, unzip.stderr).toBe(0);
-    for (const directory of [join(extracted, 'designcanvas'), join(destination, 'designcanvas'), join(destination, 'distribution/0.2.0/designcanvas')]) {
+    for (const directory of [join(extracted, 'designcanvas'), join(destination, 'designcanvas'), join(destination, 'distribution/0.1.0/designcanvas')]) {
       const verified = run(process.execPath, ['scripts/verify-skill.mjs', '--directory', directory, '--zip', archive]); expect(verified.status, verified.stdout + verified.stderr).toBe(0);
       expect(JSON.parse(verified.stdout)).toMatchObject({ ok: true, bundleDigest: result.bundleDigest, runtimeDigest: result.runtimeDigest });
     }
     const repeated = run(process.execPath, ['scripts/pack-skill.mjs', '--tarball', tarball, '--destination', join(root, 'second')]); expect(repeated.status, repeated.stdout + repeated.stderr).toBe(0);
-    expect(await readFile(join(root, 'second/designcanvas-0.2.0.zip'))).toEqual(await readFile(archive));
+    expect(await readFile(join(root, 'second/designcanvas-0.1.0.zip'))).toEqual(await readFile(archive));
     await writeFile(join(extracted, 'designcanvas/runtime/cli/dist/bin.js'), 'corrupt');
     const corrupt = run(process.execPath, ['scripts/verify-skill.mjs', '--directory', join(extracted, 'designcanvas')]); expect(corrupt.status).toBe(1); expect(JSON.parse(corrupt.stdout).error.code).toMatch(/^DISTRIBUTION_/);
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -42,7 +42,7 @@ it.each(['copy-failure', 'destination-race', 'staging-replacement'] as const)('p
     const hook = join(root, 'fault.mjs');
     await writeFile(hook, `import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module'; import {dirname,join} from 'node:path';
 const cp=fs.promises.cp; fs.promises.cp=async function(source,target,options){
- if(target.endsWith('/distribution/0.2.0/designcanvas')) {
+ if(target.endsWith('/distribution/0.1.0/designcanvas')) {
   if(${JSON.stringify(kind)}==='copy-failure') throw new Error('synthetic copy failure');
   if(${JSON.stringify(kind)}==='destination-race') { await fs.promises.mkdir(${JSON.stringify(destination)},{recursive:true}); await fs.promises.writeFile(join(${JSON.stringify(destination)},'keep'),'unknown destination'); }
   if(${JSON.stringify(kind)}==='staging-replacement') { const stage=dirname(dirname(dirname(target))); await fs.promises.rename(stage,stage+'-moved'); await fs.promises.mkdir(stage,{mode:0o700}); await fs.promises.writeFile(join(stage,'keep'),'unknown staging'); throw new Error('synthetic staging replacement'); }
@@ -56,7 +56,7 @@ const cp=fs.promises.cp; fs.promises.cp=async function(source,target,options){
       expect(await lstat(destination).catch(() => null), 'failed assembly must not expose destination').toBeNull();
       if(kind==='staging-replacement') { const names=await readdir(root); const stage=names.find(name => name.startsWith('.designcanvas-pack-') && !name.endsWith('-moved'))!; expect(await readFile(join(root,stage,'keep'),'utf8')).toBe('unknown staging'); }
       const retry=run(process.execPath,['scripts/pack-skill.mjs','--tarball',tarball,'--destination',destination]); expect(retry.status,retry.stdout).toBe(0);
-      expect((await readdir(destination)).sort()).toEqual(['designcanvas','designcanvas-0.2.0.zip','distribution','distribution.json']);
+      expect((await readdir(destination)).sort()).toEqual(['designcanvas','designcanvas-0.1.0.zip','distribution','distribution.json']);
     }
   } finally { await rm(root,{recursive:true,force:true}); }
 },180000);

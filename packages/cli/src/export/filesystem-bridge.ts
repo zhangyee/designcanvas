@@ -11,7 +11,6 @@ ObjC.import('Foundation');
 const signatures = {
   open: ['int', ['char *', 'int']], openat: ['int', ['int', 'char *', 'int']],
   mkdirat: ['int', ['int', 'char *', 'unsigned short']],
-  fstat: ['int', ['int', 'void *']], fstatat: ['int', ['int', 'char *', 'void *', 'int']],
   fchdir: ['int', ['int']], getcwd: ['char *', ['void *', 'unsigned long']],
   mkstemp: ['int', ['void *']], write: ['long', ['int', 'void *', 'unsigned long']],
   pread: ['long', ['int', 'void *', 'unsigned long', 'long long']], fsync: ['int', ['int']],
@@ -25,6 +24,16 @@ const signatures = {
   acl_set_fd_np: ['int', ['int', 'void *', 'int']], acl_free: ['int', ['void *']]
 };
 Object.keys(signatures).forEach(name => ObjC.bindFunction(name, signatures[name]));
+// Intel's unsuffixed stat symbols return a legacy inode layout. The Darwin SDK
+// binds the same C prototypes to the INODE64 symbols on that architecture.
+function bindStat(name, signature) {
+  const inode64 = name + '$INODE64';
+  try { ObjC.bindFunction(inode64, signature); }
+  catch (_) { ObjC.bindFunction(name, signature); return $[name]; }
+  return $[inode64];
+}
+const fstat = bindStat('fstat', ['int', ['int', 'void *']]);
+const fstatat = bindStat('fstatat', ['int', ['int', 'char *', 'void *', 'int']]);
 const handles = {};
 function nullPointer(value) { return Ref.equals(value, null); }
 function failure(errno) { throw { errno: Number(errno) || 0 }; }
@@ -60,7 +69,7 @@ function acl(handle, clear) {
 // excluded because descriptor reads may update it; ctime is checked before a
 // swap and refreshed afterwards because rename itself can change ctime.
 function snapshot(handle) {
-  const stat = $.NSMutableData.dataWithLength(144); checked($.fstat(fd(handle), stat.mutableBytes));
+  const stat = $.NSMutableData.dataWithLength(144); checked(fstat(fd(handle), stat.mutableBytes));
   return { stat: encoded(stat), acl: acl(handle, false) };
 }
 function equalStat(actual, expected, after) {
@@ -71,11 +80,11 @@ function equalStat(actual, expected, after) {
 }
 function guard(handle, parent, entry, expected, after) {
   const held = $.NSMutableData.dataWithLength(144), named = $.NSMutableData.dataWithLength(144);
-  checked($.fstat(fd(handle), held.mutableBytes)); checked($.fstatat(fd(parent), name(entry), named.mutableBytes, 0x20));
+  checked(fstat(fd(handle), held.mutableBytes)); checked(fstatat(fd(parent), name(entry), named.mutableBytes, 0x20));
   if (!equalStat(held, expected.stat, after) || !equalStat(named, expected.stat, after) || JSON.stringify(acl(handle, false)) !== JSON.stringify(expected.acl)) failure(0);
 }
 function guardParent(handle, path, expected) {
-  const stat = $.NSMutableData.dataWithLength(144); checked($.fstat(fd(handle), stat.mutableBytes));
+  const stat = $.NSMutableData.dataWithLength(144); checked(fstat(fd(handle), stat.mutableBytes));
   // Directory times/link counts legitimately change while staging. Identity,
   // mode and owner plus ACL/path remain fixed authority.
   const original = $.NSData.alloc.initWithBase64EncodedStringOptions(expected.stat, 0);
@@ -106,8 +115,8 @@ function execute(request) {
     case 'open': return register($.openat(fd(handle), name(request.name), 0x100 | 0x4 | 0x1000000 | (request.directory === true ? 0x100000 : 0)));
     case 'openParent': return register($.openat(fd(handle), '..', 0x100000 | 0x100 | 0x1000000));
     case 'mkdir': checked($.mkdirat(fd(handle), name(request.name), 448)); return null;
-    case 'stat': { const result = $.NSMutableData.dataWithLength(144); checked($.fstat(fd(handle), result.mutableBytes)); return encoded(result); }
-    case 'statat': { const result = $.NSMutableData.dataWithLength(144); checked($.fstatat(fd(handle), name(request.name), result.mutableBytes, 0x20)); return encoded(result); }
+    case 'stat': { const result = $.NSMutableData.dataWithLength(144); checked(fstat(fd(handle), result.mutableBytes)); return encoded(result); }
+    case 'statat': { const result = $.NSMutableData.dataWithLength(144); checked(fstatat(fd(handle), name(request.name), result.mutableBytes, 0x20)); return encoded(result); }
     case 'path': { checked($.fchdir(fd(handle))); const buffer = $.NSMutableData.dataWithLength(4096); const path = $.getcwd(buffer.mutableBytes, 4096); const error = $.__error()[0]; if (!String(path).startsWith('/')) failure(error); return String(path); }
     case 'acl': return acl(fd(handle), false);
     case 'clearAcl': return acl(fd(handle), true);
@@ -141,7 +150,7 @@ function execute(request) {
       }
       if (request.sourceFd !== undefined) {
         const held = $.NSMutableData.dataWithLength(144), named = $.NSMutableData.dataWithLength(144);
-        checked($.fstat(fd(request.sourceFd), held.mutableBytes)); checked($.fstatat(fd(handle), name(request.name), named.mutableBytes, 0x20));
+        checked(fstat(fd(request.sourceFd), held.mutableBytes)); checked(fstatat(fd(handle), name(request.name), named.mutableBytes, 0x20));
         // Darwin stat dev (4 bytes) and inode (8 bytes); compare in the syscall
         // owner after receiving the request, not only in the Node preflight.
         if (!held.subdataWithRange($.NSMakeRange(0, 4)).isEqualToData(named.subdataWithRange($.NSMakeRange(0, 4))) || !held.subdataWithRange($.NSMakeRange(8, 8)).isEqualToData(named.subdataWithRange($.NSMakeRange(8, 8)))) failure(0);

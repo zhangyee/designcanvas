@@ -1,6 +1,6 @@
 {
   "name": "designcanvas-cli",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "type": "module",
   "license": "GPL-3.0-only",
   "description": "Local-first design canvas CLI and Studio for macOS (Alpha)",

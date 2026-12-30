@@ -10,14 +10,14 @@ concurrency:
 jobs:
   build-audit:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       DESIGNCANVAS_TEST_PREBUILT: '1'
       DESIGNCANVAS_BUILD_KIND: release
       RELEASE_TAG: ${{ github.ref_name }}
       RELEASE_SOURCE_REVISION: ${{ github.sha }}
     outputs:
-      version: ${{ steps.pack.outputs.version }}
+      version: ${{ steps.version.outputs.version }}
       filename: ${{ steps.pack.outputs.filename }}
       sha256: ${{ steps.audit.outputs.sha256 }}
       skill-zip-sha256: ${{ steps.audit.outputs.skill-zip-sha256 }}
@@ -33,6 +33,18 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+      - name: Verify the version tag
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_SOURCE_REVISION"
+          version="$(node -p 'require("./packages/cli/package.json").version')"
+          if [[ "$RELEASE_TAG" != "v$version" ]]; then
+            printf 'Expected tag v%s, received %s\n' "$version" "$RELEASE_TAG" >&2
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
       - run: npm install --global npm@11.9.0
       - run: npm ci
       - run: npx playwright install chromium
@@ -41,31 +53,32 @@ jobs:
       - run: swift test --package-path packages/native-exporter --scratch-path "${{ runner.temp }}/designcanvas-swift-test"
       # Build exactly once. Test setups require prebuilt artifacts thereafter.
       - run: npm run build
-      - run: npm pack --workspace packages/cli --dry-run
       - name: Create the single release tarball
         id: pack
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$RELEASE_SOURCE_REVISION"
-          version="$(node -p 'JSON.parse(require("fs").readFileSync("packages/cli/package.json")).version')"
-          test "$RELEASE_TAG" = "v$version"
           artifact_dir="$(mktemp -d "$RUNNER_TEMP/designcanvas-release.XXXXXX")"
           npm pack --workspace packages/cli --ignore-scripts --json --pack-destination "$artifact_dir" > "$artifact_dir/pack.json"
           filename="$(node -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1])); if(p.length!==1)process.exit(1); process.stdout.write(p[0].filename)' "$artifact_dir/pack.json")"
+          test "$filename" = "designcanvas-cli-$RELEASE_VERSION.tgz"
           printf 'DESIGNCANVAS_PACK_TARBALL=%s/%s\nALPHA_ARTIFACT_DIR=%s\n' "$artifact_dir" "$filename" "$artifact_dir" >> "$GITHUB_ENV"
-          printf 'filename=%s\nversion=%s\n' "$filename" "$version" >> "$GITHUB_OUTPUT"
+          printf 'filename=%s\n' "$filename" >> "$GITHUB_OUTPUT"
       # Full-suite package smoke uses the exact tarball above, not another pack.
       - run: npm test
       - run: npm run e2e
       - name: Audit and smoke the identical artifact
         id: audit
         shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
           node scripts/verify-pack.mjs --tarball "$DESIGNCANVAS_PACK_TARBALL" > "$ALPHA_ARTIFACT_DIR/audit.json"
           node scripts/pack-skill.mjs --tarball "$DESIGNCANVAS_PACK_TARBALL" --destination "$ALPHA_ARTIFACT_DIR/skill" > "$ALPHA_ARTIFACT_DIR/skill-pack.json"
-          node scripts/verify-skill.mjs --directory "$ALPHA_ARTIFACT_DIR/skill/designcanvas" --zip "$ALPHA_ARTIFACT_DIR/skill/designcanvas-0.2.0.zip" > "$ALPHA_ARTIFACT_DIR/skill-audit.json"
+          node scripts/verify-skill.mjs --directory "$ALPHA_ARTIFACT_DIR/skill/designcanvas" --zip "$ALPHA_ARTIFACT_DIR/skill/designcanvas-$RELEASE_VERSION.zip" > "$ALPHA_ARTIFACT_DIR/skill-audit.json"
           node --input-type=module -e 'import{readFileSync,appendFileSync}from"node:fs";import{join}from"node:path";const d=process.env.ALPHA_ARTIFACT_DIR;const p=JSON.parse(readFileSync(join(d,"audit.json")));const s=JSON.parse(readFileSync(join(d,"skill/distribution.json")));const v=JSON.parse(readFileSync(join(d,"skill-audit.json")));if(p.ok!==true||s.ok!==true||v.ok!==true||p.buildKind!=="release"||s.buildKind!=="release"||process.env.RELEASE_TAG!=="v"+p.releaseVersion||p.sourceRevision!==process.env.RELEASE_SOURCE_REVISION||s.sourceRevision!==p.sourceRevision||s.releaseVersion!==p.releaseVersion||s.tarballSha256!==p.tarballSha256||s.runtimeDigest!==p.runtimeDigest||v.bundleDigest!==s.bundleDigest||v.runtimeDigest!==s.runtimeDigest||v.zipSha256!==s.zipSha256)process.exit(1);appendFileSync(process.env.GITHUB_OUTPUT,`skill-zip-sha256=${s.zipSha256}\nbundle-digest=${s.bundleDigest}\nruntime-digest=${s.runtimeDigest}\n`)'
           sha256="$(node -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1])); if(!p.ok)process.exit(1); process.stdout.write(p.tarballSha256)' "$ALPHA_ARTIFACT_DIR/audit.json")"
           printf 'sha256=%s\n' "$sha256" >> "$GITHUB_OUTPUT"
@@ -77,7 +90,7 @@ jobs:
             ${{ env.DESIGNCANVAS_PACK_TARBALL }}
             ${{ env.ALPHA_ARTIFACT_DIR }}/audit.json
             ${{ env.ALPHA_ARTIFACT_DIR }}/skill/distribution.json
-            ${{ env.ALPHA_ARTIFACT_DIR }}/skill/designcanvas-0.2.0.zip
+            ${{ env.ALPHA_ARTIFACT_DIR }}/skill/designcanvas-${{ steps.version.outputs.version }}.zip
             ${{ env.ALPHA_ARTIFACT_DIR }}/skill-audit.json
           if-no-files-found: error
           retention-days: 30
@@ -110,7 +123,7 @@ jobs:
           node-version: '24'
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
-      - run: npm install --global npm@11.9.0
+      - run: npm install --global npm@11.21.3
       - uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ needs.build-audit.outputs.artifact-id }}
@@ -134,7 +147,21 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - name: OIDC Trusted Publishing with provenance — the same tarball
+        if: ${{ vars.DESIGNCANVAS_NPM_BOOTSTRAP != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
-          env -u NODE_AUTH_TOKEN -u NPM_TOKEN npm publish "$RUNNER_TEMP/designcanvas-publish/$RELEASE_FILENAME" --ignore-scripts --provenance --access public
+          env -u NODE_AUTH_TOKEN -u NPM_TOKEN npm publish "$RUNNER_TEMP/designcanvas-publish/$RELEASE_FILENAME" --ignore-scripts --provenance --access public --tag latest
+      - name: Stage the first npm release for approval
+        if: ${{ vars.DESIGNCANVAS_NPM_BOOTSTRAP == 'true' }}
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.DESIGNCANVAS_NPM_STAGE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${NODE_AUTH_TOKEN:-}" ]]; then
+            printf 'Set the DESIGNCANVAS_NPM_STAGE_TOKEN secret in alpha-release before staging the first release.\n' >&2
+            exit 1
+          fi
+          npm stage publish "$RUNNER_TEMP/designcanvas-publish/$RELEASE_FILENAME" --ignore-scripts --provenance --access public --tag latest
+          printf 'Staged `designcanvas-cli@%s` for approval on npmjs.com.\n' "$RELEASE_VERSION" >> "$GITHUB_STEP_SUMMARY"

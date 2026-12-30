@@ -12,18 +12,43 @@ function workflow() {
   return JSON.parse(parsed.stdout);
 }
 
-it('publishes the audited tarball to npm default latest, never an additional Alpha dist-tag', async () => {
+it.each([
+  { bootstrap: false, command: ['publish'], token: true },
+  { bootstrap: true, command: ['stage', 'publish'], token: true },
+  { bootstrap: true, command: ['stage', 'publish'], token: false },
+])('releases the audited tarball with bootstrap=$bootstrap and stage token=$token', async ({ bootstrap, command, token }) => {
   const directory = await mkdtemp(join(tmpdir(), 'designcanvas-workflow-'));
   try {
-    const bin = join(directory, 'bin'); await mkdir(bin); const argsFile = join(directory, 'publish-args.json');
-    // The real workflow script runs; only the unauthorized network-write boundary is replaced.
-    await writeFile(join(bin, 'npm'), `#!${process.execPath}\nrequire('node:fs').writeFileSync(process.env.PUBLISH_ARGS_FILE, JSON.stringify(process.argv.slice(2)));\n`, { mode: 0o700 });
-    const step = workflow().jobs.publish.steps.find((entry: any) => entry.name?.startsWith('OIDC Trusted Publishing'));
-    const result = spawnSync('bash', ['-c', step.run], { encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH, RUNNER_TEMP: directory, RELEASE_FILENAME: 'designcanvas-cli-0.2.0.tgz', PUBLISH_ARGS_FILE: argsFile } });
+    const bin = join(directory, 'bin');
+    await mkdir(bin);
+    const argsFile = join(directory, 'publish-args.json');
+    await writeFile(join(bin, 'npm'), `#!${process.execPath}\nrequire('node:fs').writeFileSync(process.env.PUBLISH_ARGS_FILE, JSON.stringify({ args: process.argv.slice(2), hasToken: Boolean(process.env.NODE_AUTH_TOKEN), hasNpmToken: Boolean(process.env.NPM_TOKEN) }));\n`, { mode: 0o700 });
+    const { steps } = workflow().jobs.publish;
+    const step = steps.find((entry: any) => entry.name?.startsWith(bootstrap ? 'Stage the first npm release' : 'OIDC Trusted Publishing'));
+    expect(step.if).toContain(`vars.DESIGNCANVAS_NPM_BOOTSTRAP ${bootstrap ? '==' : '!='} 'true'`);
+    const summary = join(directory, 'summary.md');
+    const result = spawnSync('bash', ['-c', step.run], {
+      encoding: 'utf8',
+      env: {
+        ...process.env, PATH: bin + ':' + process.env.PATH, RUNNER_TEMP: directory,
+        RELEASE_FILENAME: 'designcanvas-cli-0.1.0.tgz', RELEASE_VERSION: '0.1.0',
+        GITHUB_STEP_SUMMARY: summary, PUBLISH_ARGS_FILE: argsFile,
+        NODE_AUTH_TOKEN: token ? 'fixture-stage-token' : '', NPM_TOKEN: bootstrap ? '' : 'fixture-token',
+      },
+    });
+    if (!token) {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('DESIGNCANVAS_NPM_STAGE_TOKEN');
+      await expect(readFile(argsFile)).rejects.toMatchObject({ code: 'ENOENT' });
+      return;
+    }
     expect(result.status, result.stderr).toBe(0);
-    const args: string[] = JSON.parse(await readFile(argsFile, 'utf8'));
-    expect(args.slice(0, 2)).toEqual(['publish', join(directory, 'designcanvas-publish/designcanvas-cli-0.2.0.tgz')]);
-    const tag = args.indexOf('--tag'); expect(tag === -1 || args[tag + 1] === 'latest', args.join(' ')).toBe(true);
+    expect(JSON.parse(await readFile(argsFile, 'utf8'))).toEqual({
+      args: [...command, join(directory, 'designcanvas-publish', 'designcanvas-cli-0.1.0.tgz'), '--ignore-scripts', '--provenance', '--access', 'public', '--tag', 'latest'],
+      hasToken: bootstrap,
+      hasNpmToken: false,
+    });
+    if (bootstrap) expect(await readFile(summary, 'utf8')).toContain('Staged `designcanvas-cli@0.1.0`');
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -32,11 +57,11 @@ it.each(['exact', 'receipt-hash', 'receipt-source', 'receipt-version', 'receipt-
   try {
     const target = join(directory, 'designcanvas-publish'); await mkdir(target); await mkdir(join(target, 'skill'));
     const bytes = Buffer.from('Audited fixture tarball bytes'); const sha = createHash('sha256').update(bytes).digest('hex');
-    await writeFile(join(target, 'designcanvas-cli-0.2.0.tgz'), kind === 'artifact' ? 'Different bytes' : bytes);
+    await writeFile(join(target, 'designcanvas-cli-0.1.0.tgz'), kind === 'artifact' ? 'Different bytes' : bytes);
     const zip = Buffer.from('Synthetic complete Skill ZIP bytes'); const zipSha = createHash('sha256').update(zip).digest('hex');
-    await writeFile(join(target, 'skill/designcanvas-0.2.0.zip'), kind === 'skill-zip' ? 'Different Skill bytes' : zip);
-    await writeFile(join(target, 'skill/distribution.json'), JSON.stringify({ ok: true, formatVersion: 1, releaseVersion: '0.2.0', sourceRevision: kind === 'distribution-source' ? '0'.repeat(40) : releaseRevision, buildKind: kind === 'development' ? 'development' : 'release', tarballSha256: kind === 'distribution-tarball' ? '0'.repeat(64) : sha, zipSha256: zipSha, bundleDigest: releaseBundleDigest, runtimeDigest: kind === 'distribution-runtime' ? '0'.repeat(64) : releaseRuntimeDigest, sourceFallback: false }));
-    await writeFile(join(target, 'audit.json'), JSON.stringify({ schemaVersion: 1, ok: true, releaseVersion: kind === 'audit-version' ? '0.3.0' : '0.2.0', sourceRevision: kind === 'audit-source' ? 'a'.repeat(40) : releaseRevision, tarballSha256: sha, buildKind: 'release', runtimeDigest: releaseRuntimeDigest, sourceFallback: false }));
+    await writeFile(join(target, 'skill/designcanvas-0.1.0.zip'), kind === 'skill-zip' ? 'Different Skill bytes' : zip);
+    await writeFile(join(target, 'skill/distribution.json'), JSON.stringify({ ok: true, formatVersion: 1, releaseVersion: '0.1.0', sourceRevision: kind === 'distribution-source' ? '0'.repeat(40) : releaseRevision, buildKind: kind === 'development' ? 'development' : 'release', tarballSha256: kind === 'distribution-tarball' ? '0'.repeat(64) : sha, zipSha256: zipSha, bundleDigest: releaseBundleDigest, runtimeDigest: kind === 'distribution-runtime' ? '0'.repeat(64) : releaseRuntimeDigest, sourceFallback: false }));
+    await writeFile(join(target, 'audit.json'), JSON.stringify({ schemaVersion: 1, ok: true, releaseVersion: kind === 'audit-version' ? '0.3.0' : '0.1.0', sourceRevision: kind === 'audit-source' ? 'a'.repeat(40) : releaseRevision, tarballSha256: sha, buildKind: 'release', runtimeDigest: releaseRuntimeDigest, sourceFallback: false }));
     const receipt = humanReceipt(); receipt.tarballSha256 = sha; receipt.skillZipSha256 = zipSha;
     if(kind === 'receipt-skill-zip') receipt.skillZipSha256 = '0'.repeat(64);
     if(kind === 'receipt-bundle') receipt.bundleDigest = '0'.repeat(64);
@@ -46,7 +71,7 @@ it.each(['exact', 'receipt-hash', 'receipt-source', 'receipt-version', 'receipt-
     if (kind === 'receipt-tarball') receipt.tarballSha256 = 'd'.repeat(64);
     const source = JSON.stringify(receipt); const pin = createHash('sha256').update(source).digest('hex');
     const step = workflow().jobs.publish.steps.find((entry: any) => entry.name === 'Enforce human gates and artifact identity without rebuilding');
-    const result = spawnSync('bash', ['-c', step.run], { encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: directory, RELEASE_FILENAME: 'designcanvas-cli-0.2.0.tgz', RELEASE_VERSION: '0.2.0', RELEASE_SOURCE_REVISION: releaseRevision, RELEASE_SHA256: sha, RELEASE_SKILL_ZIP_SHA256: kind === 'missing-protected-skill-pin' ? '' : zipSha, RELEASE_BUNDLE_DIGEST: releaseBundleDigest, RELEASE_RUNTIME_DIGEST: releaseRuntimeDigest, GITHUB_SHA: kind === 'current-source' ? 'a'.repeat(40) : releaseRevision, DESIGNCANVAS_ALPHA_RECEIPT_JSON: kind === 'missing-receipt' ? '' : source, DESIGNCANVAS_ALPHA_RECEIPT_SHA256: kind === 'missing-pin' ? '' : kind === 'receipt-hash' ? '0'.repeat(64) : pin } });
+    const result = spawnSync('bash', ['-c', step.run], { encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: directory, RELEASE_FILENAME: 'designcanvas-cli-0.1.0.tgz', RELEASE_VERSION: '0.1.0', RELEASE_SOURCE_REVISION: releaseRevision, RELEASE_SHA256: sha, RELEASE_SKILL_ZIP_SHA256: kind === 'missing-protected-skill-pin' ? '' : zipSha, RELEASE_BUNDLE_DIGEST: releaseBundleDigest, RELEASE_RUNTIME_DIGEST: releaseRuntimeDigest, GITHUB_SHA: kind === 'current-source' ? 'a'.repeat(40) : releaseRevision, DESIGNCANVAS_ALPHA_RECEIPT_JSON: kind === 'missing-receipt' ? '' : source, DESIGNCANVAS_ALPHA_RECEIPT_SHA256: kind === 'missing-pin' ? '' : kind === 'receipt-hash' ? '0'.repeat(64) : pin } });
     expect(result.status, result.stdout + result.stderr).toBe(kind === 'exact' ? 0 : 1);
     if (kind === 'exact') {
       expect(await readFile(join(target, 'human-receipt.json'), 'utf8')).toBe(source);

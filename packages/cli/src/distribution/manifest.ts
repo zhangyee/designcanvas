@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto';
 
+export const releaseVersion = '0.1.0';
+export type DistributionVersion = typeof releaseVersion | '0.2.0';
 export interface DistributionFile { path: string; size: number; sha256: string }
 export interface DistributionIdentity { sourceRevision: string; buildKind: 'release' | 'development' }
-export interface DistributionManifestV1 extends DistributionIdentity {
-  formatVersion: 1; releaseVersion: '0.2.0'; bundleDigest: string; runtimeDigest: string; files: DistributionFile[];
+export interface DistributionManifestV1<Version extends DistributionVersion = typeof releaseVersion> extends DistributionIdentity {
+  formatVersion: 1; releaseVersion: Version; bundleDigest: string; runtimeDigest: string; files: DistributionFile[];
 }
-export interface RuntimeIdentityV1 extends DistributionIdentity {
-  formatVersion: 1; releaseVersion: '0.2.0'; runtimeDigest: string; files: DistributionFile[];
+export interface RuntimeIdentityV1<Version extends DistributionVersion = typeof releaseVersion> extends DistributionIdentity {
+  formatVersion: 1; releaseVersion: Version; runtimeDigest: string; files: DistributionFile[];
 }
 export class DistributionError extends Error {
   constructor(readonly code: string, message = code) { super(message); this.name = 'DistributionError'; }
@@ -40,8 +42,8 @@ export const executableSkillPath = (path: string): boolean => path === 'runtime/
 export function runtimeDigest(files: DistributionFile[]): string {
   return sha256('designcanvas-runtime-v1\n' + canonicalJSON(files.filter(file => executionPath(file.path))));
 }
-export function bundleDigest(identity: DistributionIdentity, runtime: string, files: DistributionFile[]): string {
-  return sha256('designcanvas-bundle-v1\n' + canonicalJSON({ formatVersion: 1, releaseVersion: '0.2.0', ...identity, runtimeDigest: runtime, files }));
+export function bundleDigest(identity: DistributionIdentity, runtime: string, files: DistributionFile[], version: DistributionVersion = releaseVersion): string {
+  return sha256('designcanvas-bundle-v1\n' + canonicalJSON({ formatVersion: 1, releaseVersion: version, ...identity, runtimeDigest: runtime, files }));
 }
 function exactKeys(value: Record<string, unknown>, expected: string[]): void { requireDistribution(Object.keys(value).sort().join(',') === expected.sort().join(','), 'MANIFEST_KEYS'); }
 export function validateIdentity(value: unknown): asserts value is DistributionIdentity {
@@ -51,10 +53,12 @@ export function validateIdentity(value: unknown): asserts value is DistributionI
 }
 export function validateManifest(value: unknown, kind: 'skill'): DistributionManifestV1;
 export function validateManifest(value: unknown, kind: 'runtime'): RuntimeIdentityV1;
-export function validateManifest(value: unknown, kind: 'skill' | 'runtime'): DistributionManifestV1 | RuntimeIdentityV1 {
+export function validateManifest<Version extends DistributionVersion>(value: unknown, kind: 'skill', version: Version): DistributionManifestV1<Version>;
+export function validateManifest<Version extends DistributionVersion>(value: unknown, kind: 'runtime', version: Version): RuntimeIdentityV1<Version>;
+export function validateManifest(value: unknown, kind: 'skill' | 'runtime', version: DistributionVersion = releaseVersion): DistributionManifestV1<DistributionVersion> | RuntimeIdentityV1<DistributionVersion> {
   validateIdentity(value); const item = value as unknown as Record<string, unknown>;
   exactKeys(item, ['formatVersion', 'releaseVersion', 'sourceRevision', 'buildKind', 'runtimeDigest', 'files', ...(kind === 'skill' ? ['bundleDigest'] : [])]);
-  requireDistribution(item.formatVersion === 1 && item.releaseVersion === '0.2.0' && typeof item.runtimeDigest === 'string' && /^[a-f0-9]{64}$/.test(item.runtimeDigest), 'MANIFEST_VERSION');
+  requireDistribution(item.formatVersion === 1 && item.releaseVersion === version && typeof item.runtimeDigest === 'string' && /^[a-f0-9]{64}$/.test(item.runtimeDigest), 'MANIFEST_VERSION');
   requireDistribution(Array.isArray(item.files) && item.files.length > 0, 'MANIFEST_FILES');
   let previous = '';
   for (const file of item.files) {
@@ -63,5 +67,5 @@ export function validateManifest(value: unknown, kind: 'skill' | 'runtime'): Dis
     previous = file.path;
   }
   if (kind === 'skill') requireDistribution(typeof item.bundleDigest === 'string' && /^[a-f0-9]{64}$/.test(item.bundleDigest), 'MANIFEST_DIGEST');
-  return value as DistributionManifestV1 | RuntimeIdentityV1;
+  return value as DistributionManifestV1<DistributionVersion> | RuntimeIdentityV1<DistributionVersion>;
 }

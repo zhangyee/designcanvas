@@ -51,9 +51,7 @@ npm run build
 npm test
 ```
 
-[CI 工作流](.github/workflows/ci.yml)在 macOS 上验证项目。[发布工作流](.github/workflows/release.yml)由版本标签触发，构建并验证软件包，再通过 npm Trusted Publishing 发布 `designcanvas-cli`。
-
-启用发布前，先在 npm 注册包名，再在 [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) 中绑定 `zhangyee/designcanvas`、`release.yml` 和 `alpha-release` 环境。发布任务还需要在受保护的 GitHub 环境中配置对应的发布审核凭据。
+[CI 工作流](.github/workflows/ci.yml)在 macOS 上验证项目。[npm 发布指南](docs/npm-release.md)说明首次发布和后续的标签发布流程。
 
 ## 许可证
 

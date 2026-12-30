@@ -9,8 +9,8 @@ import { humanReceipt, releaseRevision, releaseTarballSha, releaseSkillZipSha, r
 const ids = ['brief-confirmation', 'orca-studio-host', 'comment-element', 'comment-region', 'comment-artboard', 'comment-private-sidecar', 'revision-checked-cli-mutation', 'sse-refresh', 'png-and-mixed-pdf', 'restart-reopen', 'application-source-unchanged', 'physical-intel', 'minimum-macos', 'claude-design-skill'];
 it.each(['UNRUN', 'BLOCKED', 'FAIL', 'PASS-without-evidence'])('blocks publication with incomplete real-human evidence: %s', async status => {
   const directory = await mkdtemp(join(tmpdir(), 'designcanvas-human-gate-'));
-  try { const checklist = join(directory, 'checklist.md'); await writeFile(checklist, '```json\n' + JSON.stringify({ schemaVersion: 1, releaseVersion: '0.2.0', reviewer: 'Human', orcaAppVersion: 'Recorded', orcaBuild: 'Recorded', orcaCliVersion: 'Recorded', armMacOS: 'Recorded', intelMacOS: 'Recorded', nodeVersion: '24', npmVersion: '11.9.0', sourceRevision: 'a'.repeat(40), cases: ids.map(id => ({ id, status: status === 'PASS-without-evidence' ? 'PASS' : status, evidence: '' })) }) + '\n```');
-    const result = spawnSync(process.execPath, [resolve('scripts/check-release-gates.mjs'), '--checklist', checklist, '--version', '0.2.0'], { encoding: 'utf8' }); expect(result.status).toBe(1); expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: 'HUMAN_RELEASE_GATE_BLOCKED' } });
+  try { const checklist = join(directory, 'checklist.md'); await writeFile(checklist, '```json\n' + JSON.stringify({ schemaVersion: 1, releaseVersion: '0.1.0', reviewer: 'Human', orcaAppVersion: 'Recorded', orcaBuild: 'Recorded', orcaCliVersion: 'Recorded', armMacOS: 'Recorded', intelMacOS: 'Recorded', nodeVersion: '24', npmVersion: '11.9.0', sourceRevision: 'a'.repeat(40), cases: ids.map(id => ({ id, status: status === 'PASS-without-evidence' ? 'PASS' : status, evidence: '' })) }) + '\n```');
+    const result = spawnSync(process.execPath, [resolve('scripts/check-release-gates.mjs'), '--checklist', checklist, '--version', '0.1.0'], { encoding: 'utf8' }); expect(result.status).toBe(1); expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: 'HUMAN_RELEASE_GATE_BLOCKED' } });
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -18,8 +18,8 @@ it('rejects a fabricated all-PASS receipt for a different release source under G
   const directory = await mkdtemp(join(tmpdir(), 'designcanvas-human-gate-'));
   try {
     const checklist = join(directory, 'checklist.md');
-    await writeFile(checklist, '```json\n' + JSON.stringify({ schemaVersion: 1, releaseVersion: '0.2.0', reviewer: 'Human', orcaAppVersion: 'Recorded', orcaBuild: 'Recorded', orcaCliVersion: 'Recorded', armMacOS: 'Recorded', intelMacOS: 'Recorded', nodeVersion: '24', npmVersion: '11.9.0', sourceRevision: 'a'.repeat(40), cases: ids.map(id => ({ id, status: 'PASS', evidence: 'Immutable human evidence record' })) }) + '\n```');
-    const result = spawnSync(process.execPath, [resolve('scripts/check-release-gates.mjs'), '--checklist', checklist, '--version', '0.2.0'], { encoding: 'utf8', env: { ...process.env, GITHUB_SHA: 'b'.repeat(40) } });
+    await writeFile(checklist, '```json\n' + JSON.stringify({ schemaVersion: 1, releaseVersion: '0.1.0', reviewer: 'Human', orcaAppVersion: 'Recorded', orcaBuild: 'Recorded', orcaCliVersion: 'Recorded', armMacOS: 'Recorded', intelMacOS: 'Recorded', nodeVersion: '24', npmVersion: '11.9.0', sourceRevision: 'a'.repeat(40), cases: ids.map(id => ({ id, status: 'PASS', evidence: 'Immutable human evidence record' })) }) + '\n```');
+    const result = spawnSync(process.execPath, [resolve('scripts/check-release-gates.mjs'), '--checklist', checklist, '--version', '0.1.0'], { encoding: 'utf8', env: { ...process.env, GITHUB_SHA: 'b'.repeat(40) } });
     expect(result.status, result.stdout).toBe(1);
     expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: 'HUMAN_RELEASE_GATE_BLOCKED' } });
   } finally { await rm(directory, { recursive: true, force: true }); }
@@ -29,15 +29,15 @@ async function verifyReceipt(source: string, options: { pin?: string; revision?:
   const directory = await mkdtemp(join(tmpdir(), 'designcanvas-human-gate-'));
   try {
     const receipt = join(directory, 'receipt.json'); await writeFile(receipt, source);
-    const args = ['--receipt', receipt, '--receipt-sha256', options.pin ?? createHash('sha256').update(source).digest('hex'), '--version', options.version ?? '0.2.0', '--source-revision', options.revision ?? releaseRevision, '--tarball-sha256', options.sha ?? releaseTarballSha, '--skill-zip-sha256', releaseSkillZipSha, '--bundle-digest', releaseBundleDigest, '--runtime-digest', releaseRuntimeDigest, ...(options.extraArgs ?? [])];
-    return spawnSync(process.execPath, [resolve(options.checkout ?? '.', 'scripts/check-release-gates.mjs'), ...args], { cwd: options.checkout, encoding: 'utf8', env: { ...process.env, GITHUB_SHA: releaseRevision, RELEASE_SOURCE_REVISION: releaseRevision, RELEASE_VERSION: '0.2.0', RELEASE_SHA256: releaseTarballSha } });
+    const args = ['--receipt', receipt, '--receipt-sha256', options.pin ?? createHash('sha256').update(source).digest('hex'), '--version', options.version ?? '0.1.0', '--source-revision', options.revision ?? releaseRevision, '--tarball-sha256', options.sha ?? releaseTarballSha, '--skill-zip-sha256', releaseSkillZipSha, '--bundle-digest', releaseBundleDigest, '--runtime-digest', releaseRuntimeDigest, ...(options.extraArgs ?? [])];
+    return spawnSync(process.execPath, [resolve(options.checkout ?? '.', 'scripts/check-release-gates.mjs'), ...args], { cwd: options.checkout, encoding: 'utf8', env: { ...process.env, GITHUB_SHA: releaseRevision, RELEASE_SOURCE_REVISION: releaseRevision, RELEASE_VERSION: '0.1.0', RELEASE_SHA256: releaseTarballSha } });
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
 
 it('accepts only a content-pinned independent human receipt bound to the exact audited release', async () => {
   const source = JSON.stringify(humanReceipt()); const result = await verifyReceipt(source);
   expect(result.status, result.stdout).toBe(0);
-  expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, releaseVersion: '0.2.0', sourceRevision: releaseRevision, tarballSha256: releaseTarballSha, receiptSha256: createHash('sha256').update(source).digest('hex') });
+  expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, releaseVersion: '0.1.0', sourceRevision: releaseRevision, tarballSha256: releaseTarballSha, receiptSha256: createHash('sha256').update(source).digest('hex') });
 });
 
 it('validates an exact-release receipt from checkout runtime inputs without any docs or ignored files', async () => {
@@ -51,7 +51,7 @@ it('validates an exact-release receipt from checkout runtime inputs without any 
     await expect(stat(join(checkout, 'docs'))).rejects.toMatchObject({ code: 'ENOENT' });
     const result = await verifyReceipt(JSON.stringify(humanReceipt()), { checkout });
     expect(result.status, result.stdout + result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, releaseVersion: '0.2.0', sourceRevision: releaseRevision, cases: ids });
+    expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, releaseVersion: '0.1.0', sourceRevision: releaseRevision, cases: ids });
   } finally { await rm(checkout, { recursive: true, force: true }); }
 });
 
@@ -62,7 +62,7 @@ it.each(['releaseVersion', 'sourceRevision', 'tarballSha256', 'receiptSource', '
   const mismatch = await verifyReceipt(JSON.stringify(receipt)); expect(mismatch.status, mismatch.stdout).toBe(1);
 });
 it.each([
-  { pin: '0'.repeat(64) }, { revision: 'a'.repeat(40) }, { version: '0.3.0' }, { sha: 'd'.repeat(64) }, { extraArgs: ['--version', '0.2.0'] },
+  { pin: '0'.repeat(64) }, { revision: 'a'.repeat(40) }, { version: '0.3.0' }, { sha: 'd'.repeat(64) }, { extraArgs: ['--version', '0.1.0'] },
 ])('rejects a drifted content pin, conflicting release input or duplicate option: %j', async options => {
   const result = await verifyReceipt(JSON.stringify(humanReceipt()), options);
   expect(result.status, result.stdout).toBe(1); expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: 'HUMAN_RELEASE_GATE_BLOCKED' } });

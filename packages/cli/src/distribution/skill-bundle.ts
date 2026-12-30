@@ -2,7 +2,7 @@ import { lstat, readdir, readFile, mkdir, writeFile, rename, rm } from 'node:fs/
 import { dirname, join, resolve, relative, isAbsolute } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { bundleDigest, canonicalJSON, DistributionError, executableSkillPath, type DistributionFile, type DistributionIdentity, type DistributionManifestV1, type RuntimeIdentityV1, requireDistribution as check, requiredRuntime, requiredTemplates, runtimeDigest, runtimeIdentityPath, runtimePath, safePath, sha256, skillPath, templatePath, validateIdentity, validateManifest, webkitCapturePath } from './manifest.js';
+import { bundleDigest, canonicalJSON, DistributionError, executableSkillPath, type DistributionFile, type DistributionIdentity, type DistributionManifestV1, type DistributionVersion, type RuntimeIdentityV1, releaseVersion, requireDistribution as check, requiredRuntime, requiredTemplates, runtimeDigest, runtimeIdentityPath, runtimePath, safePath, sha256, skillPath, templatePath, validateIdentity, validateManifest, webkitCapturePath } from './manifest.js';
 export * from './manifest.js';
 type Files = Map<string, Buffer>;
 async function regularTree(root: string): Promise<Files> {
@@ -18,12 +18,12 @@ function entries(files: Files): DistributionFile[] { return [...files].sort(([a]
 function json(bytes: Buffer | undefined): unknown { check(bytes, 'MISSING_FILE'); try { return JSON.parse(bytes.toString('utf8')); } catch { throw new DistributionError('DISTRIBUTION_INVALID_JSON'); } }
 function manifestJSON(bytes: Buffer | undefined): unknown { const value = json(bytes); check(bytes!.toString('utf8') === canonicalJSON(value) + '\n', 'MANIFEST_ENCODING'); return value; }
 function same(a: unknown, b: unknown, code: string): void { check(canonicalJSON(a) === canonicalJSON(b), code); }
-function validateRuntimeFiles(files: Files, allowPreWebKitRuntime = false): void {
+function validateRuntimeFiles(files: Files, version: DistributionVersion, allowPreWebKitRuntime = false): void {
   check(files.has('dist/bootstrap.mjs') === files.has('dist/bootstrap-runtime-modules.json'), 'BOOTSTRAP_INVENTORY');
   check(files.has('dist/bootstrap.mjs'), 'BOOTSTRAP_REQUIRED');
   check([...files.keys()].every(runtimePath) && requiredRuntime.every(path => files.has(path) || allowPreWebKitRuntime && path === webkitCapturePath), 'RUNTIME_LAYOUT');
   const metadata = json(files.get('package.json')) as Record<string, unknown>;
-  check(metadata.name === 'designcanvas-cli' && metadata.version === '0.2.0' && metadata.type === 'module' && metadata.license === 'GPL-3.0-only' && !metadata.private && Object.keys({ ...(metadata.dependencies as object), ...(metadata.optionalDependencies as object), ...(metadata.peerDependencies as object) }).length === 0, 'PACKAGE');
+  check(metadata.name === 'designcanvas-cli' && metadata.version === version && metadata.type === 'module' && metadata.license === 'GPL-3.0-only' && !metadata.private && Object.keys({ ...(metadata.dependencies as object), ...(metadata.optionalDependencies as object), ...(metadata.peerDependencies as object) }).length === 0, 'PACKAGE');
   const licenses = json(files.get('dist/licenses/runtime.json')) as { schemaVersion: number; ok: boolean; packages: { location: string; notices: string[] }[] };
   check(licenses.schemaVersion === 1 && licenses.ok && Array.isArray(licenses.packages), 'LICENSES');
   for (const dependency of licenses.packages) { check(typeof dependency.location === 'string' && Array.isArray(dependency.notices), 'LICENSES'); for (const notice of dependency.notices) check(safePath(notice) && files.has('dist/licenses/' + notice), 'LICENSE_NOTICE'); }
@@ -36,8 +36,8 @@ function validateRuntimeFiles(files: Files, allowPreWebKitRuntime = false): void
   const assets = [...html.matchAll(/(?:src|href)=["']\/studio-assets\/(assets\/[A-Za-z0-9_.-]+)["']/g)].map(match => 'dist/studio/' + match[1]);
   check(assets.length > 0 && assets.every(path => files.has(path)), 'STUDIO_ASSETS');
 }
-function verifyFrozen(files: Files, allowPreWebKitRuntime = false): RuntimeIdentityV1 {
-  validateRuntimeFiles(files, allowPreWebKitRuntime); const identity = validateManifest(manifestJSON(files.get(runtimeIdentityPath)), 'runtime');
+function verifyFrozen<Version extends DistributionVersion>(files: Files, version: Version, allowPreWebKitRuntime = false): RuntimeIdentityV1<Version> {
+  validateRuntimeFiles(files, version, allowPreWebKitRuntime); const identity = validateManifest(manifestJSON(files.get(runtimeIdentityPath)), 'runtime', version);
   const payload = new Map(files); payload.delete(runtimeIdentityPath);
   same(entries(payload), identity.files, 'FROZEN_BYTES_CHANGED'); check(runtimeDigest(identity.files) === identity.runtimeDigest, 'RUNTIME_DIGEST');
   return identity;
@@ -60,24 +60,24 @@ export async function sealRuntime(options: { runtimeRoot: string; identity: Dist
     const files = new Map<string, Buffer>();
     for (const path of ['package.json', 'LICENSE', 'README.md']) { const stat = await lstat(join(options.runtimeRoot, path)); check(stat.isFile() && !stat.isSymbolicLink(), 'SPECIAL_FILE'); files.set(path, await readFile(join(options.runtimeRoot, path))); }
     for (const [path, bytes] of await regularTree(join(options.runtimeRoot, 'dist'))) files.set('dist/' + path, bytes);
-    files.delete(runtimeIdentityPath); validateRuntimeFiles(files);
-    const list = entries(files); const result: RuntimeIdentityV1 = { formatVersion: 1, releaseVersion: '0.2.0', sourceRevision: options.identity.sourceRevision, buildKind: options.identity.buildKind, runtimeDigest: runtimeDigest(list), files: list };
+    files.delete(runtimeIdentityPath); validateRuntimeFiles(files, releaseVersion);
+    const list = entries(files); const result: RuntimeIdentityV1 = { formatVersion: 1, releaseVersion, sourceRevision: options.identity.sourceRevision, buildKind: options.identity.buildKind, runtimeDigest: runtimeDigest(list), files: list };
     await writeFile(join(options.runtimeRoot, runtimeIdentityPath), canonicalJSON(result) + '\n'); return result;
   });
 }
-export async function verifyRuntime(runtimeRoot: string): Promise<RuntimeIdentityV1> { return typed(async () => verifyFrozen(await regularTree(runtimeRoot))); }
+export async function verifyRuntime(runtimeRoot: string): Promise<RuntimeIdentityV1> { return typed(async () => verifyFrozen(await regularTree(runtimeRoot), releaseVersion)); }
 export async function assembleSkill(options: { runtimeRoot: string; templateRoot: string; destination: string; identity: DistributionIdentity }): Promise<DistributionManifestV1> {
   return typed(async () => {
     validateIdentity(options.identity);
     for (const source of [options.runtimeRoot, options.templateRoot]) { const path = relative(resolve(source), resolve(options.destination)); check(isAbsolute(path) || path === '..' || path.startsWith('../'), 'DESTINATION_OVERLAP'); }
-    const runtime = await regularTree(options.runtimeRoot); const frozen = verifyFrozen(runtime);
+    const runtime = await regularTree(options.runtimeRoot); const frozen = verifyFrozen(runtime, releaseVersion);
     same(options.identity, { sourceRevision: frozen.sourceRevision, buildKind: frozen.buildKind }, 'SOURCE_IDENTITY');
     const templates = await regularTree(options.templateRoot);
     check([...templates.keys()].every(templatePath) && requiredTemplates.every(path => templates.has(path)), 'TEMPLATE_LAYOUT');
     const embedded = new Map([...runtime].filter(([path]) => path.startsWith('dist/managed/')).map(([path, bytes]) => [path.slice(13), bytes])); same(entries(templates), entries(embedded), 'TEMPLATE_CHANGED');
     const files: Files = new Map(templates); files.set('LICENSE', runtime.get('LICENSE')!);
     for (const [path, bytes] of runtime) files.set('runtime/cli/' + path, bytes);
-    const list = entries(files); const result: DistributionManifestV1 = { formatVersion: 1, releaseVersion: '0.2.0', ...options.identity, runtimeDigest: frozen.runtimeDigest, bundleDigest: bundleDigest(options.identity, frozen.runtimeDigest, list), files: list };
+    const list = entries(files); const result: DistributionManifestV1 = { formatVersion: 1, releaseVersion, ...options.identity, runtimeDigest: frozen.runtimeDigest, bundleDigest: bundleDigest(options.identity, frozen.runtimeDigest, list), files: list };
     const destination = resolve(options.destination); await mkdir(dirname(destination), { recursive: true });
     try { await lstat(destination); throw new DistributionError('DISTRIBUTION_DESTINATION_EXISTS'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     const staging = destination + '.staging-' + randomUUID(); await mkdir(staging, { mode: 0o700 });
@@ -88,15 +88,18 @@ export async function assembleSkill(options: { runtimeRoot: string; templateRoot
     } catch (error) { await rm(staging, { recursive: true, force: true }); throw error; }
   });
 }
-export async function verifySkill(root: string, options: { allowPreWebKitRuntime?: boolean } = {}): Promise<DistributionManifestV1> {
+export async function verifySkill(root: string): Promise<DistributionManifestV1> {
+  return verifySkillVersion(root, releaseVersion);
+}
+export async function verifySkillVersion<Version extends DistributionVersion>(root: string, version: Version, allowPreWebKitRuntime = false): Promise<DistributionManifestV1<Version>> {
   return typed(async () => {
-    const files = await regularTree(root); const manifest = validateManifest(manifestJSON(files.get('bundle.json')), 'skill'); files.delete('bundle.json');
+    const files = await regularTree(root); const manifest = validateManifest(manifestJSON(files.get('bundle.json')), 'skill', version); files.delete('bundle.json');
     check([...files.keys()].every(skillPath) && requiredTemplates.every(path => files.has(path)) && files.has('LICENSE'), 'SKILL_LAYOUT'); same(entries(files), manifest.files, 'BUNDLE_BYTES_CHANGED');
     const runtime = new Map([...files].filter(([path]) => path.startsWith('runtime/cli/')).map(([path, bytes]) => [path.slice(12), bytes]));
-    const frozen = verifyFrozen(runtime, options.allowPreWebKitRuntime); same({ sourceRevision: manifest.sourceRevision, buildKind: manifest.buildKind, runtimeDigest: manifest.runtimeDigest }, { sourceRevision: frozen.sourceRevision, buildKind: frozen.buildKind, runtimeDigest: frozen.runtimeDigest }, 'SOURCE_IDENTITY');
+    const frozen = verifyFrozen(runtime, version, allowPreWebKitRuntime); same({ sourceRevision: manifest.sourceRevision, buildKind: manifest.buildKind, runtimeDigest: manifest.runtimeDigest }, { sourceRevision: frozen.sourceRevision, buildKind: frozen.buildKind, runtimeDigest: frozen.runtimeDigest }, 'SOURCE_IDENTITY');
     same(files.get('LICENSE')!.toString('base64'), runtime.get('LICENSE')!.toString('base64'), 'LICENSE_CHANGED');
     for (const [path, bytes] of files) if (templatePath(path)) check(bytes.equals(runtime.get('dist/managed/' + path) ?? Buffer.alloc(0)), 'TEMPLATE_CHANGED');
-    check(bundleDigest({ sourceRevision: manifest.sourceRevision, buildKind: manifest.buildKind }, manifest.runtimeDigest, manifest.files) === manifest.bundleDigest, 'BUNDLE_DIGEST'); return manifest;
+    check(bundleDigest({ sourceRevision: manifest.sourceRevision, buildKind: manifest.buildKind }, manifest.runtimeDigest, manifest.files, version) === manifest.bundleDigest, 'BUNDLE_DIGEST'); return manifest;
   });
 }
 

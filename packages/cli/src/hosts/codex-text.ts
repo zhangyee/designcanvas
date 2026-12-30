@@ -40,7 +40,7 @@ export async function* codexText(browser: 'orca' | 'codex', prompt: string, sign
   try {
     signal?.throwIfAborted();
     const messages = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    send('initialize', { clientInfo: { name: 'designcanvas', title: 'DesignCanvas', version: '0.2.0' }, capabilities: { experimentalApi: true } }, 1);
+    send('initialize', { clientInfo: { name: 'designcanvas', title: 'DesignCanvas', version: '0.1.0' }, capabilities: { experimentalApi: true } }, 1);
     for await (const line of messages) {
       if (stopped) break;
       const { id, method, params, result, error } = JSON.parse(line);

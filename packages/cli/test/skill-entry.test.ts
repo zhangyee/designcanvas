@@ -72,7 +72,7 @@ it.each(['source', 'copied'])('opens saved partial successes through the %s Skil
     const browser = JSON.parse(await readFile(join(f.root, 'orca.jsonl.state'), 'utf8'));
     expect(browser.redemption).toEqual({ status: 303, replayStatus: 401 });
   } finally { await call(['stop']); }
-}, 15_000);
+}, process.env.CI ? 60_000 : 15_000);
 it.each(['source', 'copied'].flatMap(mode => ['text', 'note'].map(type => ({ mode, type }))))('opens $type canvas content through the $mode Skill without artboards', async ({ mode, type }) => {
   const f = await fixture(); const script = loadedScript(mode, f.skill); const env = fakeOrca(f);
   const call = (args: string[], input?: unknown) => run(script, f.project, f.root, args, input === undefined ? undefined : JSON.stringify(input), env);

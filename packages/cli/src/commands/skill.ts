@@ -10,8 +10,8 @@ import { parseInput } from '../io.js';
 import { CommandInput } from './schema.js';
 import type { Command } from './index.js';
 import { materializeLocalSkill } from '../bootstrap.js';
-import { bundleDigest, canonicalJSON, executableSkillPath, sha256, safePath, templatePaths, validateManifest, type DistributionManifestV1 } from '../distribution/manifest.js';
-import { verifySkill } from '../distribution/skill-bundle.js';
+import { bundleDigest, canonicalJSON, executableSkillPath, releaseVersion, sha256, safePath, templatePaths, validateManifest, type DistributionManifestV1 } from '../distribution/manifest.js';
+import { verifySkill, verifySkillVersion } from '../distribution/skill-bundle.js';
 import { openOwnedEntryMover } from '../export/secure-publisher.js';
 import { regularRead } from '../distribution/runtime-cache.js';
 
@@ -53,14 +53,18 @@ function receiptPath(path: string) {
   if (!['designcanvas', '.designcanvas-stage', '.designcanvas-backup'].includes(name)) throw unsafe();
   return join(dirname(path), name === 'designcanvas' ? '.designcanvas-receipt' : name + '-receipt');
 }
-function fullManifest(receipt: Receipt): DistributionManifestV1 | undefined {
-  return receipt.manifest === undefined ? undefined : validateManifest(receipt.manifest, 'skill');
+function fullManifest(receipt: Receipt) {
+  const manifest = receipt.manifest;
+  if (manifest === undefined) return undefined;
+  const version = manifest && typeof manifest === 'object' && 'releaseVersion' in manifest && manifest.releaseVersion === '0.2.0'
+    ? '0.2.0' : releaseVersion;
+  return validateManifest(manifest, 'skill', version);
 }
 function validateReceipt(receipt: Receipt): Receipt {
   const manifest = fullManifest(receipt);
   const expected = manifest ? ['bundle.json', ...manifest.files.map(file => file.path)] : receipt.mode === 'linked' && receipt.files.length === templatePaths.length ? templatePaths : files;
   if (!receipt.files.every(safeRelative) || [...receipt.files].sort().join('\n') !== [...expected].sort().join('\n') || (receipt.mode === 'linked' && (!isAbsolute(receipt.source) || manifest)) || (receipt.mode === 'installed' && receipt.source !== '') || Boolean(manifest) !== Boolean(receipt.bundleSha256)) throw unsafe();
-  if (manifest && bundleDigest({ sourceRevision: manifest.sourceRevision, buildKind: manifest.buildKind }, manifest.runtimeDigest, manifest.files) !== manifest.bundleDigest) throw unsafe();
+  if (manifest && bundleDigest({ sourceRevision: manifest.sourceRevision, buildKind: manifest.buildKind }, manifest.runtimeDigest, manifest.files, manifest.releaseVersion) !== manifest.bundleDigest) throw unsafe();
   if (receipt.previous) validateReceipt(receipt.previous);
   return receipt;
 }
@@ -105,7 +109,7 @@ async function owned(path: string, partial = false, expected?: Receipt): Promise
   if (partial && !hasReceipt && found.size !== receipt.files.length) throw unsafe();
   if (!partial && found.size !== receipt.files.length) throw unsafe();
   if (!partial && manifest) {
-    try { if (canonicalJSON(await verifySkill(path, { allowPreWebKitRuntime: true })) !== canonicalJSON(manifest)) throw unsafe(); } catch { throw unsafe(); }
+    try { if (canonicalJSON(await verifySkillVersion(path, manifest.releaseVersion, true)) !== canonicalJSON(manifest)) throw unsafe(); } catch { throw unsafe(); }
   }
   return receipt;
 }
