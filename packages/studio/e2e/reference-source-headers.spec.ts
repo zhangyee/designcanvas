@@ -206,7 +206,7 @@ test('row reorder keeps actual layer selection and manipulation alive through ed
   await node.click(); await expect(handles).toBeVisible(); await expect(page.getByLabel('Text content', { exact: true })).toHaveValue('Layer 1');
   const dragNode = async () => { const box = (await node.boundingBox())!; await page.mouse.move(box.x + 10, box.y + 10); await page.mouse.down(); await page.mouse.move(box.x + 50, box.y + 22, { steps: 8 }); await page.mouse.up(); };
   await dragNode(); await expect.poll(() => revision(design)).toBe(3); await expect(handles).toBeVisible();
-  expect(await node.evaluate(element => parseFloat((element as HTMLElement).style.left))).toBeGreaterThan(30);
+  await expect.poll(() => node.evaluate(element => parseFloat((element as HTMLElement).style.left))).toBeGreaterThan(30);
   await page.getByLabel('Text content', { exact: true }).fill('Edited after reorder'); await page.getByLabel('Text content', { exact: true }).press('Tab'); await expect.poll(() => revision(design)).toBe(4);
   await expect(active.frameLocator('.gjs-frame').getByText('Edited after reorder', { exact: true })).toBeVisible();
   await (await taskAction(page, 'Undo')).click(); await expect.poll(() => revision(design)).toBe(5); await expect(node).toBeVisible();
