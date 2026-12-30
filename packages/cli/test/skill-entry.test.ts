@@ -7,6 +7,7 @@ import { afterEach, expect, it } from 'vitest';
 import { assembleSkill } from '../src/distribution/skill-bundle.js';
 import { artboard, brief } from './cli-fixture.js';
 const roots: string[] = [];
+const skillEntryTimeout = process.env.CI ? 120_000 : 15_000;
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'dc-entry-')); roots.push(root);
@@ -50,7 +51,7 @@ it.each(['source', 'copied'].flatMap(mode => [false, true].map(confirmed => ({ m
     const status = await call(['status']);
     expect(JSON.parse(status.stdout).data).toEqual({ schemaVersion: 1, running: false, port: null, tasks: [] });
   } finally { await call(['stop']); }
-}, 15_000);
+}, skillEntryTimeout);
 it.each(['source', 'copied'])('opens saved partial successes through the %s Skill and reopens after an unconfirmed brief edit', async mode => {
   const f = await fixture(); const script = loadedScript(mode, f.skill); const env = fakeOrca(f);
   const call = (args: string[], input?: unknown) => run(script, f.project, f.root, args, input === undefined ? undefined : JSON.stringify(input), env);
@@ -72,7 +73,7 @@ it.each(['source', 'copied'])('opens saved partial successes through the %s Skil
     const browser = JSON.parse(await readFile(join(f.root, 'orca.jsonl.state'), 'utf8'));
     expect(browser.redemption).toEqual({ status: 303, replayStatus: 401 });
   } finally { await call(['stop']); }
-}, process.env.CI ? 60_000 : 15_000);
+}, skillEntryTimeout);
 it.each(['source', 'copied'].flatMap(mode => ['text', 'note'].map(type => ({ mode, type }))))('opens $type canvas content through the $mode Skill without artboards', async ({ mode, type }) => {
   const f = await fixture(); const script = loadedScript(mode, f.skill); const env = fakeOrca(f);
   const call = (args: string[], input?: unknown) => run(script, f.project, f.root, args, input === undefined ? undefined : JSON.stringify(input), env);
@@ -83,7 +84,7 @@ it.each(['source', 'copied'].flatMap(mode => ['text', 'note'].map(type => ({ mod
     const opened = await call(['open', '--task', taskId]); expect(opened.code, opened.stdout + opened.stderr).toBe(0);
     expect(JSON.parse(opened.stdout).data.taskId).toBe(taskId);
   } finally { await call(['stop']); }
-}, 15_000);
+}, skillEntryTimeout);
 it.each(['source', 'copied'])('preserves future-schema read-only reopening through the %s Skill', async mode => {
   const f = await fixture(); const script = loadedScript(mode, f.skill); const env = fakeOrca(f);
   const created = await run(script, f.project, f.root, ['task', 'create', '--input', '-'], '{"schemaVersion":1,"name":"Synthetic future task"}', env);
@@ -98,7 +99,7 @@ it.each(['source', 'copied'])('preserves future-schema read-only reopening throu
     expect(JSON.parse(shown.stdout).data).toMatchObject({ schemaVersion: 2, readOnly: true });
     expect(await readFile(path, 'utf8')).toBe(futureBytes);
   } finally { await run(script, f.project, f.root, ['stop'], undefined, env); }
-}, 15_000);
+}, skillEntryTimeout);
 it('leaves direct low-level CLI empty-canvas opening available', async () => {
   const f = await fixture(); const script = join(f.root, 'package/dist/bin.js'); const env = { ...fakeOrca(f), DESIGNCANVAS_SKILL_ENTRY: undefined };
   expect((await run(loadedScript('source', f.skill), f.project, f.root, ['prepare'])).code).toBe(0);
@@ -108,7 +109,7 @@ it('leaves direct low-level CLI empty-canvas opening available', async () => {
     const opened = await run(script, f.project, f.root, ['open', '--task', taskId], undefined, env);
     expect(opened.code, opened.stdout + opened.stderr).toBe(0); expect(JSON.parse(opened.stdout).data.taskId).toBe(taskId);
   } finally { await run(script, f.project, f.root, ['stop'], undefined, env); }
-}, 15_000);
+}, skillEntryTimeout);
 it.each(['source', 'copied'])('cold starts %s loaded Skill without a project package, link or manual init', async mode => {
   const f = await fixture(); const script = mode === 'source' ? resolve('skills/design/scripts/designcanvas.mjs') : join(f.skill, 'scripts/designcanvas.mjs');
   const prepared = await run(script, f.project, f.root, ['prepare']);

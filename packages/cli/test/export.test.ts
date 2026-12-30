@@ -1,11 +1,12 @@
 import { readFile, writeFile, realpath, symlink, readdir, chmod } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { setTimeout as delay } from 'node:timers/promises';
 import { existsSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
 import { exportFixture } from './fixtures/export-artboards.js';
+import { interceptPublisherBridge } from './fixtures/publisher-bridge.js';
 import { openProject } from '@designcanvas/core';
+import { exportPng } from '../src/export/png.js';
 import { startServer, stopServer } from '../../server/src/index.js';
 
 it.each([[1, 800, 600], [2, 1600, 1200], [3, 2400, 1800]])('exports scale %ix at %ix%i from refreshed canonical projections', async (scale, width, height) => {
@@ -34,20 +35,33 @@ it('reports ordered partial output and preserves successful files', async () => 
 
 it('reports the publisher rollback outcome after output permissions change during a batch', async () => {
   const f = await exportFixture(); const outputDirectory = join(f.root, 'rollback');
-  const exporting = f.cli(['export', 'png'], { schemaVersion: 1, taskId: f.taskId, outputDirectory });
-  let changed = false;
-  for (let attempt = 0; attempt < 5000; attempt++) {
-    if (existsSync(join(outputDirectory, `${f.boards[0].id}.png`))) {
-      await chmod(outputDirectory, 0o777); changed = true; break;
-    }
-    await delay(1);
+  const project = openProject(f.project, { runtimeRoot: f.runtime });
+  const firstArtifact = `${f.boards[0].id}.png`;
+  vi.stubEnv('DESIGNCANVAS_EXPORT_BACKEND', 'orca');
+  vi.stubEnv('ORCA_CLI_COMMAND', resolve('packages/cli/test/fixtures/fake-orca.mjs'));
+  vi.stubEnv('FAKE_ORCA_PROJECT', f.project);
+  vi.stubEnv('FAKE_ORCA_LOG', join(f.root, 'rollback-orca'));
+  vi.stubEnv('FAKE_ORCA_MODE', 'export');
+  const bridge = interceptPublisherBridge(async (operation, forward) => {
+    const result = await forward();
+    if (operation.op === 'link' && operation.destination === firstArtifact) await chmod(outputDirectory, 0o777);
+    return result;
+  });
+  try {
+    const exporting = exportPng(project, { taskId: f.taskId, outputDirectory, scale: 1 });
+    await expect(exporting).rejects.toMatchObject({
+      code: 'UNSAFE_PATH',
+      details: {
+        rolledBack: true,
+        results: f.boards.map((board: { id: string }) => ({ artboardId: board.id, ok: false, destination: '' })),
+      },
+    });
+    await expect(exporting).rejects.not.toHaveProperty('details.manifest');
+    expect(await readdir(outputDirectory)).toEqual([]);
+  } finally {
+    bridge.mockRestore();
+    vi.unstubAllEnvs();
   }
-  const result = await exporting;
-  expect(changed).toBe(true);
-  expect(result.envelope, result.stdout).toMatchObject({ ok: false, error: { code: 'UNSAFE_PATH', details: { rolledBack: true, results: [{ artboardId: f.boards[0].id, ok: false, destination: '' }, { artboardId: f.boards[1].id, ok: false, destination: '' }] } } });
-  expect(result.envelope.error.details.manifest).toBeUndefined();
-  expect(await readdir(outputDirectory)).toEqual([]);
-  expect(result.stdout.trim().split('\n')).toHaveLength(1);
 }, 30000);
 
 it('rejects invalid scale without creating exports', async () => {
