@@ -1,5 +1,3 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { setTimeout } from 'node:timers/promises';
 import { expect, it } from 'vitest';
@@ -7,12 +5,21 @@ import * as core from '../src/index.js';
 import { setup } from './transaction-fixture.js';
 import { child } from './transaction-process.js';
 
-const exec = promisify(execFile);
 it('serializes cross-process writes and rejects the loser of a same-field race', async () => {
   const { project, taskId, patch } = await setup();
-  const source = new URL('../src/index.ts', import.meta.url).href;
-  const run = (value: string) => exec(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `import {registerHooks} from 'node:module'; registerHooks({resolve(specifier, context, next) { if (specifier.startsWith('./') && specifier.endsWith('.js') && context.parentURL?.includes('/packages/core/src/')) return next(specifier.slice(0,-3)+'.ts',context); return next(specifier,context); }}); const core = await import(${JSON.stringify(source)}); const p = core.openProject(${JSON.stringify(project.root)}, {runtimeRoot: ${JSON.stringify(project.runtimeRoot)}}); try { console.log(JSON.stringify(await core.applyTransaction(p, ${JSON.stringify(patch(1, 'color', value))}))); } catch(e) { console.log(JSON.stringify({code:e.code})); }`]);
-  const results = (await Promise.all([run('red'), run('blue')])).map(result => JSON.parse(result.stdout));
+  const run = (value: string) => child(project, `
+    try {
+      const result = await core.applyTransaction(project, ${JSON.stringify(patch(1, 'color', value))});
+      console.log(JSON.stringify(result));
+    } catch (error) {
+      console.log(JSON.stringify({ code: error.code }));
+    }
+    process.disconnect();
+  `).exited;
+  const results = (await Promise.all([run('red'), run('blue')])).map(result => {
+    expect(result.code, result.stderr).toBe(0);
+    return JSON.parse(result.stdout);
+  });
   expect(results.filter(result => result.revision === 2)).toHaveLength(1);
   expect(results.filter(result => result.code === 'REVISION_CONFLICT')).toHaveLength(1);
   expect((await core.readTask(project, taskId)).taskRevision).toBe(2);
