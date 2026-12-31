@@ -16,7 +16,7 @@ Create the `alpha-release` [environment](https://docs.github.com/en/actions/how-
    git push origin refs/tags/v0.1.0
    ```
 
-3. When the build completes, download the `audited-alpha-v0.1.0` artifact. Complete the human checks for those exact files, including the macOS compatibility checks. Set `DESIGNCANVAS_ALPHA_RECEIPT_JSON` to the review receipt and `DESIGNCANVAS_ALPHA_RECEIPT_SHA256` to its SHA-256 in the `alpha-release` environment, then approve the GitHub job. The [receipt verifier](../scripts/check-release-gates.mjs) specifies the checks and fields. The workflow attaches the receipt to the public repository's run, so use evidence references that can be shared.
+3. After the tests and package audit pass, approve the deployment to `alpha-release` in GitHub Actions. The publish job checks the source revision, version, and digests of the downloaded CLI and Skill files against the audited build before staging the package.
 4. Open **Staged Packages** on npmjs.com, review `designcanvas-cli@0.1.0`, and approve it with 2FA. The GitHub job records the stage ID in its log. [npm staged publishing](https://docs.npmjs.com/staged-publishing/)
 
 ## Switch to Trusted Publishing

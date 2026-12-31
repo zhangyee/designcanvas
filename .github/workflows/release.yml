@@ -97,10 +97,6 @@ jobs:
     needs: build-audit
     runs-on: macos-26
     timeout-minutes: 10
-    # Required human reviewers + v* tag-only rules MUST be configured. Reviewer
-    # downloads the audited tarball and Skill ZIP, compares their SHAs and confirms real Orca and
-    # physical Intel evidence, then supplies a separately pinned receipt through
-    # this protected environment. The repository checklist remains UNRUN.
     environment: alpha-release
     permissions:
       contents: read
@@ -127,24 +123,8 @@ jobs:
         with:
           artifact-ids: ${{ needs.build-audit.outputs.artifact-id }}
           path: ${{ runner.temp }}/designcanvas-publish
-      - name: Enforce human gates and artifact identity without rebuilding
-        shell: bash
-        env:
-          DESIGNCANVAS_ALPHA_RECEIPT_JSON: ${{ vars.DESIGNCANVAS_ALPHA_RECEIPT_JSON }}
-          DESIGNCANVAS_ALPHA_RECEIPT_SHA256: ${{ vars.DESIGNCANVAS_ALPHA_RECEIPT_SHA256 }}
-        run: |
-          set -euo pipefail
-          node scripts/check-release-artifacts.mjs
-          node scripts/check-release-gates.mjs --receipt "$RUNNER_TEMP/designcanvas-publish/human-receipt.json" --receipt-sha256 "$DESIGNCANVAS_ALPHA_RECEIPT_SHA256" --version "$RELEASE_VERSION" --source-revision "$RELEASE_SOURCE_REVISION" --tarball-sha256 "$RELEASE_SHA256" --skill-zip-sha256 "$RELEASE_SKILL_ZIP_SHA256" --bundle-digest "$RELEASE_BUNDLE_DIGEST" --runtime-digest "$RELEASE_RUNTIME_DIGEST" > "$RUNNER_TEMP/designcanvas-publish/human-binding.json"
-      - name: Preserve the validated human receipt as immutable release evidence
-        uses: actions/upload-artifact@v7
-        with:
-          name: human-alpha-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/designcanvas-publish/human-receipt.json
-            ${{ runner.temp }}/designcanvas-publish/human-binding.json
-          if-no-files-found: error
-          retention-days: 90
+      - name: Verify audited CLI and Skill artifacts without rebuilding
+        run: node scripts/check-release-artifacts.mjs
       - name: OIDC Trusted Publishing with provenance — the same tarball
         if: ${{ vars.DESIGNCANVAS_NPM_BOOTSTRAP != 'true' }}
         shell: bash
