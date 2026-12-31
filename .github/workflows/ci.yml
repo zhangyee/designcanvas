@@ -13,9 +13,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-26-intel]
+        os: [macos-26, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'macos-26-intel' && 90 || 60 }}
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 90 || 60 }}
     env:
       DESIGNCANVAS_TEST_PREBUILT: '1'
     steps:

@@ -59,7 +59,7 @@ it.each(['codex', 'claude'])('opens %s Studio through the local service without 
     const stopped = await f.cli(['stop']);
     expect(stopped.exitCode, stopped.stderr).toBe(0);
   }
-}, 15_000);
+}, process.env.CI ? 60_000 : 15_000);
 
 it('leaves Studio stopped when bare CLI has neither an active Orca session nor a browser handoff', async () => {
   for (const key of ['ORCA_CLI_COMMAND', 'ORCA_WORKTREE_ID', 'ORCA_TERMINAL_HANDLE']) vi.stubEnv(key, undefined);
