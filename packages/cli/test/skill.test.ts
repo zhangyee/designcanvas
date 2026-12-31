@@ -10,6 +10,7 @@ import { fixture } from './cli-fixture.js';
 vi.setConfig({ testTimeout: process.env.CI ? 120_000 : 30_000 });
 const completeEntries = ['.designcanvas-receipt', 'designcanvas'];
 const destination = (project: string) => join(project, '.agents/skills/designcanvas');
+const lifecycleCommands = [['skill', 'install'], ['skill', 'upgrade'], ['skill', 'unlink'], ['init']];
 
 async function crash(project: string, runtime: string, mode: string) {
   return new Promise<NodeJS.Signals | null>((done, reject) => {
@@ -206,28 +207,29 @@ it('link upgrade and unlink preserve every workspace source file', async () => {
   }
 });
 
-it.each(['stage-created', 'backup-partial', 'backup-empty', 'journal-published', 'stage-receipt-linked'])('recovers %s SIGKILL residue through every lifecycle entry', async mode => {
-  for (const command of [['skill', 'install'], ['skill', 'upgrade'], ['skill', 'unlink'], ['init']]) {
-    const { project, runtime, cli } = await fixture();
-    expect((await cli(['skill', 'install'])).exitCode).toBe(0);
-    expect(await crash(project, runtime, mode)).toBe('SIGKILL');
-    const parent = join(project, '.agents/skills');
-    if (mode === 'stage-created') expect(await readdir(join(parent, '.designcanvas-stage'))).toEqual([]);
-    else if (mode.startsWith('backup')) {
-      await expect(lstat(join(parent, '.designcanvas-backup/SKILL.md'))).rejects.toMatchObject({ code: 'ENOENT' });
-      expect(await readFile(join(destination(project), 'SKILL.md'), 'utf8')).toContain('name: design');
-      if (mode === 'backup-partial') expect(JSON.parse(await readFile(join(parent, '.designcanvas-backup-receipt'), 'utf8')).managedBy).toBe('designcanvas-cli');
-      else await expect(lstat(join(parent, '.designcanvas-backup'))).rejects.toMatchObject({ code: 'ENOENT' });
-    }
-    const recovered = await cli(command);
-    expect(recovered.exitCode, `${mode}: ${command.join(' ')}: ${recovered.stderr}`).toBe(0);
-    expect(await readFile(join(destination(project), 'scripts/workflow.mjs'), 'utf8')).toContain('evaluate');
-    expect((await readdir(parent)).sort()).toEqual(completeEntries);
+it.each(
+  ['stage-created', 'backup-partial', 'backup-empty', 'journal-published', 'stage-receipt-linked']
+    .flatMap(mode => lifecycleCommands.map(command => ({ mode, command, name: command.join(' ') }))),
+)('recovers $mode SIGKILL residue through $name', async ({ mode, command }) => {
+  const { project, runtime, cli } = await fixture();
+  expect((await cli(['skill', 'install'])).exitCode).toBe(0);
+  expect(await crash(project, runtime, mode)).toBe('SIGKILL');
+  const parent = join(project, '.agents/skills');
+  if (mode === 'stage-created') expect(await readdir(join(parent, '.designcanvas-stage'))).toEqual([]);
+  else if (mode.startsWith('backup')) {
+    await expect(lstat(join(parent, '.designcanvas-backup/SKILL.md'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(join(destination(project), 'SKILL.md'), 'utf8')).toContain('name: design');
+    if (mode === 'backup-partial') expect(JSON.parse(await readFile(join(parent, '.designcanvas-backup-receipt'), 'utf8')).managedBy).toBe('designcanvas-cli');
+    else await expect(lstat(join(parent, '.designcanvas-backup'))).rejects.toMatchObject({ code: 'ENOENT' });
   }
+  const recovered = await cli(command);
+  expect(recovered.exitCode, recovered.stderr).toBe(0);
+  expect(await readFile(join(destination(project), 'scripts/workflow.mjs'), 'utf8')).toContain('evaluate');
+  expect((await readdir(parent)).sort()).toEqual(completeEntries);
 });
 
 it('does not wedge fixed lifecycle paths if SIGKILL interrupts journal evidence publication', async () => {
-  for (const command of [['skill', 'install'], ['skill', 'upgrade'], ['skill', 'unlink'], ['init']]) {
+  for (const command of lifecycleCommands) {
     const { project, runtime, cli } = await fixture(); await cli(['skill', 'install']);
     expect(await crash(project, runtime, 'journal-writing')).toBe('SIGKILL');
     const parent = join(project, '.agents/skills');

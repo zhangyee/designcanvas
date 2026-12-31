@@ -120,19 +120,24 @@ it('serializes project preparation across two real processes', async () => {
 
 it('waits for the project metadata lock and recovers its killed owner', async () => {
   const project = core.openProject(await fixture());
-  const owner = child(project, `await core.withTaskLock(project, 'dc000000-0000-4000-8000-000000000012', async () => { process.send('held'); await new Promise(resolve => process.once('message', resolve)); });`);
+  const lockId = 'dc000000-0000-4000-8000-000000000012';
+  const lockDirectory = await core.taskLockDirectory(project, lockId);
+  const owner = child(project, `await core.withTaskLock(project, '${lockId}', async () => { process.send('held'); await new Promise(resolve => process.once('message', resolve)); });`);
   await Promise.race([once(owner.process, 'message'), owner.exited.then(result => { throw new Error(result.stderr); })]);
   let settled = false;
   const preparing = Promise.resolve().then(() => core.ensureProject(project.root, { runtimeRoot: project.runtimeRoot })).finally(() => { settled = true; });
   // Observe a rejection immediately too, so RED cannot leak an unhandled rejection.
   void preparing.catch(() => {});
   try {
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await expect.poll(async () => {
+      const claim = (await readdir(lockDirectory)).find(name => name.startsWith(`${process.pid}-`) && name.endsWith('.json'));
+      return claim ? JSON.parse(await readFile(join(lockDirectory, claim), 'utf8')).ticket : 0;
+    }, { timeout: 8_000 }).toBeGreaterThan(0);
     expect(settled).toBe(false);
     await expect(stat(join(project.dataRoot, 'project.json'))).rejects.toMatchObject({ code: 'ENOENT' });
   } finally { owner.process.kill('SIGKILL'); await owner.exited; }
   await expect(preparing).resolves.toEqual(project);
-  expect(await readdir(await core.taskLockDirectory(project, 'dc000000-0000-4000-8000-000000000012'))).toEqual([]);
+  expect(await readdir(lockDirectory)).toEqual([]);
 });
 
 it.each(['corrupt', 'newer', 'root', 'hash'])('preserves %s project metadata on failed preparation', async kind => {
