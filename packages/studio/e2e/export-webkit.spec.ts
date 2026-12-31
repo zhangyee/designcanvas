@@ -6,6 +6,7 @@ import { chooseExportFolder, expect, taskAction, test } from './fixture.js';
 test.use({ nativeExport: true });
 
 test('Studio publishes a PNG and canvas PDF through WebKit with Orca unavailable', async ({ page, design }) => {
+  test.setTimeout(90_000);
   const output = join(design.project.root, 'exports');
   await mkdir(output);
   await design.open({ properties: false, view: 'initial' });

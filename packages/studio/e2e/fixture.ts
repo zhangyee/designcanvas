@@ -20,7 +20,13 @@ async function smoothPan(page: Page, x: number, y: number) {
   await page.locator('.canvas-viewport').dispatchEvent('wheel', { deltaX: x, deltaY: y });
 }
 export const confirmedBrief: core.BriefV1 = { schemaVersion: 1, goal: 'Edit design', audience: 'Designers', designType: 'web', target: { width: 800, height: 600 }, artboards: [{ name: 'Page', semanticSlot: 'page', width: 800, height: 600 }], designSystem: [], assets: [], preserve: [], mayChange: [], contentAssumptions: [], navigation: [], missingAssets: [], confirmed: true };
-export const test = base.extend<{ nativeExport: boolean; design: { project: core.ProjectContext; taskId: string; artboard: core.ArtboardDocumentV1; origin: string; open: (options?: { properties?: boolean; view?: 'initial' | 'editing'; layersExpanded?: boolean }) => Promise<void> } }>({
+interface OpenOptions {
+  properties?: boolean;
+  view?: 'initial' | 'editing';
+  layersExpanded?: boolean;
+  editorTimeout?: number;
+}
+export const test = base.extend<{ nativeExport: boolean; design: { project: core.ProjectContext; taskId: string; artboard: core.ArtboardDocumentV1; origin: string; open: (options?: OpenOptions) => Promise<void> } }>({
   nativeExport: [false, { option: true }],
   design: async ({ page, nativeExport }, use) => {
     const browserErrors: string[] = [];
@@ -40,10 +46,11 @@ export const test = base.extend<{ nativeExport: boolean; design: { project: core
     const restoreEnv = () => { for (const key of Object.keys(captureEnv)) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; } };
     try { runtime = await startServer(project); } catch (error) { restoreEnv(); throw error; }
     const origin = `http://127.0.0.1:${runtime.port}`;
-    const open = async ({ properties = true, view = 'editing', layersExpanded = true }: { properties?: boolean; view?: 'initial' | 'editing'; layersExpanded?: boolean } = {}) => {
+    const open = async ({ properties = true, view = 'editing', layersExpanded = true, editorTimeout }: OpenOptions = {}) => {
       const response = await fetch(`${origin}/internal/open`, { method: 'POST', headers: { authorization: `Bearer ${await runtimeToken(project)}`, 'content-type': 'application/json' }, body: JSON.stringify({ taskId: task.taskId }) });
       const result = await response.json() as { url: string };
-      await page.goto(result.url); await expect(page.locator('.gjs-editor')).toHaveCount(1);
+      await page.goto(result.url);
+      await expect(page.locator('.gjs-editor')).toHaveCount(1, editorTimeout === undefined ? {} : { timeout: editorTimeout });
       if (view === 'editing') {
         // Geometry/gesture fixtures deliberately start at 1:1 and the original
         // editing origin. Reference tests opt into the real initial overview.

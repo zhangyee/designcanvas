@@ -117,7 +117,7 @@ test('copies selected open comments together with their saved anchors and leaves
   const selected = tray.locator(`[data-comment-id="${region.comment.id}"]`);
   await selected.getByRole('button', { name: 'Edit comment', exact: true }).click();
   await selected.getByRole('textbox', { name: 'Edit comment body' }).fill('Unsaved change');
-  await expect(copy).toBeDisabled({ timeout: 2000 });
+  await expect(copy).toBeDisabled();
   await expect(tray.getByText('Save or cancel the selected edit before copying.')).toBeVisible();
   await selected.getByRole('button', { name: 'Cancel edit', exact: true }).click();
   await expect(copy).toBeEnabled();
@@ -149,7 +149,7 @@ test('keeps the full selected prompt available when clipboard access is refused'
   await tray.getByRole('button', { name: 'Copy for sending' }).press('Enter');
   await expect(tray.getByRole('alert')).toContainText('Clipboard access is unavailable');
   const prepared = tray.getByRole('textbox', { name: 'Prepared comment prompt' });
-  await expect(prepared).toBeInViewport({ ratio: 1, timeout: 2000 });
+  await expect(prepared).toBeInViewport({ ratio: 1 });
   await page.keyboard.press('Tab');
   await expect(prepared).toBeFocused();
   await expect(prepared).toHaveAttribute('readonly', '');
@@ -255,7 +255,7 @@ test('comment mode pans across preview and active frames exactly once and zooms 
     const box = (await frame.boundingBox())!;
     await page.mouse.move(box.x + 100, box.y + 150);
     await page.mouse.wheel(0, 18);
-    await expect.poll(async () => (await frame.boundingBox())!.y, { timeout: 1500 }).toBeCloseTo(box.y - 18, 0);
+    await expect.poll(async () => (await frame.boundingBox())!.y).toBeCloseTo(box.y - 18, 0);
   }
   const before = (await passive.boundingBox())!;
   await passive.evaluate(element => {

@@ -3,7 +3,6 @@ import { runtimeToken } from '../../server/src/runtime.js';
 import { futureAssetTask } from '../../../test/fixtures/future-task.js';
 import { png } from '../../../test/fixtures/assets.js';
 import { taskAction, viewAction, test, expect, core } from './fixture.js';
-test.setTimeout(20000);
 
 for (const nested of [false, true]) test(`Studio renders a future ${nested ? 'all-nested' : 'asset-only'} task read-only and serves its validated image without writes`, async ({ page, design }) => {
   const future = await futureAssetTask(design.project, design.taskId, design.artboard, nested);

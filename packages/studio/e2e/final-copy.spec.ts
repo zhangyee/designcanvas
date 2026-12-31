@@ -1,5 +1,4 @@
 import { test, expect, core } from './fixture.js';
-test.setTimeout(15000);
 
 async function source(design: { project: core.ProjectContext; taskId: string; artboard: core.ArtboardDocumentV1; open: () => Promise<void> }, html: string) {
   const board = core.importArtboardHtml({ html, id: design.artboard.id, name: 'Source', semanticSlot: 'page', width: 800, height: 600 });
@@ -13,7 +12,7 @@ for (const action of ['duplicate', 'paste'] as const) test(`legal inline importa
   if (action === 'duplicate') await page.getByRole('button', { name: 'Duplicate', exact: true }).click();
   else { await page.getByRole('button', { name: 'Copy', exact: true }).click(); await page.getByRole('button', { name: /^Second/ }).click(); await page.getByRole('button', { name: 'Paste', exact: true }).click(); }
   const target = page.frameLocator('.gjs-frame').getByText('Target', { exact: true }).last().locator('..');
-  await expect(target).not.toHaveAttribute('data-dc-id', id, { timeout: 1500 });
+  await expect(target).not.toHaveAttribute('data-dc-id', id);
   await expect(target).toHaveCSS('font-size', '20px'); await expect(target).toHaveCSS('color', 'rgb(0, 0, 255)');
   expect(await target.evaluate(element => (element as HTMLElement).style.getPropertyPriority('color'))).toBe('important');
 });

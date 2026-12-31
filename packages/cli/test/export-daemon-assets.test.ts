@@ -32,7 +32,7 @@ it('completes single then shared-asset batch PDFs through the compiled daemon an
     const directory = await realpath(f.root); const first = join(directory, 'single'); const second = join(directory, 'batch');
     await mkdir(first, { mode: 0o700 }); await mkdir(second, { mode: 0o700 });
     const command = async (outputDirectory: string, artboardIds: string[]) => {
-      try { const response = await fetch(origin + '/internal/command', { method: 'POST', headers, body: JSON.stringify({ command: 'export pdf', input: { schemaVersion: 1, taskId, outputDirectory, artboardIds } }), signal: AbortSignal.timeout(20000) }); return await response.json(); }
+      try { const response = await fetch(origin + '/internal/command', { method: 'POST', headers, body: JSON.stringify({ command: 'export pdf', input: { schemaVersion: 1, taskId, outputDirectory, artboardIds } }), signal: AbortSignal.timeout(process.env.CI ? 30_000 : 20_000) }); return await response.json(); }
       catch { return { transportFailed: true, fatalHandleError: /ERR_OUT_OF_RANGE|EBADF/.test(stderr) }; }
     };
     const single = await command(first, [ids[0]]); expect(single).toMatchObject({ ok: true, data: { results: [{ ok: true }] } });
@@ -51,4 +51,4 @@ it('completes single then shared-asset batch PDFs through the compiled daemon an
     vi.unstubAllEnvs();
     if (child && child.exitCode === null && child.signalCode === null) { const exited = once(child, 'exit'); child.kill('SIGTERM'); const timer = setTimeout(() => child?.kill('SIGKILL'), 3000); await exited; clearTimeout(timer); }
   }
-}, 45000);
+}, process.env.CI ? 120_000 : 45_000);

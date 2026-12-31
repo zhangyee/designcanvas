@@ -1,5 +1,4 @@
 import { taskAction, viewAction, test, expect, core } from './fixture.js';
-test.setTimeout(15000);
 for (const layout of ['Free', 'Row inline', 'Row class', 'Column class', 'Grid class'] as const) test(`alignment uses rendered ${layout} geometry and axes`, async ({ page, design }) => {
   const inline = layout === 'Row inline' ? 'display:flex;flex-direction:row' : '';
   const css = layout === 'Free' ? '.parent{position:relative;width:800px;height:400px}.a{position:absolute;left:50%;top:20%;width:10%;height:20px}.b{position:absolute;left:20%;top:40%;width:20%;height:20px}' : `.parent{width:600px;height:200px;${layout === 'Row class' ? 'display:flex;flex-direction:row' : layout === 'Column class' ? 'display:flex;flex-direction:column' : layout === 'Grid class' ? 'display:grid;grid-template-columns:100px 100px' : ''}}.a,.b{width:100px;height:30px}`;

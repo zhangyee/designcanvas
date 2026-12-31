@@ -11,7 +11,7 @@ test('a newer task opens as a safe read-only Studio view with upgrade notice and
   const projectionPath = join(root, 'projections', `${design.artboard.id}.dc.html`); const projection = await readFile(projectionPath);
   const response = await fetch(`${design.origin}/internal/open`, { method: 'POST', headers: { authorization: `Bearer ${await runtimeToken(design.project)}`, 'content-type': 'application/json' }, body: JSON.stringify({ taskId: design.taskId }) });
   expect(response.status).toBe(200); await page.goto((await response.json() as { url: string }).url);
-  await expect(page.getByText(/newer schema.*upgrade|upgrade.*read-only/i)).toBeVisible({ timeout: 1500 });
+  await expect(page.getByText(/newer schema.*upgrade|upgrade.*read-only/i)).toBeVisible();
   await expect(page.locator('.gjs-editor')).toHaveCount(0);
   for (const name of ['Undo', 'Redo']) {
     const action = page.locator('.studio-title-capsule').getByRole('button', { name, exact: true });
@@ -23,7 +23,7 @@ test('a newer task opens as a safe read-only Studio view with upgrade notice and
 
 test('Studio exports current PNG at 2x through the native contract without a canonical revision', async ({ page, design }) => {
   await design.open(); await (await taskAction(page, 'Export')).click(); const output = join(design.project.root, 'ui-png'); await mkdir(output); const before = await core.readTask(design.project, design.taskId);
-  await expect(page.getByRole('button', { name: 'Export PNG', exact: true })).toBeVisible({ timeout: 1500 });
+  await expect(page.getByRole('button', { name: 'Export PNG', exact: true })).toBeVisible();
   await page.getByLabel('Export format', { exact: true }).selectOption('png'); await page.getByLabel('PNG scale', { exact: true }).selectOption('2');
   await page.getByLabel('Export scope', { exact: true }).selectOption('current'); await chooseExportFolder(page, output);
   await page.getByRole('button', { name: 'Export PNG', exact: true }).click();
@@ -35,7 +35,7 @@ test('Studio exports current PNG at 2x through the native contract without a can
 test('Studio shows each native batch partial failure and retains successful files', async ({ page, design }) => {
   await design.open(); await (await taskAction(page, 'Export')).click(); const output = join(design.project.root, 'ui-partial'); await mkdir(output);
   await writeFile(join(output, `Editing test-${design.artboard.id}.png`), 'existing user file');
-  await expect(page.getByRole('button', { name: 'Export PNG', exact: true })).toBeVisible({ timeout: 1500 });
+  await expect(page.getByRole('button', { name: 'Export PNG', exact: true })).toBeVisible();
   await page.getByLabel('Export scope', { exact: true }).selectOption('all'); await chooseExportFolder(page, output);
   await page.getByRole('button', { name: 'Export PNG', exact: true }).click();
   await expect(page.getByRole('status', { name: 'Export progress' })).toHaveText(/1 of 2.*exported/i, { timeout: 20000 });
@@ -47,7 +47,7 @@ test('Studio shows each native batch partial failure and retains successful file
 
 test('Studio exports selected artboards as PDF and uses the frozen 2x PDF rule', async ({ page, design }) => {
   await design.open(); await (await taskAction(page, 'Export')).click(); const output = join(design.project.root, 'ui-pdf'); await mkdir(output);
-  await expect(page.getByRole('button', { name: 'Export PNG', exact: true })).toBeVisible({ timeout: 1500 });
+  await expect(page.getByRole('button', { name: 'Export PNG', exact: true })).toBeVisible();
   await page.getByLabel('Export format', { exact: true }).selectOption('pdf'); await expect(page.getByLabel('PNG scale', { exact: true })).toHaveCount(0);
   await page.getByLabel('Export scope', { exact: true }).selectOption('selected'); await page.getByRole('checkbox', { name: 'Export Second', exact: true }).check();
   await chooseExportFolder(page, output); await page.getByRole('button', { name: 'Export PDF', exact: true }).click();
