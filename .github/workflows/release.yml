@@ -31,7 +31,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
-          node-version: '26'
+          node-version: '24'
           package-manager-cache: false
       - name: Verify the version tag
         id: version
@@ -119,7 +119,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
-          node-version: '26'
+          node-version: '24'
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
       - run: npm install --global npm@11.21.3
