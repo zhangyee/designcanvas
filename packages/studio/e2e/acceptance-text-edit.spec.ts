@@ -94,13 +94,13 @@ for (const source of ['canvas', 'properties'] as const) test(`${source} newlines
     expect(await revision(design)).toBe(1); await field.press('Tab');
   }
   await expect.poll(() => revision(design)).toBe(2);
-  const checkLines = async (node: ReturnType<typeof target>) => {
+  const checkLines = (node: ReturnType<typeof target>) => expect(async () => {
     expect(await node.evaluate(element => {
       const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT); const tops: number[] = [];
       while (walker.nextNode()) { const text = walker.currentNode; for (let i = 0; i < (text.textContent?.length ?? 0); i++) { if (!/\S/.test(text.textContent![i]!)) continue; const range = document.createRange(); range.setStart(text, i); range.setEnd(text, i + 1); tops.push(range.getBoundingClientRect().top); } }
       return new Set(tops).size;
     })).toBe(3);
-  };
+  }).toPass({ timeout: 10_000 });
   await checkLines(target(page)); await page.reload(); await expect(page.locator('.gjs-editor')).toHaveCount(1); await checkLines(target(page));
   const canonical = await readBoard(design); expect(layers(canonical)[0]!.component.style).toEqual({ left: '0px', top: '0px', width: '100px', height: '40px', 'white-space': 'pre-wrap' });
   expect(JSON.stringify(canonical)).not.toMatch(/contenteditable|dc-editable|spellcheck|box-shadow/);

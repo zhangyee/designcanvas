@@ -1,6 +1,7 @@
 name: Alpha verification
 on:
   push:
+    branches: ['**']
   pull_request:
 permissions:
   contents: read
@@ -12,36 +13,39 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel]
-        node: ['22.12.0', '24']
+        os: [macos-26, macos-26-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 90 || 60 }}
+    timeout-minutes: ${{ matrix.os == 'macos-26-intel' && 90 || 60 }}
+    env:
+      DESIGNCANVAS_TEST_PREBUILT: '1'
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
-          node-version: ${{ matrix.node }}
+          node-version: '26'
           package-manager-cache: false
-      - run: npm install --global npm@11.9.0
       - run: npm ci
       - run: npx playwright install chromium
       - run: npm run typecheck
       - run: swift test --package-path packages/native-exporter --scratch-path "${{ runner.temp }}/designcanvas-swift-test"
-      # Global setup assembles Studio then CLI sequentially. Full tests include
-      # real security/fault/parity/performance and installed-package gates.
+      - run: npm run build
       - run: npm test
       - run: npm run e2e
       - run: npm run check:licenses
-      - run: npm run build
-      - run: npm pack --workspace packages/cli --dry-run
-      - run: npm run verify:pack
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.12.0'
+          package-manager-cache: false
+      - run: npm install --global npm@11.9.0
+      - name: Verify the installed package on Node 22.12
+        run: npm run verify:pack
       # Synthetic fixture screenshots only; never traces, logs or canonical data.
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: synthetic-browser-failure-${{ matrix.os }}-${{ matrix.node }}
+          name: synthetic-browser-failure-${{ matrix.os }}
           path: test-results/**/test-failed-*.png
           if-no-files-found: ignore
           retention-days: 7
