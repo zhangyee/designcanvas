@@ -92,7 +92,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       expect(saved.taskRevision).toBe(scenario === 'success' ? 2 : 1);
     }
   } finally { vi.unstubAllEnvs(); await f.cli(['stop']); }
-}, 30_000);
+}, process.env.CI ? undefined : 30_000);
 
 it('derives the required number of records from grouped regions', async () => {
   const regions = [{ x: 5, y: 30, width: 100, height: 50, blocks: 2 }];

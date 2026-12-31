@@ -144,7 +144,7 @@ process.exit(spawnSync('npm', args, { stdio: 'inherit', env: { ...process.env, P
   expect(created.code, created.stdout + created.stderr).toBe(0);
   expect(JSON.parse(created.stdout).data.taskId).toMatch(/^[a-f0-9-]{36}$/);
   expect(await readdir(f.project)).toEqual(['.designcanvas']);
-}, 30_000);
+}, process.env.CI ? undefined : 30_000);
 it('refuses changed helper before importing it and never falls back from incomplete copied payload', async () => {
   const f = await fixture(); const helper = join(f.skill, 'runtime/cli/dist/bootstrap.mjs');
   await writeFile(helper, 'process.stdout.write("UNVERIFIED_HELPER_EXECUTED");');

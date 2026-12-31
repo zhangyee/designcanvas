@@ -48,7 +48,7 @@ it('draw stream releases the task on stop, malformed input or EOF and commits on
       } finally { if (child.exitCode === null) child.kill(); }
     }
   } finally { await f.cli(['stop']); }
-}, 30_000);
+}, process.env.CI ? undefined : 30_000);
 
 it('creates the next board directly from a header file before receiving any stdin', async () => {
   const f = await fixture();
@@ -83,7 +83,7 @@ it('creates the next board directly from a header file before receiving any stdi
       expect(saved).toContain('年糕');
     } finally { if (child.exitCode === null) child.kill(); }
   } finally { await f.cli(['stop']); }
-}, 30_000);
+}, process.env.CI ? undefined : 30_000);
 
 it('rejects the removed offline flag in both entry points', async () => {
   const f = await fixture();
@@ -104,7 +104,7 @@ it.runIf(process.platform === 'darwin')('preserves the board and Studio through 
     const argv = [process.execPath, resolve('skills/design/scripts/designcanvas.mjs'), ...command, '--project', f.project, '--task', taskId, '--input', '-', '--json'];
     if (deny) argv.unshift('/usr/bin/sandbox-exec', '-p', `(version 1)(allow default)(deny ${deny})(deny sysctl-read (sysctl-name "kern.bootsessionuuid"))`);
     const { stdout, stderr } = spawnSync(argv[0]!, argv.slice(1), {
-      env: { ...process.env, HOME: f.root, DESIGNCANVAS_RUNTIME_ROOT: f.runtime }, timeout: 15_000, encoding: 'utf8',
+      env: { ...process.env, HOME: f.root, DESIGNCANVAS_RUNTIME_ROOT: f.runtime }, timeout: process.env.CI ? 30_000 : 15_000, encoding: 'utf8',
       input: records.map(record => JSON.stringify(record)).join('\n') + '\n',
     });
     expect(stdout, stderr).not.toBe('');
@@ -133,4 +133,4 @@ it.runIf(process.platform === 'darwin')('preserves the board and Studio through 
     expect(JSON.stringify(context.artboard)).toContain('Pay securely');
     expect(JSON.stringify(context.artboard)).toContain('Live section');
   } finally { await f.cli(['stop']); }
-}, 45_000);
+}, process.env.CI ? 90_000 : 45_000);

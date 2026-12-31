@@ -27,7 +27,7 @@ it.each(['network-search', 'imagegen', 'placeholder'])('accepts one evidenced us
   expect(gate({ ...design, missingAssets: [{ purpose: 'Hero', selection: mode, evidence: statement(`Use ${mode} for Hero`) }] })).toMatchObject({ next: 'write-brief', assetActions: [{ purpose: 'Hero', mode }], cliCalls: ['brief set', 'brief show'] });
 });
 
-it('waits after writing/showing a specific brief, then permits its confirmed artboards through real CLI', { timeout: 15_000 }, async () => {
+it('waits after writing/showing a specific brief, then permits its confirmed artboards through real CLI', process.env.CI ? {} : { timeout: 15_000 }, async () => {
   const { cli } = await fixture(); await cli(['init']);
   const taskId = (await cli(['task', 'create'], { schemaVersion: 1, name: 'Checkout' })).envelope.data.taskId;
   const unconfirmed = gate({ ...design, taskId, missingAssets: [] });

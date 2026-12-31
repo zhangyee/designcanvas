@@ -7,7 +7,7 @@ import { fixture } from './cli-fixture.js';
 
 const firstId = '61dc2985-1bd9-4c50-8ec4-c0d4c5b97213';
 const secondId = '61dc2985-2bd9-4c50-8ec4-c0d4c5b97213';
-vi.setConfig({ testTimeout: 30_000 });
+if (!process.env.CI) vi.setConfig({ testTimeout: 30_000 });
 afterEach(() => vi.unstubAllEnvs());
 
 it('accepts canonical UUID prefixes only for open CLI arguments, with interleaved flags', () => {

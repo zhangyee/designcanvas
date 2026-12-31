@@ -45,8 +45,12 @@ function encoded(data) { return ObjC.unwrap(data.base64EncodedStringWithOptions(
 function data(value) { if (typeof value !== 'string' || value.length > 90000 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) failure(0); const result = $.NSData.alloc.initWithBase64EncodedStringOptions(value, 0); if (!result || Number(result.length) > 65536) failure(0); return result; }
 function acl(handle, clear) {
   if (clear) { const empty = $.acl_init(0); const error = $.__error()[0]; if (nullPointer(empty)) failure(error); try { checked($.acl_set_fd_np(handle, empty, 0x100)); } finally { $.acl_free(empty); } }
-  const value = $.acl_get_fd_np(handle, 0x100); const aclError = $.__error()[0];
-  if (nullPointer(value)) { const error = aclError; if (error === 2) return []; failure(error); }
+  let value = $.acl_get_fd_np(handle, 0x100); let aclError = $.__error()[0];
+  // JXA can report transient EPERM on an unchanged descriptor. Repeat only the read.
+  if (nullPointer(value) && aclError === 1) {
+    value = $.acl_get_fd_np(handle, 0x100); aclError = $.__error()[0];
+  }
+  if (nullPointer(value)) { if (aclError === 2) return []; failure(aclError); }
   const entries = [];
   try {
     checked($.acl_valid(value)); let kind = 0;

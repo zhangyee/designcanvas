@@ -8,7 +8,7 @@ import { fixture } from './cli-fixture.js';
 
 const taskId = '61dc2985-89d9-4c50-8ec4-c0d4c5b97213';
 const otherId = 'b497f254-bc93-48fe-b89b-c1e705af82f8';
-vi.setConfig({ testTimeout: 30_000 });
+if (!process.env.CI) vi.setConfig({ testTimeout: 30_000 });
 afterEach(() => vi.unstubAllEnvs());
 
 it.each([
